@@ -1,5 +1,6 @@
 import { CallsClientError, getCallsClient } from './store';
-import type { Friend } from './api';
+import { NameWaitsError, type Friend } from './api';
+import { hasName, noName, type ReadFriend } from './sealedName';
 import { freeDisposableCaches } from '../storageCaches';
 
 /**
@@ -15,6 +16,8 @@ import { freeDisposableCaches } from '../storageCaches';
  *  - A removal is sent only while the server still has what was removed, never against one saved again since.
  *  - Contacts missing from the server's list: a few were removed on another device, so they go here too, with a way
  *    back; an empty or much shorter list changes nothing until the person says so.
+ *  - The server keeps names it can't read (sealedName.ts). One that can't be sealed now waits here, and one that can't be
+ *    opened now never takes the place of the name this device has.
  */
 export type { Friend };
 
@@ -26,21 +29,27 @@ type Edit = {
   id: string;
   f: Friend | null;
   at: number;
+  /** This device had no name for them and none was given: the one the server may have isn't touched. */
+  nameless?: true;
   /** On its way at least once, so the server may have it although it never said so. */
   sent?: true;
-  was?: Friend;
+  was?: Seen;
   refused?: string;
 };
+/** As the server has it. `unread`: its sealed name couldn't be opened, so only the time tells whether it changed. */
+type Seen = Friend & { unread?: true };
 interface State {
   unsaved: Record<string, Edit>;
   /** Contacts the server has confirmed holding, as it holds them. */
-  seen: Record<string, Friend>;
+  seen: Record<string, Seen>;
   /** Removed on another device: gone from the list, kept here until the person has been told. */
   away: Friend[];
   /** Still shown, though the server's list came back without them. */
   missing: string[];
   /** Removed here, but changed on another device since: they stayed. */
   stayed: string[];
+  /** The server was seen to keep sealed names: a readable one is never sent from here again. */
+  sealed: boolean;
 }
 interface Book extends State {
   me: string;
@@ -84,6 +93,7 @@ const readState = (me: string): State | null => {
       away: Array.isArray(v.away) ? v.away.filter(isFriendRow) : [],
       missing: keys(v.missing),
       stayed: keys(v.stayed),
+      sealed: v.sealed === true,
     };
   } catch {
     return null;
@@ -105,7 +115,7 @@ const load = (me: string): Book => {
   const held = memory.get(me);
   const cache = readCache(me);
   const stored = readState(me);
-  const s: State = stored ?? { unsaved: {}, seen: {}, away: [], missing: [], stayed: [] };
+  const s: State = stored ?? { unsaved: {}, seen: {}, away: [], missing: [], stayed: [], sealed: false };
   if (held) {
     // Another tab may have written meanwhile: its edits count too, ours on top.
     for (const [k, e] of Object.entries(stored?.unsaved ?? {}))
@@ -129,8 +139,8 @@ const write = (key: string, value: unknown) => {
 /** The edits first: with those kept, the list can always be made again. */
 const store = (b: Book): boolean => {
   try {
-    const { unsaved, seen, away, missing, stayed } = b;
-    write(stateKey(b.me), { unsaved, seen, away, missing, stayed });
+    const { unsaved, seen, away, missing, stayed, sealed } = b;
+    write(stateKey(b.me), { unsaved, seen, away, missing, stayed, sealed });
     write(cacheKey(b.me), b.list);
     b.unstored = false;
     memory.delete(b.me);
@@ -212,7 +222,15 @@ export const friendsNews = (): FriendsNews => {
 };
 
 const save = (b: Book, f: Friend) => {
-  b.unsaved[f.key] = { id: newId(), f: { key: f.key, name: f.name, avatar: f.avatar ?? null }, at: Date.now() };
+  const had = b.list.find((x) => x.key === f.key);
+  // Taking away a name that was here is an edit like any other. Only not having one says nothing about it.
+  const nameless = !hasName(f) && (b.unsaved[f.key]?.f ? !!b.unsaved[f.key].nameless : !had || !hasName(had));
+  b.unsaved[f.key] = {
+    id: newId(),
+    f: { key: f.key, name: f.name, avatar: f.avatar ?? null },
+    at: Date.now(),
+    ...(nameless && { nameless }),
+  };
 };
 /** The ones removed on another device: put them back, or let them go. */
 export const settleAway = (bringBack: boolean) => {
@@ -255,39 +273,55 @@ const inTime = <T>(p: Promise<T>): Promise<T> => {
 };
 const alike = (a: Friend, b: Friend) => a.name === b.name && (a.avatar ?? null) === (b.avatar ?? null);
 /** Is what the server has now still what was removed? Two clocks are never compared: a wrong one would remove a newer card. */
-const removable = (now: Friend, e: Edit) =>
-  !!e.was && alike(now, e.was) && (!now.at || !e.was.at || now.at === e.was.at);
+const removable = (now: ReadFriend, e: Edit) => {
+  if (!e.was) return false;
+  if (now.how === 'unread' || e.was.unread) return !!now.at && now.at === e.was.at;
+  return alike(now, e.was) && (!now.at || !e.was.at || now.at === e.was.at);
+};
+const seenAs = ({ how, ...f }: ReadFriend): Seen => (how === 'unread' ? { ...f, unread: true } : f);
 
 /** Send what is waiting, one at a time. False when the server can't be reached: the rest waits. */
 async function sendAll(c: Client, me: string, tried = new Set<string>()): Promise<unknown> {
   let full = false;
   let problem: unknown = null;
   let looked = false;
+  let read: Map<string, ReadFriend> | undefined;
+  let waits: unknown = null;
   for (;;) {
     const next = Object.entries(load(me).unsaved).find(([, e]) => !tried.has(e.id));
-    if (!next) return problem;
+    if (!next) return waits ?? problem;
     const [key, e] = next;
     tried.add(e.id);
     if (full && e.f && !load(me).seen[key]) continue;
-    let keepTheirs: Friend | undefined;
+    let keepTheirs: ReadFriend | undefined;
     try {
       if (e.f) {
-        if (!looked && !load(me).seen[key]) {
-          // Look before writing something new: what another device saved is known before ours goes over it.
+        if (!looked && (!load(me).seen[key] || e.nameless || (c.sealing !== 'on' && hasName(e.f)))) {
+          // Look before writing something new: what another device saved is known before ours goes over it, and so is
+          // whether the server keeps sealed names by now.
           looked = true;
           const there = await inTime(c.friends(me));
-          change(me, (b) => there.forEach((f) => b.unsaved[f.key] && (b.seen[f.key] ??= f)));
+          read = new Map(there.map((f) => [f.key, f]));
+          change(me, (b) => there.forEach((f) => b.unsaved[f.key] && (b.seen[f.key] ??= seenAs(f))));
         }
         // Changed again meanwhile: only the later edit counts, and it has its own turn.
         if (load(me).unsaved[key]?.id !== e.id) continue;
         change(me, (b) => void (b.unsaved[key].sent = true));
-        await inTime(c.saveFriend(e.f, me));
+        // No name was given, and the server's could be read: it goes along as it is.
+        const theirs = e.nameless ? (read?.get(key) ?? load(me).seen[key]) : undefined;
+        const f = theirs && hasName(theirs) ? { ...e.f, name: theirs.name } : e.f;
+        if (await inTime(c.saveFriend(f, me, load(me).sealed, e.nameless && f === e.f)))
+          change(me, (b) => void (b.sealed = true));
       } else {
         const now = (await inTime(c.friends(me))).find((f) => f.key === key);
         if (now && !removable(now, e)) keepTheirs = now;
         else if (now) await inTime(c.removeFriend(key, me));
       }
     } catch (err) {
+      if (err instanceof NameWaitsError) {
+        waits = err; // the others don't wait for it
+        continue;
+      }
       if (!isRefusal(err)) return err;
       problem = err;
       full ||= statusOf(err) === 409;
@@ -303,8 +337,10 @@ async function sendAll(c: Client, me: string, tried = new Set<string>()): Promis
       if (e.f) b.seen[key] = e.f;
       else delete b.seen[key];
       if (keepTheirs && !b.unsaved[key]) {
-        b.list = [...b.list.filter((f) => f.key !== key), keepTheirs];
-        b.seen[key] = keepTheirs;
+        const name = hasName(keepTheirs) ? keepTheirs.name : (e.was?.name ?? keepTheirs.name);
+        const { key: k, avatar, at } = keepTheirs;
+        b.list = [...b.list.filter((f) => f.key !== key), { key: k, name, avatar, ...(at && { at }) }];
+        b.seen[key] = seenAs(keepTheirs);
         b.stayed.push(key);
       }
     });
@@ -312,7 +348,8 @@ async function sendAll(c: Client, me: string, tried = new Set<string>()): Promis
 }
 
 /** The server's list, taken into this device's. `known`: what it had confirmed before it was asked. */
-const takeIn = (b: Book, server: Friend[], known: Record<string, Friend>) => {
+const takeIn = (b: Book, server: ReadFriend[], known: Record<string, Friend>, sealing: boolean) => {
+  b.sealed ||= sealing;
   const there = new Map(server.filter(isFriendRow).map((f) => [f.key, f]));
   const mine = new Map(b.list.map((f) => [f.key, f]));
   const gone = b.list.filter((f) => !there.has(f.key) && known[f.key] && b.seen[f.key] && !b.unsaved[f.key]);
@@ -320,19 +357,35 @@ const takeIn = (b: Book, server: Friend[], known: Record<string, Friend>) => {
   const doubt = gone.length > 0 && (there.size === 0 || gone.length * 2 > had || b.missing.length > 0);
   const others = b.list.filter((f) => !there.has(f.key) && !gone.includes(f));
   for (const f of others) if (!b.unsaved[f.key] && !b.seen[f.key]) save(b, f); // never confirmed: send it
-  b.list = [
+  const read = [...there.values()].map(({ how, ...f }): Friend => {
+    const own = mine.get(f.key);
+    // No name came with it, or none that opens now: the one this device has stays, and is sent when the server has none.
+    const lacks = !!own && hasName(own) && (how === 'unread' || how === 'none');
+    if (lacks && how === 'none' && sealing && !b.unsaved[f.key]) save(b, own);
     // The server keeps no picture that isn't a web address: this device's own one stays.
-    ...[...there.values()].map((f) => ({ ...f, avatar: f.avatar ?? mine.get(f.key)?.avatar ?? null })),
-    ...others,
-    ...(doubt ? gone : []),
-  ];
-  for (const f of there.values()) b.seen[f.key] = f;
+    return { ...f, name: lacks ? own.name : f.name, avatar: f.avatar ?? own?.avatar ?? null };
+  });
+  b.list = [...read, ...others, ...(doubt ? gone : [])];
+  for (const f of there.values()) b.seen[f.key] = seenAs(f);
   b.away = b.away.filter((f) => !there.has(f.key) && !b.unsaved[f.key]);
   if (doubt) b.missing = gone.map((f) => f.key);
   else {
     b.missing = [];
     for (const f of gone) delete b.seen[f.key];
     b.away.push(...gone);
+  }
+};
+
+/** At most this many in one pass: the rest at the next. */
+const SEAL_AT_ONCE = 50;
+/** Names the server can still read (from before, or from an older wallet) are sealed there. Nothing is lost if it fails. */
+const sealOld = async (c: Client, me: string, list: ReadFriend[]) => {
+  if (c.sealing !== 'on') return;
+  const old = list.filter((f) => f.how === 'plain' && !load(me).unsaved[f.key]).slice(0, SEAL_AT_ONCE);
+  try {
+    for (const f of old) await inTime(c.sealThere(f, me));
+  } catch {
+    /* at the next pass */
   }
 };
 
@@ -351,14 +404,18 @@ const inTurn = <T>(me: string, job: () => Promise<T>): Promise<T> => {
 const pass = (c: Client, me: string) =>
   inTurn(me, async () => {
     const tried = new Set<string>();
+    const goesOn = (e: unknown) => !e || isRefusal(e) || e instanceof NameWaitsError;
     const problem = await sendAll(c, me, tried);
-    if (problem && !isRefusal(problem)) throw problem;
+    if (!goesOn(problem)) throw problem;
     const known = { ...load(me).seen };
     const list = await inTime(c.friends(me));
-    change(me, (b) => takeIn(b, list, known));
+    change(me, (b) => takeIn(b, list, known, c.sealing === 'on'));
     // What this device had and the server never confirmed (an older version showed those, then dropped them).
     const left = await sendAll(c, me, tried);
-    if (left && !isRefusal(left)) throw left;
+    if (!goesOn(left)) throw left;
+    await sealOld(c, me, list);
+    const waits = [problem, left].find((e) => e instanceof NameWaitsError);
+    if (waits) throw waits; // tried again in a while
   }).then(
     () => {
       waitMs = 0;
@@ -426,7 +483,7 @@ export async function addFriend(f: { key: string; name: string; avatar?: string 
   if (!c) throw new CallsClientError('Unlock bWallet to add friends');
   const key = f.key.trim().toLowerCase();
   if (!/^0[23][0-9a-f]{64}$/.test(key)) throw new CallsClientError('Not an identity key');
-  const friend: Friend = { key, name: f.name.trim().slice(0, 80) || key.slice(0, 10), avatar: f.avatar ?? null };
+  const friend: Friend = { key, name: f.name.trim().slice(0, 80) || noName(key), avatar: f.avatar ?? null };
   const me = await mine(c);
   const kept = saveIn(me, friend);
   void pass(c, me).catch(() => undefined);

@@ -12,6 +12,15 @@ import { Utils } from '@bsv/sdk';
 import type { OneSatContext } from '@1sat/actions';
 import { BCHAT_ORIGIN, ChatApiError, type Http, type HttpResponse } from '../chat/api';
 import type { ServerCall } from './machine';
+import {
+  NAMES_KEY_ID,
+  NAMES_PROTOCOL,
+  readRow,
+  sealName,
+  type FriendRow,
+  type ReadFriend,
+  type Sealer,
+} from './sealedName';
 
 export const CALL_SIGN_PROTOCOL: [2, string] = [2, 'bwallet calls'];
 export const CALL_SIGN_KEY_ID = '1';
@@ -26,7 +35,10 @@ export interface CallSigner {
   identityKey: () => Promise<string>;
   /** Hex BRC-43 signature over `message` by the identity key, counterparty 'anyone'. */
   sign: (message: string) => Promise<string>;
+  /** For the names of friends (sealedName.ts). */
+  names: Sealer;
 }
+const NAMES = { protocolID: NAMES_PROTOCOL, keyID: NAMES_KEY_ID, counterparty: 'self' } as const;
 
 export const walletCallSigner = (ctx: OneSatContext): CallSigner => ({
   identityKey: async () => (await ctx.wallet.getPublicKey({ identityKey: true })).publicKey.toLowerCase(),
@@ -38,6 +50,10 @@ export const walletCallSigner = (ctx: OneSatContext): CallSigner => ({
       counterparty: 'anyone',
     });
     return Utils.toHex(signature);
+  },
+  names: {
+    seal: async (plaintext) => (await ctx.wallet.encrypt({ plaintext, ...NAMES })).ciphertext,
+    open: async (ciphertext) => (await ctx.wallet.decrypt({ ciphertext, ...NAMES })).plaintext,
   },
 });
 
@@ -100,8 +116,16 @@ export class OtherAccountError extends Error {
   }
 }
 
+/** A name that can't be sent sealed right now. It waits on this device: it is never sent readable instead. */
+export class NameWaitsError extends Error {}
+
+/** `on`: seal the names. `ready`: the server can keep them, but it isn't turned on. `no`: it doesn't know about them. */
+export type Sealing = 'on' | 'ready' | 'no';
+
 export class CallsClient {
   private session: CallSession | null = null;
+  /** As the server last said with a list. */
+  sealing: Sealing | null = null;
 
   constructor(
     private readonly http: Http,
@@ -220,36 +244,102 @@ export class CallsClient {
     return (await this.call<{ blocks: BlockEntry[] }>('GET', '/api/bitsign/wallet-calls/blocks')).blocks;
   }
 
-  async block(key: string, label?: string) {
-    await this.call('POST', '/api/bitsign/wallet-calls/blocks', { key, label });
+  /** False: they are blocked, but the server couldn't end the call that rings. */
+  async block(key: string, label?: string): Promise<boolean> {
+    const r = await this.call<{ ring_ended?: boolean }>('POST', '/api/bitsign/wallet-calls/blocks', { key, label });
+    return r?.ring_ended !== false;
   }
 
   async unblock(key: string) {
     await this.call('DELETE', `/api/bitsign/wallet-calls/blocks?key=${encodeURIComponent(key)}`);
   }
 
-  async friends(as?: string): Promise<Friend[]> {
-    const r = await this.call<{ friends: (Friend & { updated_at?: string })[] }>(
+  async friends(as?: string): Promise<ReadFriend[]> {
+    const r = await this.call<{ friends: FriendRow[]; sealed_names?: boolean }>(
       'GET',
       '/api/bitsign/wallet-calls/friends',
       undefined,
       as,
     );
-    return r.friends.map(({ key, name, avatar, updated_at }) => ({
-      key,
-      name,
-      avatar: avatar ?? null,
-      ...(updated_at && { at: updated_at }),
-    }));
+    this.sealing = r.sealed_names === undefined ? 'no' : r.sealed_names ? 'on' : 'ready';
+    const names = this.opened();
+    const out: ReadFriend[] = [];
+    // A few at a time: in the extension each one goes to the background and back.
+    for (let i = 0; i < r.friends.length; i += 25)
+      out.push(...(await Promise.all(r.friends.slice(i, i + 25).map((f) => readRow(names, f)))));
+    return out;
   }
 
-  async saveFriend(f: Friend, as?: string) {
-    await this.call(
+  /** Opened before in this session: not again, each time the list is read. */
+  private readonly open = new Map<string, number[]>();
+  private opened(): Sealer {
+    return {
+      seal: (plain) => this.signer.names.seal(plain),
+      open: async (sealed) => {
+        const id = Utils.toBase64(sealed);
+        const plain = this.open.get(id) ?? (await this.signer.names.open(sealed));
+        this.open.set(id, plain);
+        return plain;
+      },
+    };
+  }
+
+  /** Sealed by the wallet of this account, not by another one that was opened meanwhile. */
+  private async sealFor(f: { key: string; name: string }, as?: string): Promise<string> {
+    const check = async () => {
+      if (as && (await this.signer.identityKey()) !== as) throw new OtherAccountError();
+    };
+    try {
+      await check();
+      const sealed = await sealName(this.signer.names, f);
+      await check();
+      return sealed;
+    } catch (e) {
+      if (e instanceof OtherAccountError) throw e;
+      throw new NameWaitsError(e instanceof Error ? e.message : 'The name could not be sealed');
+    }
+  }
+
+  /**
+   * Add or rename. `sealed`: this device knows the server keeps sealed names, so a readable one is never sent again,
+   * whatever the server says now. `nameless`: this device has no name for them and nobody gave one. It goes as it is, a
+   * piece of their key: a sealed name stays there beside it. A readable one doesn't, so the caller looks for that first. True when a name was kept sealed.
+   */
+  async saveFriend(f: Friend, as?: string, sealed = false, nameless = false): Promise<boolean> {
+    if (!this.sealing) await this.friends(as);
+    const path = '/api/bitsign/wallet-calls/friends';
+    const avatar = f.avatar ?? undefined;
+    if (nameless && this.sealing !== 'no') {
+      await this.call('POST', path, { key: f.key, name: f.name, avatar }, as);
+      return false;
+    }
+    if (this.sealing === 'no' && sealed) throw new NameWaitsError('The server can’t keep sealed names right now');
+    if (this.sealing !== 'on' && !sealed) {
+      await this.call('POST', path, { key: f.key, name: f.name, avatar }, as);
+      return false;
+    }
+    const sealed_name = await this.sealFor(f, as);
+    try {
+      // No readable name goes with it: a server that doesn't know about sealed ones then refuses, and keeps what it had.
+      const r = await this.call<{ sealed_name?: boolean }>('POST', path, { key: f.key, sealed_name, avatar }, as);
+      if (r?.sealed_name === true) return true;
+    } catch (e) {
+      if ((e as { status?: unknown }).status !== 400) throw e;
+    }
+    this.sealing = null; // asked again next time
+    throw new NameWaitsError('The server didn’t keep the name');
+  }
+
+  /** Put the sealed name in the place of the readable one, if that is still what the server has. */
+  async sealThere(f: { key: string; name: string }, as?: string): Promise<boolean> {
+    const sealed_name = await this.sealFor(f, as);
+    const r = await this.call<{ changed?: boolean }>(
       'POST',
       '/api/bitsign/wallet-calls/friends',
-      { key: f.key, name: f.name, avatar: f.avatar ?? undefined },
+      { key: f.key, sealed_name, if_name: f.name },
       as,
     );
+    return r?.changed === true;
   }
 
   async removeFriend(key: string, as?: string) {

@@ -705,9 +705,17 @@ export const dismiss = () => dispatch({ type: 'DISMISS' });
 /** Takes the person, not a name: what they are called on screen may be the contacts' word for them, and stays here. */
 export async function blockCaller(peer: Peer) {
   if (!client) throw new Error('Calls are not ready');
-  await client.block(peer.key, labelToSend(peer));
-  const s = snap.call;
-  if (s.phase === 'incoming' && s.peer.key === peer.key) dispatch({ type: 'DECLINE' });
+  const ringsHere = () => snap.call.phase === 'incoming' && snap.call.peer.key === peer.key;
+  let ended = false;
+  try {
+    ended = await client.block(peer.key, labelToSend(peer));
+  } finally {
+    // It stops ringing here whatever the server says, and there too when blocking didn't do that.
+    if (ringsHere()) {
+      if (ended) dispatch({ type: 'DECLINE' });
+      else await decline();
+    }
+  }
 }
 
 export async function unblockCaller(key: string) {
