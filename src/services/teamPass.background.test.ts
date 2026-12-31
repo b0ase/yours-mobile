@@ -4,6 +4,7 @@
  * own tests while showPermissionPrompt refused the wallet's own card.
  */
 import { expect, test } from 'bun:test';
+import { TEAM_PASS_ENDED_REFUSAL, TEAM_PASS_MANY_REFUSAL } from './teamPass';
 
 const denied = { success: false, code: 'ERR_PERMISSION_DENIED', error: 'Permission denied.' };
 const busy = { success: false, code: 'ERR_PROMPT_BUSY', error: 'A team request from this site is already open' };
@@ -23,7 +24,14 @@ test('from a site to the signature, through the real background', async () => {
   expect(r.pass).toEqual({ card: ['pass'], once: true, signed: true });
   expect(r.end).toEqual({ card: ['end'], once: true, signed: true });
 
-  expect(r.tenEnds).toBe(10);
+  expect(r.tenEnds).toEqual({
+    signed: 10,
+    next: { success: false, code: 'ERR_PROMPT_BUSY', error: TEAM_PASS_MANY_REFUSAL },
+  });
+  expect(r.endedTwice).toEqual({
+    cards: [['end'], ['end'], null],
+    replies: ['Permission denied.', 'signed', TEAM_PASS_ENDED_REFUSAL],
+  });
 
   // Four at once: one card, the others refused without one, and Not now leaves nothing behind it.
   expect(r.fourAtOnce).toEqual({ card: ['pass'], first: denied, refused: [busy, busy, busy] });

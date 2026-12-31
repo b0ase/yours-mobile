@@ -125,6 +125,21 @@ const TEAM = 'team:';
  */
 export const TEAM_END_TRIES = 3;
 const TEAM_END = 'team-end:';
+/**
+ * And this many End cards for one site inside TEAM_DENIAL_MS, whatever the answers, so allowing them can't go on for
+ * ever either. High enough to leave room for ending a stolen pass in several teams, one after another.
+ */
+export const TEAM_END_CARDS = 10;
+const TEAM_END_CARD = 'team-end-card:';
+/** What an End ends, as its text says (services/teamPass.ts TeamPassEnd). */
+export type EndedPasses = { origin: string; team: string; browserKey: string | null; before: number | null };
+const TEAM_ENDED = 'team-ended:';
+/** Later than any clock: gone when chrome.storage.session is, with the browser. */
+const FOR_THE_SESSION = 8.64e15;
+const endedKey = (originator: string, account: string, e: EndedPasses): string =>
+  `${TEAM_ENDED}${onceSiteKey(originator)}:${account} ${e.origin} ${e.team} ${e.browserKey ?? 'before '}`;
+/** A place in the cards-a-minute cap. */
+export type SheetSlot = { readonly at: number };
 /** chrome.storage.session key: survives the MV3 service worker restarting (about 30 s idle), not the browser session. */
 export const ONCE_DENIALS_KEY = 'bwx.onceDenials';
 /** Most one-signature sheets shown in any rolling minute, all sites together. More are refused without a sheet. */
@@ -244,7 +259,7 @@ export type OnceStore = {
  */
 export class OnceDenials {
   private until = new Map<string, number>();
-  private shown: number[] = [];
+  private shown: SheetSlot[] = [];
   private loaded: Promise<void> | undefined;
 
   constructor(
@@ -297,51 +312,92 @@ export class OnceDenials {
     return this.now() < (this.until.get(TEAM + onceSiteKey(originator)) ?? 0);
   }
 
-  private endsOf(originator: string): string[] {
-    const p = `${TEAM_END}${onceSiteKey(originator)}:`;
+  private marks(kind: string, originator: string): string[] {
+    const p = `${kind}${onceSiteKey(originator)}:`;
     return [...this.until.keys()].filter((k) => k.startsWith(p));
   }
-
-  /** An End card came to nothing: Not now, closed, or left until it ran out. */
-  async noteTeamEnd(originator: string | undefined): Promise<void> {
+  /** One more of a kind of card for this site, counted for TEAM_DENIAL_MS. */
+  private async mark(kind: string, originator: string | undefined): Promise<void> {
     if (!originator) return;
     await this.ready();
     const until = this.now() + TEAM_DENIAL_MS;
     let n = 0;
-    const k = () => `${TEAM_END}${onceSiteKey(originator)}:${until}.${n}`;
+    const k = () => `${kind}${onceSiteKey(originator)}:${until}.${n}`;
     while (this.until.has(k())) n++;
     this.until.set(k(), until);
     await this.save();
   }
-
-  async teamEndsHeld(originator: string | undefined): Promise<boolean> {
-    if (!originator) return false;
-    await this.ready();
-    return this.endsOf(originator).filter((k) => this.now() < this.until.get(k)!).length >= TEAM_END_TRIES;
+  private standing(kind: string, originator: string): number {
+    return this.marks(kind, originator).filter((k) => this.now() < this.until.get(k)!).length;
   }
 
-  /** A one-signature sheet is about to be shown: false when ONCE_SHEETS_PER_MINUTE showed in the last minute. */
+  /** An End card came to nothing: Not now, closed, or left until it ran out. */
+  noteTeamEnd(originator: string | undefined): Promise<void> {
+    return this.mark(TEAM_END, originator);
+  }
+
+  /** An End card is about to be drawn, whatever becomes of it. */
+  noteTeamEndCard(originator: string | undefined): Promise<void> {
+    return this.mark(TEAM_END_CARD, originator);
+  }
+
+  /** This account ended these passes: signed, not only allowed. Kept until the browser is closed. */
+  async noteEnded(originator: string | undefined, account: string, what: EndedPasses): Promise<void> {
+    if (!originator) return;
+    await this.ready();
+    const k = endedKey(originator, account, what);
+    // For "all before": the latest time ended up to stands beside it.
+    this.until.set(
+      what.browserKey === null ? `${k}${Math.max(what.before ?? 0, this.endedBefore(k))}` : k,
+      FOR_THE_SESSION,
+    );
+    await this.save();
+  }
+  private endedBefore(k: string): number {
+    return Math.max(-1, ...[...this.until.keys()].filter((x) => x.startsWith(k)).map((x) => Number(x.slice(k.length))));
+  }
+
+  /** Why this site gets no End card now, or null. */
+  async teamEndRefusal(
+    originator: string | undefined,
+    account: string,
+    what: EndedPasses,
+  ): Promise<'held' | 'ended' | 'many' | null> {
+    if (!originator) return null;
+    await this.ready();
+    const k = endedKey(originator, account, what);
+    if (what.browserKey === null ? this.endedBefore(k) >= (what.before ?? 0) : this.until.has(k)) return 'ended';
+    if (this.standing(TEAM_END, originator) >= TEAM_END_TRIES) return 'held';
+    return this.standing(TEAM_END_CARD, originator) >= TEAM_END_CARDS ? 'many' : null;
+  }
+
+  /** A one-signature sheet is about to be shown: its place, or null when ONCE_SHEETS_PER_MINUTE showed in the last minute. */
+  takeSlot(): SheetSlot | null {
+    const at = this.now();
+    this.shown = this.shown.filter((x) => at - x.at < 60_000);
+    if (this.shown.length >= ONCE_SHEETS_PER_MINUTE) return null;
+    const slot = { at };
+    this.shown.push(slot);
+    return slot;
+  }
   allowSheet(): boolean {
-    const t = this.now();
-    this.shown = this.shown.filter((x) => t - x < 60_000);
-    if (this.shown.length >= ONCE_SHEETS_PER_MINUTE) return false;
-    this.shown.push(t);
-    return true;
+    return this.takeSlot() !== null;
   }
 
   /**
-   * The person allowed an End card: its slot is free again. Ending a taken pass in many teams, then making a new one,
-   * must not run into the cap.
+   * The person allowed an End card: its own place is free again, and no other's, however long the card was open. Ending
+   * a taken pass in several teams, then making a new one, must not run into the cap.
    */
-  returnSlot(): void {
-    this.shown.pop();
+  returnSlot(slot: SheetSlot): void {
+    this.shown = this.shown.filter((x) => x !== slot);
   }
 
   async forget(originator: string): Promise<void> {
     await this.ready();
     this.until.delete(onceSiteKey(originator));
     this.until.delete(TEAM + onceSiteKey(originator));
-    for (const k of this.endsOf(originator)) this.until.delete(k);
+    for (const kind of [TEAM_END, TEAM_END_CARD, TEAM_ENDED])
+      for (const k of this.marks(kind, originator)) this.until.delete(k);
     await this.save();
   }
 

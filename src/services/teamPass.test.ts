@@ -350,6 +350,15 @@ describe('inside the wallet', () => {
     expect(x.signed).toEqual([]);
   });
 
+  test('what was signed is told of, and a No is not', async () => {
+    const x = wallet({ answer: (r) => r.teamPass!.words.kind === 'end' });
+    const told: unknown[] = [];
+    x.asks.signed = async (words, site, account) => void told.push([words, site, account]);
+    await expect(x.w.createSignature(askFor(pass()), HOST)).rejects.toThrow(/denied/i);
+    await x.w.createSignature(askFor(end()), HOST);
+    expect(told).toEqual([[end(), HOST, x.identity]]);
+  });
+
   test('the one-use id: this very request, one card, and not after the answer or the time', async () => {
     const got: Req[] = [];
     const seen: boolean[] = [];
@@ -696,37 +705,91 @@ describe('the doors', () => {
     await d.forget(HOST);
     expect(await d.teamActive(HOST)).toBe(false);
   });
-  test('the cards-a-minute cap: an end allowed gives its slot back', () => {
-    const d = new OnceDenials(undefined, () => NOW);
-    for (let i = 0; i < 20; i++) {
-      expect(d.allowSheet()).toBe(true);
-      d.returnSlot();
-    }
-    for (let i = 0; i < 6; i++) expect(d.allowSheet()).toBe(true);
+  const aPass = (n = 1) => ({
+    origin: ORIGIN,
+    team: `t${'0'.repeat(31)}`,
+    browserKey: String(n).repeat(64),
+    before: null,
+  });
+
+  test('the cards-a-minute cap: an end allowed gives back its own slot and no other', () => {
+    let t = NOW;
+    const d = new OnceDenials(undefined, () => t);
+    for (let i = 0; i < 20; i++) d.returnSlot(d.takeSlot()!);
+    // Two in the same millisecond are still two.
+    const [a, b] = [d.takeSlot()!, d.takeSlot()!];
+    d.returnSlot(a);
+    d.returnSlot(a);
+    for (let i = 0; i < 5; i++) expect(d.allowSheet()).toBe(true);
     expect(d.allowSheet()).toBe(false);
-    // A full cap never stops an end: the background takes no notice of the answer.
-    expect(bg).toContain('if (ending && onceDenials.allowSheet()) endSlots.add(ending.requestID);');
+    d.returnSlot(b);
+    expect([d.allowSheet(), d.allowSheet()]).toEqual([true, false]);
+    // An End card left open for more than a minute, then allowed: its slot went long ago, and it frees nobody else's.
+    t += 60_000;
+    const slow = d.takeSlot()!;
+    t += 60_001;
+    for (let i = 0; i < 6; i++) expect(d.allowSheet()).toBe(true);
+    d.returnSlot(slow);
+    expect(d.allowSheet()).toBe(false);
   });
   test('an end may be tried again at once, but three that came to nothing in ten minutes are the most', async () => {
     let t = NOW;
     const kept: [string, number][][] = [];
     const store = { load: async () => kept.at(-1) ?? [], save: async (e: [string, number][]) => void kept.push(e) };
     const d = new OnceDenials(store, () => t);
-    for (const held of [false, false, true]) {
+    const why = (o: OnceDenials = d, site = HOST) => o.teamEndRefusal(site, '02', aPass());
+    for (const held of [null, null, 'held'] as const) {
       await d.noteTeamEnd(`two.${HOST}`);
-      expect(await d.teamEndsHeld(HOST)).toBe(held);
+      expect(await why()).toBe(held);
     }
-    expect([await d.teamActive(HOST), await d.active(HOST), await d.teamEndsHeld('other.example')]).toEqual([
+    expect([await d.teamActive(HOST), await d.active(HOST), await why(d, 'other.example')]).toEqual([
       false,
       false,
-      false,
+      null,
     ]);
     // The background starting again forgets nothing.
-    expect(await new OnceDenials(store, () => t).teamEndsHeld(HOST)).toBe(true);
+    expect(await why(new OnceDenials(store, () => t))).toBe('held');
     t += 10 * MIN;
-    expect(await d.teamEndsHeld(HOST)).toBe(false);
+    expect(await why()).toBeNull();
     for (let i = 0; i < 3; i++) await d.noteTeamEnd(HOST);
     await d.forget(HOST);
-    expect(await d.teamEndsHeld(HOST)).toBe(false);
+    expect(await why()).toBeNull();
+  });
+  test('ten End cards for a site in ten minutes, whatever the answers', async () => {
+    let t = NOW;
+    const d = new OnceDenials(undefined, () => t);
+    for (let i = 0; i < 10; i++) {
+      expect(await d.teamEndRefusal(HOST, '02', aPass())).toBeNull();
+      await d.noteTeamEndCard(i % 2 ? HOST : `two.${HOST}`);
+    }
+    expect(await d.teamEndRefusal(HOST, '02', aPass())).toBe('many');
+    expect(await d.teamEndRefusal('other.example', '02', aPass())).toBeNull();
+    t += 10 * MIN;
+    expect(await d.teamEndRefusal(HOST, '02', aPass())).toBeNull();
+  });
+  test('a pass that was ended is not asked about again until the browser is closed', async () => {
+    let t = NOW;
+    const kept: [string, number][][] = [];
+    const store = { load: async () => kept.at(-1) ?? [], save: async (e: [string, number][]) => void kept.push(e) };
+    const d = new OnceDenials(store, () => t);
+    await d.noteEnded(HOST, '02', aPass());
+    t += 40 * DAY;
+    const why = (o: object, account = '02', of = d) => of.teamEndRefusal(HOST, account, { ...aPass(), ...o });
+    expect(await why({})).toBe('ended');
+    expect(await why({}, '02', new OnceDenials(store, () => t))).toBe('ended');
+    // Another pass, another team, another account: each its own.
+    for (const o of [
+      { browserKey: 'b'.repeat(64) },
+      { team: `t${'1'.repeat(31)}` },
+      { origin: 'https://two.example.com' },
+    ])
+      expect(await why(o)).toBeNull();
+    expect(await why({}, '03')).toBeNull();
+    // All of them from before a time: a later time still ends more, an earlier one ends nothing new.
+    const all = (before: number) => ({ browserKey: null, before });
+    expect(await why(all(NOW))).toBeNull();
+    await d.noteEnded(HOST, '02', { ...aPass(), ...all(NOW) });
+    await d.noteEnded(HOST, '02', { ...aPass(), ...all(NOW - 5) });
+    expect([await why(all(NOW - 1)), await why(all(NOW)), await why(all(NOW + 1))]).toEqual(['ended', 'ended', null]);
   });
 });

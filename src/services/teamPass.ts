@@ -162,6 +162,10 @@ export const TEAM_PASS_ACCOUNT_REFUSAL =
 export const TEAM_PASS_PAIRED_REFUSAL =
   "Team passes don't work over a phone link, because the wallet can't confirm which site is asking. Open the site where the wallet is.";
 export const TEAM_PASS_OPEN_REFUSAL = 'A team request from this site is already open';
+export const TEAM_PASS_ENDED_REFUSAL =
+  'This sign-in was already ended here, so nothing was signed. To be sure, end all of them from before now.';
+export const TEAM_PASS_MANY_REFUSAL =
+  'This site has asked to end team sign-ins too many times. Try again in 10 minutes.';
 export const TEAM_PASS_FRAMED_REFUSAL = 'Open this site on its own page to sign team work. Nothing was signed.';
 
 /** services/reservedProtocols.ts PROTOCOL_REFUSED_CODE, said here too so this file stays free of the wallet's imports. */
@@ -170,7 +174,7 @@ export const TEAM_PASS_CLOCK_CODE = 'ERR_CLOCK';
 /** services/refusalCodes.ts PROMPT_STALE_CODE. */
 export const TEAM_PASS_STALE_CODE = 'ERR_PROMPT_STALE';
 
-/** services/siteError.ts: nothing was done, and the site may ask again once the open card is answered. */
+/** services/siteError.ts: nothing was done, and the site may ask again: once the open card is answered, or later. */
 export const TEAM_PASS_OPEN_CODE = 'ERR_PROMPT_BUSY';
 
 export type TeamPassRefusal = { error: string; code: string };
@@ -361,6 +365,8 @@ const exactly = (r: Record<string, unknown>): string => {
  */
 export class TeamAsks {
   private readonly asks = new Map<string, Ask>();
+  /** Told of every text that was signed, for the site that asked and the account that signed (background.ts). */
+  signed: (words: TeamWords, site: string, account: string) => Promise<void> = async () => undefined;
 
   /** A new question for this site, or null while one of its own is open. `site` is what counts as one site. */
   make(prefix: string, site: string, request: TeamAskRequest, now: number): string | null {
@@ -405,7 +411,7 @@ type Manager = {
   underlying?: { createSignature?: Fn };
 };
 
-const thrown = (r: TeamPassRefusal) =>
+export const teamPassError = (r: TeamPassRefusal) =>
   Object.assign(new Error(r.error), {
     code: r.code,
     name: r.code,
@@ -458,14 +464,14 @@ export function guardTeamPass<T extends object>(
     if (originator === deps.adminOriginator || !isTeamPassCall('createSignature', args))
       return original.call(manager, args, originator);
     const words = read(args, originator);
-    if (isTeamPassRefusal(words)) throw thrown(words);
+    if (isTeamPassRefusal(words)) throw teamPassError(words);
     let site = '';
     try {
       site = m.prepareOriginator!.call(manager, originator as string).normalized;
     } catch {
       /* an address the manager takes from nobody */
     }
-    if (!site) throw thrown(no('the calling site is not known'));
+    if (!site) throw teamPassError(no('the calling site is not known'));
     const base = m.underlying?.createSignature;
     if (typeof base !== 'function') throw new Error('guardTeamPass: the underlying wallet has no createSignature');
     const request: TeamAskRequest = {
@@ -482,7 +488,7 @@ export function guardTeamPass<T extends object>(
       teamPass: { words, account: deps.account },
     };
     const id = asks.make(deps.oncePrefix, deps.siteKey?.(site) ?? site, request, now());
-    if (id === null) throw thrown({ error: TEAM_PASS_OPEN_REFUSAL, code: TEAM_PASS_OPEN_CODE });
+    if (id === null) throw teamPassError({ error: TEAM_PASS_OPEN_REFUSAL, code: TEAM_PASS_OPEN_CODE });
     let granted: boolean;
     let asked = false;
     try {
@@ -493,11 +499,11 @@ export function guardTeamPass<T extends object>(
     if (granted !== true)
       throw Object.assign(new Error('Permission denied.'), { code: 'ERR_PERMISSION_DENIED', status: 403 });
     if (deps.openAccount() !== deps.account)
-      throw thrown({ error: TEAM_PASS_ACCOUNT_REFUSAL, code: TEAM_PASS_STALE_CODE });
+      throw teamPassError({ error: TEAM_PASS_ACCOUNT_REFUSAL, code: TEAM_PASS_STALE_CODE });
     // `asked`: a yes to a card nobody drew, or to one that has run out, is no yes.
     if (!asked || !near(madeAt(words), now()))
-      throw thrown({ error: TEAM_PASS_STALE_REFUSAL, code: TEAM_PASS_STALE_CODE });
-    return base.call(
+      throw teamPassError({ error: TEAM_PASS_STALE_REFUSAL, code: TEAM_PASS_STALE_CODE });
+    const result = await base.call(
       m.underlying,
       {
         protocolID: [...TEAM_PASS_PROTOCOL],
@@ -507,6 +513,8 @@ export function guardTeamPass<T extends object>(
       },
       originator,
     );
+    await asks.signed(words, site, deps.account).catch(() => undefined);
+    return result;
   };
   return manager;
 }

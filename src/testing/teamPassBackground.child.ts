@@ -178,19 +178,21 @@ for (const [name, t] of [
     return { card: kindsOf(c), once: c?.items[0].requestID.startsWith('once:team:'), signed: await valid(t, r) };
   });
 
-// A pass that was taken, ended in ten teams one after another: more than the cards a minute allowed otherwise.
+// A pass that was taken, ended in ten teams one after another: more than the cards a minute allowed otherwise. Then no
+// more cards for a while, whatever the answers were.
 await run('tenEnds', async () => {
   let signed = 0;
+  const origin = 'https://many.example';
   for (let i = 0; i < 10; i++) {
-    const t = end(SITE);
+    const t = end(origin);
     const asked = page(t);
     const c = await card();
     if (c) await answer(c, 'allow');
     if (await valid(t, await asked)) signed++;
   }
-  return signed;
+  const next = short(await page(end(origin)));
+  return { signed, next, card: kindsOf(await card(300)) };
 });
-
 // One question at a time for a site; the rest are refused without a card.
 await run('fourAtOnce', async () => {
   const four = [pass(SITE), pass(SITE), end(SITE), pass(SITE)].map((t) => page(t).then(short));
@@ -272,6 +274,27 @@ await run('blocked', async () => {
   if (c) await answer(c, 'block');
   const first = short(await asked);
   return { card: kindsOf(c), first: first.success, again: short(await page(end(origin))).code };
+});
+
+// Ended already: the same pass again gets no card, and one that was only refused does.
+await run('endedTwice', async () => {
+  const origin = 'https://twice.example.net';
+  const t = end(origin);
+  const again = () => ({ ...end(origin), browserKey: t.browserKey });
+  const cards: unknown[] = [];
+  const replies: unknown[] = [];
+  for (const [ask, choice] of [
+    [t, 'notNow'],
+    [again(), 'allow'],
+    [again(), 'allow'],
+  ] as const) {
+    const asked = page(ask);
+    const c = await card(400);
+    cards.push(kindsOf(c) ?? null);
+    if (c) await answer(c, choice);
+    replies.push(short(await asked).error ?? 'signed');
+  }
+  return { cards, replies };
 });
 
 said(`RESULT ${JSON.stringify(out)}`);

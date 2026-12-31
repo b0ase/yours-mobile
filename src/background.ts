@@ -32,6 +32,7 @@ import {
   OnceDenials,
   SessionBasketDenials,
   SESSION_DENIALS_KEY,
+  type SheetSlot,
   wantsManifestSheet,
 } from './services/sessionDenials';
 import { LEFT_UNTICKED_KEY, leftKey } from './services/leftUnticked';
@@ -597,7 +598,16 @@ import {
 } from './services/pinnedMint';
 import { oneUseGrant } from './services/oneShotGrant';
 import { signInBindingRefusal } from './services/signInBinding';
-import { isTeamPassCall, teamAsks, teamPassRefusal } from './services/teamPass';
+import {
+  isTeamPassCall,
+  TEAM_PASS_ENDED_REFUSAL,
+  TEAM_PASS_OPEN_CODE,
+  TEAM_PASS_MANY_REFUSAL,
+  TEAM_PASS_REFUSED_CODE,
+  teamAsks,
+  teamPassError,
+  teamPassRefusal,
+} from './services/teamPass';
 import { answerWithoutSheet, type SheetlessRequest } from './services/sheetlessAnswer';
 import { isOneUseRequestID } from './services/sharedKeySigning';
 import {
@@ -2003,18 +2013,19 @@ type BundledRequest = PermissionRequest & { requestID: string };
  * cap up for everyone (review of 276ee663). True when the sheet still has lines to show.
  */
 /**
- * Ending a team pass early is not held back by an earlier Not now, nor by a full cap: only by its own limit on repeats
- * (services/sessionDenials.ts TEAM_END_TRIES).
+ * Ending a team pass early is not held back by an earlier Not now to a pass, nor by a full cap: only by its own limits
+ * (services/sessionDenials.ts teamEndRefusal).
  */
 const endsTeamPass = (r: object): boolean => (r as BundleRequest).teamPass?.words.kind === 'end';
 /** End cards that took a slot of the cap and are not answered yet. */
-const endSlots = new Set<string>();
+const endSlots = new Map<string, SheetSlot>();
 const onceSheetAllowed = (bundle: { id: string; items: { requestID: string }[] }): boolean => {
   const once = bundle.items.filter((i) => isOneUseRequestID(i.requestID) && !endsTeamPass(i));
   // An End card takes a slot too, and gives it back when it is allowed. It is never refused for want of one: somebody
   // whose pass was taken may have to end it in many teams, one after another.
   const ending = bundle.items.find(endsTeamPass);
-  if (ending && onceDenials.allowSheet()) endSlots.add(ending.requestID);
+  const slot = ending ? onceDenials.takeSlot() : null;
+  if (ending && slot) endSlots.set(ending.requestID, slot);
   if (once.length === 0 || onceDenials.allowSheet()) return true;
   for (const r of once) {
     const pending = pendingPermissionRequests.get(r.requestID);
@@ -2129,6 +2140,10 @@ const onceDenials = new OnceDenials({
     await chrome.storage.session.set({ [ONCE_DENIALS_KEY]: entries });
   },
 });
+// What was ended is remembered once it is signed, not when it is allowed: a yes can still come to nothing.
+teamAsks.signed = async (words, site, account) => {
+  if (words.kind === 'end') await onceDenials.noteEnded(normalizeOriginator(site), account, words);
+};
 /** A one-signature request the user refused (services/sharedKeySigning.ts): remember it for the site. */
 const noteOnceDenial = (r: { requestID?: string; originator?: string }) => {
   if (!r.originator || r.originator === ADMIN_ORIGINATOR || !isOneUseRequestID(r.requestID) || endsTeamPass(r)) return;
@@ -3581,6 +3596,11 @@ const showPermissionPrompt = (request: PermissionRequest & { requestID: string }
       protocolCalls.count(permSite, [SEAL_PROTOCOL[0], SEAL_PROTOCOL[1]]),
     ) ||
       sealPasses.coversSpend({ ...request, originator: permSite }, payCallsInFlight.get(permSite) ?? 0));
+  const ends = (request as BundleRequest).teamPass;
+  const endRefusal =
+    ends?.words.kind === 'end'
+      ? onceDenials.teamEndRefusal(mintSite, ends.account, ends.words)
+      : Promise.resolve(null);
   const deniedThisSession =
     request.originator && request.originator !== ADMIN_ORIGINATOR && isBasketRead(request)
       ? basketDenials.has(normalizeOriginator(request.originator), request.basket)
@@ -3591,7 +3611,7 @@ const showPermissionPrompt = (request: PermissionRequest & { requestID: string }
           request.originator !== ADMIN_ORIGINATOR &&
           isOneUseRequestID(request.requestID)
         ? teamAsk
-          ? onceDenials[endsTeamPass(request) ? 'teamEndsHeld' : 'teamActive'](normalizeOriginator(request.originator))
+          ? endRefusal.then((why) => why === 'held' || (!endsTeamPass(request) && onceDenials.teamActive(mintSite)))
           : onceDenials.active(normalizeOriginator(request.originator))
         : Promise.resolve(false);
   return Promise.all([
@@ -3603,8 +3623,9 @@ const showPermissionPrompt = (request: PermissionRequest & { requestID: string }
       request.originator === ADMIN_ORIGINATOR ? undefined : request.originator,
       leftKey(request as BundleRequest),
     ),
+    endRefusal,
   ]).then(
-    ([blocked, trusted, refusedBefore, identity, left]) =>
+    ([blocked, trusted, refusedBefore, identity, left, endNo]) =>
       new Promise<void>((settleYes, settleNo) => {
         const askedAt = Date.now();
         const site = request.originator ?? '';
@@ -3613,7 +3634,9 @@ const showPermissionPrompt = (request: PermissionRequest & { requestID: string }
         let cardSettled = () => {};
         const resolve = () => {
           cardSettled();
-          if (endSlots.delete(request.requestID)) onceDenials.returnSlot();
+          const slot = endSlots.get(request.requestID);
+          if (slot) onceDenials.returnSlot(slot);
+          endSlots.delete(request.requestID);
           settleYes();
         };
         let endCard = false;
@@ -3646,6 +3669,14 @@ const showPermissionPrompt = (request: PermissionRequest & { requestID: string }
         }
         if (blocked) {
           refuseRequest(request, siteBlockedError()).catch(reject);
+          return;
+        }
+        if (endNo) {
+          const no =
+            endNo === 'ended'
+              ? { error: TEAM_PASS_ENDED_REFUSAL, code: TEAM_PASS_REFUSED_CODE }
+              : { error: TEAM_PASS_MANY_REFUSAL, code: TEAM_PASS_OPEN_CODE };
+          refuseRequest(request, teamPassError(no)).catch(reject);
           return;
         }
         if (sealCovered && accountContext?.wallet) {
@@ -3711,6 +3742,7 @@ const showPermissionPrompt = (request: PermissionRequest & { requestID: string }
         }
         pendingPermissionRequests.set(request.requestID, { request, resolve, reject });
         endCard = endsTeamPass(request);
+        if (endCard) void onceDenials.noteTeamEndCard(mintSite);
         // On a card with money: who asked is settled now, before another tab asks the same (mayJoin above).
         if (bundle?.items.some((i) => i.type === 'spending')) lineAskers(request.requestID, request.originator);
         cardSettled = leftOut.taps.cardOpen(site);
