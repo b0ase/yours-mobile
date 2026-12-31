@@ -1725,9 +1725,14 @@ describe('the name rule stops unnamed accounts, never named ones', () => {
           made.push(args);
           return { txid: 'cd'.repeat(32) };
         },
-        listActions: async () => ({
-          totalActions: made.length,
-          actions: made.map((m) => ({ txid: 'cd'.repeat(32), status: 'unproven', outputs: m.outputs })),
+        // None is marked failed.
+        listActions: async ({ labels }: { labels: string[] }) => ({
+          totalActions: labels.length > 1 ? 0 : made.length,
+          actions: (labels.length > 1 ? [] : made).map((m) => ({
+            txid: 'cd'.repeat(32),
+            status: 'unproven',
+            outputs: m.outputs,
+          })),
         }),
       };
       const err = await revealMany({ ...a.ctx, wallet } as never, [item(), item()] as never[]).catch((e) => e);

@@ -1,5 +1,6 @@
 import { executeTrackedAction, inscribe, type OneSatContext } from '@1sat/actions';
 import { Hash, PublicKey, Script, Transaction, Utils, type CreateActionArgs, type WalletInterface } from '@bsv/sdk';
+import { sdk as toolboxSdk } from '@bsv/wallet-toolbox-client';
 import { assertNameToPost, NameNeededError } from '../feed/authorBinding';
 import { publish } from '../feed/feedApi';
 import { fileToBase64, withFeeOutput } from '../mint/mint';
@@ -269,8 +270,10 @@ export type Revealed = boolean | null;
 
 /**
  * Which private items have been made public, by the wallet's own reveal records, every page of them. A record that is
- * still going out counts as public. Null for an item whose reveal failed (it may still have got out), and for every
- * item not found when the records couldn't all be read.
+ * still going out counts as public. Null for an item whose reveal is marked failed (it may still have got out), and
+ * for every item not found when the records couldn't all be read. Searched twice, as nativeSeal.findSealAction does:
+ * the ordinary list leaves out what is marked failed, so those are asked for by their own label (read only: never
+ * 'unfail', which rewrites their status).
  */
 export async function readReveals(
   wallet: Pick<WalletInterface, 'listActions'>,
@@ -278,19 +281,24 @@ export async function readReveals(
   const PAGE = 500;
   const open = new Set<string>();
   const unsure = new Set<string>();
-  let all = false;
-  try {
-    for (let offset = 0; ; offset += PAGE) {
-      const r = await wallet.listActions({ labels: [REVEAL_LABEL], includeOutputs: true, limit: PAGE, offset });
+  const read = async (labels: string[], to: Set<string>) => {
+    for (let offset = 0; ; ) {
+      const r = await wallet.listActions({ labels, includeOutputs: true, limit: PAGE, offset });
       for (const a of r.actions) {
         // Never handed to the network.
         if (['nosend', 'unsigned', 'nonfinal'].includes(String(a.status))) continue;
-        const to = a.status === 'failed' ? unsure : open;
         for (const o of a.outputs ?? [])
           for (const t of o.tags ?? []) if (t.startsWith('reveal:')) to.add(t.slice('reveal:'.length));
       }
-      if (!r.actions.length || offset + r.actions.length >= r.totalActions) break;
+      offset += r.actions.length;
+      if (offset >= r.totalActions) return;
+      if (!r.actions.length) throw new Error('the list stopped short');
     }
+  };
+  let all = false;
+  try {
+    await read([REVEAL_LABEL], open);
+    await read([REVEAL_LABEL, toolboxSdk.specOpFailedActions], unsure);
     all = true;
   } catch (e) {
     console.warn('[private] reveal records could not be read:', e);
