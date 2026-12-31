@@ -101,6 +101,17 @@ describe('login signature', () => {
     }
   });
 
+  test('a service link is never signed over a pairing, not even for the paired site', async () => {
+    const { d, asks, calls } = deps();
+    for (const data of ['anything', loginMessage(ORIGIN, NONCE, EXP)]) {
+      const p = { ...login({}, data), protocolID: [2, ' Bwallet service link'] };
+      const r = await handlePairLoginCall('CHL', ORIGIN, 'createSignature', p, d, NOW);
+      expect(r && 'error' in r && r.error.code).toBe('REJECTED');
+    }
+    expect(asks).toHaveLength(0);
+    expect(calls).toHaveLength(0);
+  });
+
   test('parseLoginRequest only takes the byte-exact text for the paired origin', () => {
     expect(parseLoginRequest(login(), ORIGIN, NOW)).toEqual({
       origin: ORIGIN,

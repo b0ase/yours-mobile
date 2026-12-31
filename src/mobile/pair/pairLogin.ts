@@ -28,13 +28,17 @@ import { USER_DENIED_CODE, USER_DENIED_MESSAGE } from '../../services/userDenied
 import { APP_NAME } from '../storeBuild';
 import {
   hubOrigins,
+  isBoundSignCall,
   isSignInCall,
   LOGIN_PROTOCOL_NAME,
   loginMessage,
   parseLoginRequest,
   parseSignInRequest,
+  signInBindingRefusal,
   type LoginRequest,
 } from '../../services/signInBinding';
+import { signInRefused, tellSignInRefused } from '../../services/signInRefused';
+import { toast } from '../toast';
 
 // The validator is shared by every transport (services/signInBinding.ts); re-exported for existing callers.
 export {
@@ -68,6 +72,11 @@ export const isLoginProtocolCall = (action: string, params: unknown) => isSignIn
  * the hub gets no sign-in at all, under either sign-in protocol (security review of PR #512, 4 Dec 2026).
  */
 export const PAIRED_HUB_REFUSAL = `${APP_NAME} can't sign you in to id.bwalletx.com over a paired link: it can't confirm which site is asking. Use the ${APP_NAME} extension.`;
+
+export const PAIRED_LINK_REFUSAL = `This can't be linked from a paired phone. Open the page with the ${APP_NAME} extension, or in ${APP_NAME} itself.`;
+
+const told = (action: string, params: unknown, origin: string, why: string) =>
+  tellSignInRefused(signInRefused(action, params, origin, why), toast);
 
 /** getPublicKey({ identityKey: true }) and nothing that changes what is returned. */
 export const isIdentityKeyCall = (action: string, params: unknown) => {
@@ -212,11 +221,21 @@ export async function handlePairLoginCall(
   deps: PairLoginDeps,
   now = Date.now(),
 ): Promise<PairLoginReply | null> {
+  // A service link takes money rights, so it is not signed for an address the relay only reported. Said here in words
+  // that fit; the checks further in refuse it too.
+  if (isBoundSignCall(action, params) && !isLoginProtocolCall(action, params)) {
+    const other = signInBindingRefusal(action, params, sessionOrigin, now);
+    if (other) told(action, params, sessionOrigin, other);
+    return { error: { code: 'REJECTED', message: other ?? PAIRED_LINK_REFUSAL } };
+  }
   if (isLoginProtocolCall(action, params)) {
     // Bound to THIS pairing's origin (services/signInBinding.ts, the same check as every other transport); the hub's
     // protocol only for a pairing whose origin is the hub.
     const req = parseSignInRequest(params, sessionOrigin, now);
-    if (typeof req === 'string') return { error: { code: 'REJECTED', message: req } };
+    if (typeof req === 'string') {
+      told(action, params, sessionOrigin, req);
+      return { error: { code: 'REJECTED', message: req } };
+    }
     if (!deps.proven && hubOrigins().includes(req.origin))
       return { error: { code: 'REJECTED', message: PAIRED_HUB_REFUSAL } };
     if (!deps.wallet) return LOCKED;
