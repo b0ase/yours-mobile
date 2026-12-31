@@ -407,9 +407,10 @@ describe('the owner’s scan', () => {
       spent: (t, v) => (planted.some((p) => id(p) === t) ? never() : real.spent(t, v)),
     });
     // 40 strangers' locks that never answer need 40 x askMs, more than the whole readMs: the time runs out, and the
-    // owner's own lock must already have been asked about.
-    const askMs = 10;
-    const readMs = 250;
+    // owner's own lock must already have been asked about. A 250 ms budget was too tight on a busy machine (the owner's
+    // own check didn't fit); 1 s holds with every core busy.
+    const askMs = 40;
+    const readMs = 1000;
     expect(40 * askMs).toBeGreaterThan(readMs);
     const t0 = Date.now();
     const { locks } = await scanForLocks(keys, slow, { askMs, readMs });
