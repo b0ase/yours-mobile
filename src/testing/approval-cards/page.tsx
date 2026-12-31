@@ -115,7 +115,9 @@ w.cards = {
       ],
       // The harness price: $40 a coin.
       pays: model.payment ? `${Math.round((model.payment.satoshis / 1e8) * 40 * 100)}¢` : '',
-      remember: items.some((i) => i.type !== 'spending' && !i.reconnect) && c.kind !== 'seal' && c.kind !== 'signonce',
+      remember:
+        items.some((i) => i.type !== 'spending' && !i.reconnect) &&
+        !['seal', 'signonce', 'teamPass', 'teamPassConnect', 'teamEnd'].includes(c.kind),
     };
   },
   show(c: CardCase, inPage: boolean) {

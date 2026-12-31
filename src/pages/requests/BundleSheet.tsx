@@ -29,6 +29,7 @@ import {
   type BundleRequest,
 } from '../../services/permissionBundle';
 import type { MintSheet } from '../../services/pinnedMint';
+import { TEAM_PASS_ACCOUNT_REFUSAL, teamPassCard } from '../../services/teamPass';
 import {
   approvalKindForSheet,
   lineParts,
@@ -181,6 +182,11 @@ export const BundleSheet = (props: {
   const seal = request.items.length === 1 ? request.items[0].seal : undefined;
   // A contact one of our apps asks to save (services/contactsRead.ts), alone on the sheet.
   const contact = request.items.length === 1 ? request.items[0].contactSave : undefined;
+  // A team pass or its end (services/teamPass.ts), read by the wallet from the very text it will sign.
+  const teamAsk = request.items.find((r) => r.teamPass)?.teamPass;
+  const team = useMemo(() => (teamAsk ? teamPassCard(teamAsk.words) : undefined), [teamAsk]);
+  // It is signed by the account that was open when it was asked. Another one open now: nothing to allow here any more.
+  const otherAccount = !!teamAsk && teamAsk.account !== signer?.pubKeys?.identityPubKey;
   // "Put $X in <site>'s envelope" / "Top up the envelope": a payment from a micropayments site, or one with an envelope.
   // Store builds never offer an envelope (storeBuild.ts ENVELOPES_ENABLED).
   const envelope = ENVELOPES_ENABLED && !mint && model.payment && allowance?.usdPerBsv ? allowance.envelope : undefined;
@@ -263,37 +269,39 @@ export const BundleSheet = (props: {
   const framePair = request.items.find((r) => r.framePair)?.framePair;
   const verb = careful
     ? 'I trust it, allow'
-    : framePair
-      ? 'Allow inside this site'
-      : reconnect
-        ? 'Reconnect'
-        : mint
-          ? mint.title.split(' ')[0]
-          : seal
-            ? SEAL_BUTTON
-            : contact
-              ? contact.nothing
-                ? 'OK'
-                : 'Save'
-              : kind === 'post'
-                ? model.payment
-                  ? 'Allow'
-                  : 'Allow posting'
-                : kind === 'signonce'
-                  ? request.items[0]?.usageType === 'hmac' || request.items[0]?.oneUseCall === 'decrypt'
-                    ? 'Allow once'
-                    : 'Sign once'
-                  : kind === 'private'
+    : team && kind === 'team'
+      ? team.button
+      : framePair
+        ? 'Allow inside this site'
+        : reconnect
+          ? 'Reconnect'
+          : mint
+            ? mint.title.split(' ')[0]
+            : seal
+              ? SEAL_BUTTON
+              : contact
+                ? contact.nothing
+                  ? 'OK'
+                  : 'Save'
+                : kind === 'post'
+                  ? model.payment
                     ? 'Allow'
-                    : kind === 'signin'
-                      ? 'Connect and sign in'
-                      : kind === 'pay'
-                        ? model.mode === 'connectAndPay'
-                          ? 'Connect'
-                          : 'Pay'
-                        : many
-                          ? 'Allow all'
-                          : 'Connect';
+                    : 'Allow posting'
+                  : kind === 'signonce'
+                    ? request.items[0]?.usageType === 'hmac' || request.items[0]?.oneUseCall === 'decrypt'
+                      ? 'Allow once'
+                      : 'Sign once'
+                    : kind === 'private'
+                      ? 'Allow'
+                      : kind === 'signin'
+                        ? 'Connect and sign in'
+                        : kind === 'pay'
+                          ? model.mode === 'connectAndPay'
+                            ? 'Connect'
+                            : 'Pay'
+                          : many
+                            ? 'Allow all'
+                            : 'Connect';
   // A requested line left unticked is named on the button (owner, 26 Oct 2026: Connect silently left "bchat
   // documents" ungranted). Display only: the decisions are the ticks as drawn.
   const lineTicked = (i: number) => isChecked(model.lines[i].requestID, model.lines[i].checked);
@@ -323,7 +331,8 @@ export const BundleSheet = (props: {
   const hasChoices = model.lines.some((l) => !l.checked);
   // Lines with a choice first. One that joined live goes last of all, so nothing moves under a finger.
   const { rowLines, lateLines } = useMemo(() => {
-    const opened = model.lines.filter((l) => !l.isNew);
+    // The team pass is the card itself (its intro), not a line with a tick.
+    const opened = model.lines.filter((l) => !l.isNew && !l.team);
     const first = opened.filter((l) => (careful ? l.risky : !l.checked));
     return {
       rowLines: [...first, ...opened.filter((l) => !first.includes(l))],
@@ -334,7 +343,7 @@ export const BundleSheet = (props: {
   const rowsRef = useRef<HTMLDivElement>(null);
   // What comes before the lines: in more than one part where a short card may have to share it between steps.
   // The warning for a site inside another site is a part of its own, first, whatever kind of card it is.
-  const hasBody = !!seal || careful || !!model.payment || ['post', 'signin', 'signonce'].includes(kind);
+  const hasBody = !!seal || careful || !!model.payment || ['post', 'signin', 'signonce', 'team'].includes(kind);
   const bodyCount = !hasBody ? 0 : seal && !careful ? SEAL_PARTS : kind === 'signonce' ? 2 : 1;
   const introParts = bodyCount + (framePair ? 1 : 0);
   // A sheet that answers one thing once stores nothing, so it has nothing to remember.
@@ -342,6 +351,7 @@ export const BundleSheet = (props: {
   const offersRemember =
     !seal &&
     kind !== 'signonce' &&
+    kind !== 'team' &&
     request.items.some((i) => i.type !== 'spending' && !i.reconnect && !i.framePair && !i.contactSave);
   const offersTrust = offersRemember && !mint && canTrust && remember;
   const payees = useMemo(() => {
@@ -529,6 +539,21 @@ export const BundleSheet = (props: {
     </span>
   );
 
+  // The name this account goes by, for the card that says who signs: made safe and short, as a person's own words are.
+  const teamAs = (
+    <>
+      <bdi>
+        {cutTo(plainText(signerNames.paymail || signerNames.displayName || signer?.name || ''), 32) || 'this account'}
+      </bdi>
+      {signerFingerprint && (
+        <span className="font-mono" style={{ userSelect: 'none', fontSize: 12, fontWeight: 400, color: CARD.muted }}>
+          {' '}
+          · {signerFingerprint}
+        </span>
+      )}
+    </>
+  );
+
   // Remember and "Don't ask again": granted by Allow, so drawn with their ticks like any other line.
   const optionRow = (id: string, on: boolean, set: (v: boolean) => void, head: string, rest: string) => (
     <label
@@ -623,7 +648,7 @@ export const BundleSheet = (props: {
           label: noneTicked && !dontConnect ? 'Tick a line to allow' : said,
           name: callsCard ? '' : leftOut.replace(/^ without /, ''),
           onClick: () => void send(dontConnect ? 'notNow' : 'allow'),
-          disabled: allowDisabled || (noneTicked && !dontConnect),
+          disabled: allowDisabled || (noneTicked && !dontConnect) || otherAccount,
           busy,
         };
 
@@ -823,6 +848,32 @@ export const BundleSheet = (props: {
         )}
       </div>,
     ];
+  } else if (kind === 'team' && team) {
+    // Passes and ends (services/teamPass.ts): the whole of it on the card, in the wallet's words. The address is the one
+    // the call came from, whole at the top of the card; the name the site gives itself is in quotes, as its own.
+    title = (
+      <>
+        {team.title[0]}
+        {gold(team.host.length <= 24 ? team.host : 'this site')}
+        {team.title[1]}
+      </>
+    );
+    body = (
+      <div className="flex flex-col" style={{ gap: 3, fontSize: steps.linePx(14), lineHeight: 1.3 }} data-testid="team">
+        <span data-testid="team-as" style={{ fontWeight: 600 }}>
+          {otherAccount ? TEAM_PASS_ACCOUNT_REFUSAL : <>as {teamAs}</>}
+        </span>
+        {/* No ticks: some of it is only what the site says. */}
+        {team.lines.map((l) => (
+          <span key={l} className="flex items-start gap-2">
+            <span aria-hidden="true">·</span>
+            <span className="flex-1 min-w-0">
+              <SaidText text={l} />
+            </span>
+          </span>
+        ))}
+      </div>
+    );
   } else if (kind === 'private') {
     hero = <SignInHero />;
     siteSub = 'No money moves';
@@ -996,7 +1047,7 @@ export const BundleSheet = (props: {
       ? `${hasChoices ? 'Choices' : 'Step'} ${steps.step + 1} of ${steps.count}`
       : hasChoices
         ? 'Tick what you want to allow'
-        : seal || kind === 'signonce'
+        : seal || kind === 'signonce' || kind === 'team'
           ? 'What you approve'
           : model.lines.length
             ? 'What you allow'
@@ -1105,7 +1156,11 @@ export const BundleSheet = (props: {
       <ApprovalCard
         tone={careful || kind === 'signonce' ? 'red' : 'gold'}
         // A pairing's own key is long and means nothing to a person: the name, as what it is, a claim.
-        site={isPairedHost(request.originator) ? `Says it is ${pairedName(request.originator)}` : request.originator}
+        site={
+          isPairedHost(request.originator)
+            ? `Says it is ${pairedName(request.originator)}`
+            : (team?.host ?? request.originator)
+        }
         siteSub={underHeading || undefined}
         onClose={() => void send('notNow')}
         closeLabel="Deny and close"
@@ -1123,7 +1178,7 @@ export const BundleSheet = (props: {
         }
         primary={careful ? deny : allow}
         secondary={careful ? allow : deny}
-        tertiary={careful || kind === 'signonce' ? block : undefined}
+        tertiary={careful || kind === 'signonce' || kind === 'team' ? block : undefined}
         error={
           usbError ||
           (mustRead && !inPane && (steps.scrolls || slow)

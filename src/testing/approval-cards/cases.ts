@@ -4,6 +4,7 @@
  * unticked here is one that starts unticked in the wallet.
  */
 import type { BundleRequest } from '../../services/permissionBundle';
+import { KEEPS_NOTHING } from '../../services/teamPass';
 
 export const KINDS = [
   'connect',
@@ -21,6 +22,9 @@ export const KINDS = [
   'framed',
   'twoPays',
   'reconnectPay',
+  'teamPass',
+  'teamPassConnect',
+  'teamEnd',
 ] as const;
 export type CardKind = (typeof KINDS)[number];
 export const COUNTS = [0, 1, 2, 3, 5, 10] as const;
@@ -39,7 +43,9 @@ const MANY = 14;
 /** SEAL and SIGN ONCE are for one request alone: with anything else the card is another kind, drawn in its own row.
  * CAREFUL needs something to be careful of. */
 export const drawn = ({ kind, n }: CardCase) =>
-  kind === 'seal' || kind === 'signonce' ? n === 0 : (kind !== 'careful' && kind !== 'twoPays') || n > 0;
+  ['seal', 'signonce', 'teamPass', 'teamPassConnect', 'teamEnd'].includes(kind)
+    ? n === 0
+    : (kind !== 'careful' && kind !== 'twoPays') || n > 0;
 
 const LONG_HOST = 'members.the-very-long-merchant-name-of-somewhere.example.com';
 const LONG_WORDS =
@@ -198,6 +204,42 @@ export const caseRequest = (c: CardCase) => {
             }),
           ),
         ];
+      // Team passes (services/teamPass.ts): alone, with who the person is, and ending them.
+      case 'teamPass':
+      case 'teamPassConnect':
+      case 'teamEnd': {
+        const at = Date.UTC(2026, 11, 31, 23, 30);
+        const shared = {
+          origin: `https://${site}${c.long ? ':8443' : ''}`,
+          team: `t${'0'.repeat(31)}`,
+          random: '0'.repeat(32),
+        };
+        const words =
+          c.kind === 'teamEnd'
+            ? {
+                ...shared,
+                kind: 'end' as const,
+                browserKey: c.long ? null : 'a'.repeat(64),
+                before: c.long ? at : null,
+                keep: c.long ? 'b'.repeat(64) : KEEPS_NOTHING,
+                at,
+              }
+            : {
+                ...shared,
+                kind: 'pass' as const,
+                app: c.long ? 'The Very Long Name Of A Shop For Editors' : 'Example Editor',
+                browserKey: 'a'.repeat(64),
+                from: at,
+                until: at + (c.long ? 47 * 60 + 59 : 24 * 60) * 60_000,
+              };
+        const pass = req('once:team', {
+          protocolID: proto(2, 'sign team work'),
+          counterparty: 'anyone',
+          usageType: 'signing',
+          teamPass: { words, account: `02${'ab'.repeat(32)}` },
+        });
+        return c.kind === 'teamPassConnect' ? [{ ...name, newSiteIdentity: true }, pass] : [pass];
+      }
       case 'live':
         return [name, basket, ...some((i) => ({ ...unticked(i + 1), addedLive: true }))];
     }

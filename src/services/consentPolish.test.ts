@@ -30,7 +30,7 @@ describe('the SIGN ONCE card', () => {
   });
   test('careful style (red tone), one tap on "Sign once", with Not now and Block this site', () => {
     expect(sheet).toContain("tone={careful || kind === 'signonce' ? 'red' : 'gold'}");
-    expect(sheet).toContain("tertiary={careful || kind === 'signonce' ? block : undefined}");
+    expect(sheet).toMatch(/tertiary=\{\s*careful \|\| kind === 'signonce' \|\|[^{}]*\? block : undefined\s*\}/);
     // The main button is still allow ("Sign once"), not the careful card's Not now.
     expect(sheet).toContain('primary={careful ? deny : allow}');
     expect(sheet).toMatch(

@@ -48,6 +48,7 @@ import {
   type CertificateCallInfo,
 } from './certificateCalls';
 import { certFieldList, certTypeName, isKnownCertType, siteReason, CERTIFICATE_ALSO_SHARES } from './certificateWords';
+import { teamPassCard, type TeamPassSheet } from './teamPass';
 import { isSiteKeyProtocol, newSiteIdentityLine, siteKeyLine } from './siteIdentity';
 
 export { BLOCK_SITE_BASKET };
@@ -161,6 +162,11 @@ export interface BundleRequest {
    * (outsiderWarning.ts), so a request that lost this gets nothing.
    */
   claims?: { app: string; can: string; yours: string };
+  /**
+   * A team pass or its end (services/teamPass.ts guardTeamPass), read from the text itself: what the card says. The wallet
+   * makes it, on a "once:" request; it is the whole of the card but for who the person is.
+   */
+  teamPass?: TeamPassSheet;
   /** The person left this unticked before and has now done something that asks for it again (leftUnticked.ts). */
   leftBefore?: boolean;
 }
@@ -231,11 +237,19 @@ export const tapPredatesLiveLines = (
  * else waits and gets its own sheet once this one is answered.
  */
 const joinsLive = (items: BundleRequest[], request: BundleRequest): boolean => {
+  if (request.teamPass || items.some((i) => i.teamPass)) return false;
   if (request.type === 'spending' || request.seal || items.some((i) => i.seal)) return false;
   if (request.contactSave || items.some((i) => i.contactSave)) return false;
   const kindOf = (list: BundleRequest[]) =>
     approvalKindForSheet(buildSheetModel({ originator: request.originator, items: list }));
   return kindOf([...items, { ...request, addedLive: true }]) === kindOf(items);
+};
+
+/** A team pass shares its card with one thing only: who the person is. Anything else waits for a card of its own. */
+const mayShare = (items: BundleRequest[], request: BundleRequest): boolean => {
+  const all = [...items, request];
+  const teams = all.filter((r) => r.teamPass).length;
+  return teams === 0 || (teams === 1 && all.every((r) => r.teamPass || isIdentityKeyRequest(r)));
 };
 
 /** Most requests one site may have waiting behind its open sheet. More are refused, so nothing can starve. */
@@ -291,6 +305,11 @@ export interface BundlerOptions<R extends BundleRequest> {
  * (addedLive), so nothing is split into a second sheet.
  */
 export const DEFAULT_MERGE_WINDOW_MS = 60;
+/**
+ * A card that opens with a team pass waits a little longer: a new site asks who the person is in the same moment, and that
+ * request takes longer to get here (background.ts identityStatusFor). Too late, it would be a second card.
+ */
+export const TEAM_MERGE_WINDOW_MS = 250;
 
 let idCounter = 0;
 const defaultId = () => `bundle-${Date.now().toString(36)}-${(idCounter++).toString(36)}`;
@@ -330,7 +349,7 @@ export class PermissionBundler<R extends BundleRequest = BundleRequest> {
   add(request: R): PermissionBundle<R> | undefined {
     const existing = this.openFor(request.originator);
     if (existing?.items.some((i) => i.requestID === request.requestID)) return existing;
-    if (existing && existing.state === 'collecting') {
+    if (existing && existing.state === 'collecting' && mayShare(existing.items, request)) {
       existing.items.push(request);
       return existing;
     }
@@ -370,7 +389,10 @@ export class PermissionBundler<R extends BundleRequest = BundleRequest> {
     this.bundles.set(bundle.id, bundle);
     this.timers.set(
       bundle.id,
-      this.setTimer(() => this.flush(bundle.id), this.windowMs),
+      this.setTimer(
+        () => this.flush(bundle.id),
+        items.some((i) => i.teamPass) ? Math.max(this.windowMs, TEAM_MERGE_WINDOW_MS) : this.windowMs,
+      ),
     );
     return bundle;
   }
@@ -381,7 +403,11 @@ export class PermissionBundler<R extends BundleRequest = BundleRequest> {
     const queue = this.queues.get(originator);
     this.queues.delete(originator);
     if (!queue || queue.length === 0) return undefined;
-    const bundle = this.open(originator, queue);
+    // As many as may share a card, in order; the rest go on waiting.
+    const items: R[] = [];
+    while (queue.length && mayShare(items, queue[0])) items.push(queue.shift()!);
+    if (queue.length) this.queues.set(originator, queue);
+    const bundle = this.open(originator, items);
     this.opts.onPromote?.(bundle);
     return bundle;
   }
@@ -563,6 +589,8 @@ export interface SheetLine {
   alsoFor?: string[];
   /** Joined while the sheet was open: shown as "New: …" with its own tick, never covered by Allow alone. */
   isNew?: boolean;
+  /** A team pass or its end: drawn by the card itself, in words of its own (services/teamPass.ts). */
+  team?: boolean;
   /** The only line on its sheet and a one-signature request: the SIGN ONCE card, one tap (buildSheetModel). */
   once?: boolean;
   /** For a key used only for your own data (counterparty self): what it keeps private, e.g. "Ask b chats". */
@@ -617,6 +645,8 @@ const protoLevel = (r: BundleRequest) => Number(r.protocolID?.[0] ?? 0);
 /** True when a request should never be pre-ticked (plan §3c). */
 export const isRiskyRequest = (r: BundleRequest): boolean => {
   if (r.privileged) return true;
+  // A team pass has a card of its own, which is about nothing else.
+  if (r.teamPass) return false;
   // NOT counterparty 'anyone' (owner, 11 Oct 2026): it is how a site gets a signature it can check
   // with only your public identity key, e.g. "Sign in with bWalletX" on bChatX. It proves you hold
   // your key and moves nothing; anything "encrypted for anyone" is readable from your public key
@@ -925,6 +955,10 @@ const lineText = (r: BundleRequest): string => {
       if (r.contactsRead) return CONTACTS_READ_LINE;
       if (r.callSession) return CALL_SESSION_LINE;
       if (r.contactSave) return r.contactSave.text;
+      if (r.teamPass) {
+        const card = teamPassCard(r.teamPass.words);
+        return `${card.title[0]}${card.host}${card.title[1]}`;
+      }
       // A key linkage reveal says its scope, who gets it and that it can't be taken back (keyLinkage.ts).
       if (isKeyLinkRequest(r)) {
         const info = keyLinkInfo(r);
@@ -1099,7 +1133,7 @@ export const POST_REASONS = { basket: 'Post as you', signature: 'Sign your posts
 const rowExtras = (r: BundleRequest): Pick<SheetLine, 'tag' | 'siteReason'> => {
   // The wallet's own questions: their words are whole, and their reason is the wallet's.
   if (r.balanceRead || r.collectiblesRead || r.collectibleProof || r.mailRead || r.contactsRead || r.claims) return {};
-  if (r.callSession || r.contactSave || r.reconnect || r.framePair || r.seal) return {};
+  if (r.callSession || r.contactSave || r.reconnect || r.framePair || r.seal || r.teamPass) return {};
   const tags: string[] = [];
   if (r.type === 'basket' && r.basket && !isPostBasket(r))
     tags.push(`Kept as "${cutTo(plainName(r.basket) || 'no name', NAME_ON_ROW)}"`);
@@ -1236,6 +1270,8 @@ export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'i
     // the calls line (getCallSession). On bPhoneX's connect card (connectWith) the last two start as one constant says.
     // A contact to save (saveContact) is the whole of its own sheet, whose button says Save; beside anything else it is
     // not ticked.
+    // A team pass: the button approves it, in words of its own. The wallet made the request, never a site.
+    const team = !!r.teamPass && isOneUseRequest(r) && !r.addedLive;
     const saveAlone = isContactSaveRequestId(r.requestID) && !r.addedLive && bundle.items.length === 1;
     const checked =
       !r.claims &&
@@ -1247,13 +1283,14 @@ export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'i
         (CONNECT_EXTRAS_TICKED && connecting && !!r.connectWith && !r.addedLive)) &&
       (!r.contactSave || saveAlone) &&
       (!post || partOfPosting(r)) &&
-      (once || sealAlone || (!risky && !r.addedLive && !isSharedKeyRequest(r) && !actionLabelOf(r)));
+      (once || team || sealAlone || (!risky && !r.addedLive && !isSharedKeyRequest(r) && !actionLabelOf(r)));
     // The hub's sign-in reads "Sign in to <host>" (signInBinding.ts).
     const boundSignIn = isHubSignInSignature(r);
     const text = boundSignIn ? `Sign in to ${originHost(bundle.originator)}` : plainText(lineText(r));
     lines.push({
       requestID: r.requestID,
-      ...(once ? { once: true } : {}),
+      ...(once && !team ? { once: true } : {}),
+      ...(team ? { team: true } : {}),
       text: r.addedLive ? `New: ${text}` : text,
       ...(boundSignIn ? { boundSignIn: true } : {}),
       ...(r.addedLive ? { isNew: true } : {}),
@@ -1308,7 +1345,7 @@ export interface SheetView {
 }
 
 /** Card kind, as approvalKindForSheet names it (kept as a string here to avoid an import cycle). */
-type FaceKind = 'signin' | 'connect' | 'pay' | 'mint' | 'careful' | 'post' | 'private' | 'signonce';
+type FaceKind = 'signin' | 'connect' | 'pay' | 'mint' | 'careful' | 'post' | 'private' | 'signonce' | 'team';
 
 /** The lines a card's face describes without drawing them (see SheetView.summarised). Fails closed. */
 export const faceSummary = (model: Pick<SheetModel, 'lines'>, kind?: FaceKind): Set<string> => {

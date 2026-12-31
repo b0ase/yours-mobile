@@ -203,6 +203,9 @@ const shoot = async (page: Page, dir: string, c: CardCase, size: string, step: n
     framed: [0, 1],
     twoPays: [1],
     reconnectPay: [0],
+    teamPass: [0],
+    teamPassConnect: [0],
+    teamEnd: [0],
   };
   if (!wanted[c.kind]?.includes(c.n) || !/^(392x540|320x568|375x667)/.test(size)) return;
   await new Promise((r) => setTimeout(r, 700)); // the card has faded in
@@ -300,6 +303,9 @@ const measure = async (page: Page, c: CardCase, s: (typeof SIZES)[number], text:
     problems.push(`the button does not say what is left out ("${last.words}")`);
   if (owed.pays && last.allow && !last.words.includes(owed.pays))
     problems.push(`the button does not say it pays ("${last.words}")`);
+  // A team pass, with who the person is beside it, is one view at the usual text size: no second step, no scrolling.
+  if (c.kind.startsWith('team') && !c.long && text === 100 && steps.length !== 1)
+    problems.push(`takes ${steps.length} steps`);
   if (owed.remember !== steps.some((l) => l.blocks.includes('remember')))
     problems.push('Remember is not as it should be');
   failures.push(...problems.map((p) => `${where}, ${p}`));
