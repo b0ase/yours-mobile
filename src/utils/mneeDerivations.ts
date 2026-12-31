@@ -1,4 +1,5 @@
-import { DEFAULT_DEPOSIT_PREFIX, LEGACY_ONESAT_PROTOCOL, ONESAT_PROTOCOL, type KeyDerivation } from '@1sat/actions';
+import { DEFAULT_DEPOSIT_PREFIX, LEGACY_ONESAT_PROTOCOL, type KeyDerivation } from '@1sat/actions';
+import { ONESAT_PROTOCOL } from './onesatKeys';
 
 export const MNEE_PROTOCOLS = [ONESAT_PROTOCOL, LEGACY_ONESAT_PROTOCOL] as const;
 

@@ -6,7 +6,8 @@
  * compressed public key (hex), so the server can match it to the output.
  * An NFT in an OrdLock listing (tag `ordlock`) isn't P2PKH to that key, so the server refuses it: we don't sign.
  */
-import { listOrdinals, P1SAT_PROTOCOL, type OneSatContext } from '@1sat/actions';
+import { listOrdinals, type OneSatContext } from '@1sat/actions';
+import { P1SAT_PROTOCOL } from '../../utils/onesatKeys';
 import { Utils, type WalletProtocol } from '@bsv/sdk';
 import { normOutpoint, PodcastListedError, type OwnerSigner } from './podcasts';
 

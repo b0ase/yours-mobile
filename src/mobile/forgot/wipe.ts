@@ -6,6 +6,12 @@ import { IS_EXTENSION } from '../extension';
 import { CLOSE_FOR_RELOAD_ACTION, CLOSE_FOR_RELOAD_CAP_MS } from '../account/closeForReload';
 import { settleWithin, within } from '../../utils/settleWithin';
 import { endCallsHere } from '../../services/callSessionAction';
+import {
+  NEWER_DATABASE_ASK_AGAIN,
+  NEWER_DATABASE_KEEP,
+  newerDatabaseHere,
+  type NewerCheck,
+} from '../../services/newerDatabase';
 
 /**
  * "Forgot password": remove the wallet stored on this device so it can be
@@ -38,6 +44,9 @@ export const WIPE_CAPS: WipeCaps = { closeMs: CLOSE_FOR_RELOAD_CAP_MS, dbMs: 3_0
 /** The wallet's keys may still be on this device: the wipe failed and says so (the screen offers Try again). */
 export class WipeError extends Error {}
 
+/** Nothing was removed: a newer app has used the wallet's database, or that couldn't be told and nobody was warned. */
+export class NewerDatabaseError extends WipeError {}
+
 type Deps = {
   chrome: any;
   native: Pick<YoursNativePlugin, 'biometricRemove' | 'secureKeys' | 'secureRemove'>;
@@ -57,6 +66,10 @@ type Deps = {
   /** End what an app has open to call as this wallet (services/callSession.ts). */
   endCalls?: () => Promise<void>;
   wait?: (ms: number) => Promise<void>;
+  /** Looks at one wallet database before it is deleted (services/newerDatabase.ts). Forgot password only. */
+  isNewer?: NewerCheck['isNewer'];
+  /** The person was told that the version couldn't be checked, and went on. */
+  versionUnknownOk?: boolean;
   /** Open the restore screen after the reload (Forgot password). Account deletion passes false. */
   restore?: boolean;
   /**
@@ -105,10 +118,19 @@ export const wipeLocalWallet = async ({
   wait = (ms) => new Promise((r) => setTimeout(r, ms)),
   restore = true,
   everySecureItem = !restore,
+  isNewer,
+  versionUnknownOk = false,
   caps: capsIn,
 }: Deps): Promise<void> => {
   const caps = { ...WIPE_CAPS, ...capsIn };
   const step = (run: () => unknown) => settleWithin(run, caps.stepMs);
+
+  // Before anything at all: a database a newer app has used may hold records nothing else has.
+  if (restore) {
+    const newer = await newerDatabaseHere({ idb, isNewer, ms: caps.stepMs });
+    if (newer === 'yes') throw new NewerDatabaseError(NEWER_DATABASE_KEEP);
+    if (newer === 'unknown' && !versionUnknownOk) throw new NewerDatabaseError(NEWER_DATABASE_ASK_AGAIN);
+  }
 
   // Before anything is deleted: a payment that is being made would write its database again.
   await settleWithin(() => stopPots(caps.closeMs), caps.closeMs + 1_000);
@@ -197,6 +219,7 @@ export const forgotPasswordWipe = async (wipe: () => Promise<void>, reload: () =
   try {
     await wipe();
   } catch (e) {
+    if (e instanceof NewerDatabaseError) return e.message;
     return `${e instanceof Error ? e.message : String(e)} ${WIPE_FAILED_HINT}`;
   }
   // Same as upstream's sign-out: start fresh; the router opens the restore screen.

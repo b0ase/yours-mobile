@@ -30,7 +30,7 @@ const RESERVED_HASHES = new Set<number>(
     0xed10a363, 0x7dcea8b8, 0x94347fb5, 0xeb45ebe9, 0xb9a0b206, 0xcb1fe820, 0x7ce83ef7, 0x37432cf7, 0x4bb19af2,
     0xae00f773, 0x86730eac, 0x13a25b95, 0xaf904c6c, 0x82c6d7ec, 0xa3b7765b, 0x79245a8c, 0x844bd408, 0x814485bf,
     0xae8bba8a, 0xb9ae2015, 0xbebe2a11, 0x548f9b2e, 0x747206cb, 0x4a540b64, 0xbc940b0c, 0x0ba8ec58, 0xb11bb752,
-    0xf51786d7, 0xd6ed2e24, 0xbae5c1fa, 0xd6d05686, 0x11a09f1c,
+    0xf51786d7, 0xd6ed2e24, 0xbae5c1fa, 0xd6d05686, 0x11a09f1c, 0x2ebfe4ce, 0xe6a7f989,
   ].map((h) => h >>> 0),
 );
 
@@ -45,6 +45,17 @@ export const protocolHash = (p: Protocol): number => {
 
 const RAW_HASH_REFUSED = new Set(NO_RAW_HASH.map(key));
 
+/**
+ * The one use of a reserved name apps may ask for: BRC-77 signs messages under this name at level 2, a public standard,
+ * on a sheet each time. The wallet's identity signatures use it at level 1, and every app shares
+ * the keys of level 0.
+ */
+export const OPEN_AT_LEVEL: Protocol = [2, 'message signing'];
+const LEVELS = [0, 1, 2] as const;
+/** One of the wallet's own names, whichever level it is asked at (the level is part of the key, not of whose it is). */
+const isReservedName = (p: Protocol): boolean =>
+  key(p) !== key(OPEN_AT_LEVEL) && [p[0], ...LEVELS].some((l) => RESERVED_HASHES.has(protocolHash([l, p[1]])));
+
 const asProtocol = (p: unknown): Protocol | null =>
   Array.isArray(p) && p.length === 2 && typeof p[0] === 'number' && typeof p[1] === 'string' ? [p[0], p[1]] : null;
 
@@ -58,7 +69,7 @@ export const isAdminProtocolName = (name: string): boolean => name.trim().toLowe
 
 export const isReservedProtocol = (protocolID: unknown): boolean => {
   const p = asProtocol(protocolID);
-  return !!p && (isAdminProtocolName(p[1]) || RESERVED_HASHES.has(protocolHash(p)));
+  return !!p && (isAdminProtocolName(p[1]) || isReservedName(p));
 };
 
 export const RESERVED_REFUSAL = `This protocol is reserved for ${APP_NAME} itself`;
@@ -135,7 +146,7 @@ export const reservedProtocolRefusal = (method: string, args: unknown): string |
   if (a.protocolID === undefined || a.protocolID === null) return null;
   const p = asProtocol(a.protocolID);
   if (!p) return 'Invalid protocolID';
-  if (isAdminProtocolName(p[1]) || RESERVED_HASHES.has(protocolHash(p))) return `${RESERVED_REFUSAL}: "${p[1]}"`;
+  if (isReservedProtocol(p)) return `${RESERVED_REFUSAL}: "${p[1]}"`;
   // A module's keys: only createSignature under the exact name the toolbox hands to the module (which checks it), and
   // the module probe (answered without a key). Every other way in, any case or spacing, is refused (G2, review 16 F3).
   if (modulesKeys(p[1]) && !isModuleProbe(method, args)) {

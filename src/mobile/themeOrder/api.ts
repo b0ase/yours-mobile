@@ -1,4 +1,5 @@
-import { buildOrdinalCustomInstructions, ORDINALS_BASKET, P1SAT_PROTOCOL, type OneSatContext } from '@1sat/actions';
+import { buildOrdinalCustomInstructions, ORDINALS_BASKET, type OneSatContext } from '@1sat/actions';
+import { P1SAT_PROTOCOL } from '../../utils/onesatKeys';
 import { buildInscriptionScript } from '@1sat/templates';
 import { GuardedPayError, guardedPay, scriptAddress, type Shown } from '../../services/guardedPay';
 import type { WalletInterface } from '@bsv/sdk';

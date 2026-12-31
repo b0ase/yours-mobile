@@ -1,5 +1,6 @@
 import { OP, PushDrop, ProtoWallet, Transaction, Utils, type LockingScript } from '@bsv/sdk';
-import { IDENTITY_FIELD, P1SAT_PROTOCOL, opnsRegisterKeyId } from '@1sat/types';
+import { IDENTITY_FIELD, opnsRegisterKeyId } from '@1sat/types';
+import { P1SAT_PROTOCOL } from '../../utils/onesatKeys';
 import { fieldPairs, isIdentityKey } from '@1sat/utils';
 
 /**

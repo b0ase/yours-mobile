@@ -7,10 +7,16 @@
 
 type Protocol = readonly [number, string];
 
-/** Protocols only the wallet itself may use. Default for anything the wallet derives keys under. */
+/**
+ * Protocols only the wallet itself may use. Default for anything the wallet derives keys under. The level is the one the
+ * wallet uses; the name is refused to apps at every level, except 'message signing' at level 2 (reservedProtocols.ts).
+ */
 export const RESERVED_PROTOCOLS: readonly Protocol[] = [
-  // Funds, ordinals, Locks, vesting, NFT ownership, deposit keys (@1sat ONESAT_PROTOCOL / P1SAT_PROTOCOL).
+  // Funds, ordinals, Locks, vesting, NFT ownership, deposit keys (utils/onesatKeys.ts).
   [0, 'onesat'],
+  // The same families in newer 1Sat libraries: not used by this wallet, kept for the wallet itself.
+  [1, 'onesat'],
+  [1, 'opns name'],
   // xInvites vault keys (src/mobile/chat/xInvites.ts).
   [0, 'bwx xinvites'],
   // bTrust owner / heir keys (src/mobile/btrust/inheritance.ts).
@@ -108,6 +114,7 @@ export const EXTERNAL_OK: readonly (readonly [number, string, string])[] = [
     'bwalletx id sign in',
     'The b*X sign-on hub: pinned to id.bwalletx.com only (pinnedProtocols.ts, signInBinding.ts)',
   ],
+  [2, 'message signing', 'BRC-77 signed messages (any app, one sheet each time): only at this level (OPEN_AT_LEVEL)'],
   // Level 0: apps may verify it; a site's level-0 signature asks every time, naming the site (sharedKeySigning.ts,
   // 30 Nov 2026). The Fwetch post proof is exactly that, so a site can sign one only on its own sheet.
   [0, 'fwetch identity', 'Fwetch feed signatures (one sheet per signature for apps)'],

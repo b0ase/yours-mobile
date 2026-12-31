@@ -13,13 +13,13 @@
  */
 import {
   BSV21_BASKET,
-  P1SAT_PROTOCOL,
   bsv21FilterTags,
   buildBsv21CustomInstructions,
   executeTrackedAction,
   ORDINALS_BASKET,
   type OneSatContext,
 } from '@1sat/actions';
+import { P1SAT_PROTOCOL } from '../../utils/onesatKeys';
 import { BSV21 } from '@1sat/templates';
 import { P2PKH, PublicKey, Transaction } from '@bsv/sdk';
 import { withExtraOutput } from '../airdrops/note';

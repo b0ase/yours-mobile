@@ -10,7 +10,8 @@ import {
   syncAddresses,
   type OneSatContext,
 } from '@1sat/actions';
-import { DEPOSIT_BASKET, LEGACY_ONESAT_PROTOCOL, ONESAT_PROTOCOL } from '@1sat/types';
+import { DEPOSIT_BASKET, LEGACY_ONESAT_PROTOCOL } from '@1sat/types';
+import { ONESAT_PROTOCOL } from '../utils/onesatKeys';
 import { Beef, OP, PublicKey, Utils, type InternalizeOutput, type Transaction, type WalletProtocol } from '@bsv/sdk';
 import { prioritySync, type PartProgress, type PrioritySyncDeps, type PrioritySyncResult } from './prioritySync';
 import { createInternalizeLock, type InternalizeLock } from './internalizeLock';

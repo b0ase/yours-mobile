@@ -23,7 +23,8 @@ import {
   type WalletProtocol,
 } from '@bsv/sdk';
 import { Monitor, StorageIdb, StorageProvider, Wallet, WalletStorageManager } from '@bsv/wallet-toolbox-client';
-import { listLocks, P1SAT_PROTOCOL, sweepBsv, unlockBsv, type OneSatContext } from '@1sat/actions';
+import { listLocks, sweepBsv, unlockBsv, type OneSatContext } from '@1sat/actions';
+import { P1SAT_PROTOCOL } from '../../utils/onesatKeys';
 import { buildInscriptionScript, Lock } from '@1sat/templates';
 import { keepGlobals } from '../../testing/stubGlobals';
 import { fixUtxoStatus } from '../../services/utxoStatus';

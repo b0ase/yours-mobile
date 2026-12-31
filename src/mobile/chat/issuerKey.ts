@@ -1,7 +1,7 @@
 import { BigNumber, BSM, PublicKey, Signature, Utils } from '@bsv/sdk';
 import type { WalletInterface } from '@bsv/sdk';
 import { MESSAGE_SIGNING_PROTOCOL } from '@1sat/types';
-import { ONESAT_PROTOCOL } from '@1sat/types';
+import { ONESAT_PROTOCOL } from '../../utils/onesatKeys';
 import { ISSUER_KEY_ID, ISSUER_PROTOCOL } from '../issuer/issuer';
 import type { Derivation } from './tokenRooms';
 

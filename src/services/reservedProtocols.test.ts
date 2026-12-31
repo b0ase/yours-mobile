@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { PrivateKey, ProtoWallet } from '@bsv/sdk';
+import { KeyDeriver, PrivateKey, ProtoWallet } from '@bsv/sdk';
 import { WalletPermissionsManager } from '@bsv/wallet-toolbox-client';
 import { EXTERNAL_OK, RESERVED_PROTOCOLS } from './reservedProtocolList';
 import {
@@ -15,7 +15,10 @@ import {
   RAW_HASH_REFUSAL,
   refusalCode,
   RESERVED_PROTOCOL_CODE,
+  RESERVED_REFUSAL,
   reservedProtocolRefusal,
+  isReservedProtocol,
+  OPEN_AT_LEVEL,
   revokeReservedProtocolGrants,
   withoutReservedProtocols,
 } from './reservedProtocols';
@@ -70,6 +73,66 @@ describe('reserved protocols (audit C1)', () => {
     for (const method of ['createHmac', 'verifyHmac', 'encrypt', 'decrypt', 'getPublicKey'])
       await expect(m[method](k, 'evil.example')).rejects.toThrow(/reserved/);
     expect(m.calls).toEqual([]);
+  });
+
+  /**
+   * The key deriver decides which spellings are one name; this list must agree with it. If a library update changes how
+   * a name is read, a line here fails and services/reservedProtocols.ts has to follow.
+   */
+  test('a spelling the real key deriver reads as one of our names gives the same key, and is refused', () => {
+    const kd = new KeyDeriver(PrivateKey.fromHex('11'.repeat(32)));
+    const key = (level: number, name: string) =>
+      kd.derivePublicKey([level as 0 | 1 | 2, name], 'k', 'self', true).toString();
+    const title = (s: string) => s.replace(/\b[a-z]/g, (c) => c.toUpperCase());
+    const KELVIN = '\u212a';
+    let kelvins = 0;
+    for (const [level, name] of RESERVED_PROTOCOLS) {
+      const plain = key(level, name);
+      const spellings = [name.toUpperCase(), title(name), ` ${name} `, `\t${name}\n`, `\u00a0${name}\ufeff`];
+      if (name.includes('k')) spellings.push(name.replace('k', KELVIN), name.toUpperCase().replaceAll('K', KELVIN));
+      for (const s of spellings) {
+        expect([name, s, key(level, s)]).toEqual([name, s, plain]);
+        expect([name, s, isReservedProtocol([level, s])]).toEqual([name, s, true]);
+        if (s.includes(KELVIN)) kelvins++;
+      }
+    }
+    expect(kelvins).toBeGreaterThan(0);
+    for (const s of ['OneSat', ' onesat ', 'ONESAT']) {
+      expect(key(0, s)).toBe(key(0, 'onesat'));
+      expect(isReservedProtocol([0, s])).toBe(true);
+    }
+    // Spellings it does not read as the same name: it makes no key for these at all.
+    for (const s of ['one\u017fat', 'one-sat', 'onesat\u200b']) expect(() => key(0, s)).toThrow();
+  });
+
+  test("our names are refused at every level; apps may only ask for BRC-77's 'message signing' at level 2", () => {
+    expect(OPEN_AT_LEVEL).toEqual([2, 'message signing']);
+    for (const [, name] of RESERVED_PROTOCOLS)
+      for (const level of [0, 1, 2])
+        expect([name, level, isReservedProtocol([level, name])]).toEqual([
+          name,
+          level,
+          !(name === 'message signing' && level === 2),
+        ]);
+    // …on the calls themselves, not only in what may be granted.
+    for (const [, name] of RESERVED_PROTOCOLS)
+      for (const level of [0, 1, 2])
+        for (const method of METHODS) {
+          const refusal = reservedProtocolRefusal(method, { protocolID: [level, name], keyID: '1', data: [1] });
+          const open = name === 'message signing' && level === 2;
+          expect([name, level, method, refusal]).toEqual([
+            name,
+            level,
+            method,
+            open ? null : `${RESERVED_REFUSAL}: "${name}"`,
+          ]);
+        }
+    for (const s of ['message signing', ' Message Signing ', 'MESSAGE SIGNING'])
+      expect([0, 1, 2].map((l) => isReservedProtocol([l, s]))).toEqual([true, true, false]);
+    // No name apps may use is one of ours at another level.
+    const ours = new Set(RESERVED_PROTOCOLS.map((p) => p[1]));
+    expect(EXTERNAL_OK.filter((p) => ours.has(p[1])).map(([l, n]) => [l, n])).toEqual([[...OPEN_AT_LEVEL]]);
+    for (const [level, name] of EXTERNAL_OK) expect([name, isReservedProtocol([level, name])]).toEqual([name, false]);
   });
 
   test('every reserved protocol is refused on every path, in any case/spacing of the name', () => {

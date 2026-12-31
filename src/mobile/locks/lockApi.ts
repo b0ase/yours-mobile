@@ -13,11 +13,11 @@ import {
   listLocks,
   LOCK_BASKET,
   ORDINALS_BASKET,
-  P1SAT_PROTOCOL,
   unlockBsv,
   WOC_MAINNET_URL,
   type OneSatContext,
 } from '@1sat/actions';
+import { P1SAT_PROTOCOL } from '../../utils/onesatKeys';
 import { buildInscriptionScript, Lock } from '@1sat/templates';
 import { Beef, Hash, P2PKH, PublicKey, Random, Script, Transaction, Utils } from '@bsv/sdk';
 import { readAssetIdTag } from '@1sat/types';

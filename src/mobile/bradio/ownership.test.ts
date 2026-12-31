@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { P1SAT_PROTOCOL } from '@1sat/actions';
+import { P1SAT_PROTOCOL } from '../../utils/onesatKeys';
 import { Utils } from '@bsv/sdk';
 
 const outputs: { outpoint: string; tags?: string[]; customInstructions?: string }[] = [];

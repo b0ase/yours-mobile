@@ -578,6 +578,7 @@ import { ADMIN_ORIGINATOR, initWallet, lastCloseSteps, openAccountStorageForBack
 import { isExtensionSender, reservedOriginatorRefusal } from './services/adminOriginator';
 import { answerFeedAuthorRelay, FEED_AUTHOR_RELAY_ACTION } from './services/feedAuthorRelay';
 import { ROOM_PLAYING_ACTION, ROOM_QUERY_ACTION, ROOM_TAB_ACTION, parseRoomPlaying, roomTabOrigin } from './mobile/chat/gameRoomLive';
+import { isNewerDatabase } from './services/newerDatabase';
 import { isReservedBasket, RESERVED_BASKET_REFUSAL, revokeBasketGrantsForOriginator } from './services/reservedBaskets';
 import {
   isReservedLabelProtocol,
@@ -1825,6 +1826,17 @@ const startupInitPromise = chromeStorageService
   .catch((error) => {
     console.error('[background] Startup initialization failed:', error);
   });
+
+/** A database this version can't open (services/newerDatabase.ts): back to the lock screen, where unlocking says why. */
+const lockIfNewerDatabase = async (error: unknown): Promise<void> => {
+  if (!isNewerDatabase(error)) return;
+  try {
+    await chromeStorageService.clearPassKey();
+    await chromeStorageService.update({ isLocked: true, lastActiveTime: 0 });
+  } catch (e) {
+    console.error('[background] could not lock after a failed open:', e);
+  }
+};
 
 /**
  * Get the current wallet instance (WalletPermissionsManager).
@@ -3967,6 +3979,7 @@ if (isInServiceWorker) {
         return (accountContext as AccountContext | null)?.wallet ?? null;
       } catch (error) {
         console.error('[background] switchAccount: failed to initialize wallet:', error);
+        await lockIfNewerDatabase(error);
         return null;
       } finally {
         reinitPromise = null;
@@ -5498,7 +5511,9 @@ if (!(
               })
               .catch((error: Error) => {
                 console.error('Failed to initialize wallet:', error);
-                sendResponse({ type: 'WALLET_UNLOCKED', success: false, error: error.message });
+                void lockIfNewerDatabase(error).finally(() =>
+                  sendResponse({ type: 'WALLET_UNLOCKED', success: false, error: error.message }),
+                );
                 for (const waiter of pendingWalletWaiters.splice(0)) {
                   waiter.reject(error);
                 }

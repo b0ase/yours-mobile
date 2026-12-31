@@ -1,5 +1,6 @@
 import { OpNS } from '@1sat/templates';
-import { OPNS_BASKET, P1SAT_PROTOCOL } from '@1sat/types';
+import { OPNS_BASKET } from '@1sat/types';
+import { P1SAT_PROTOCOL } from '../../utils/onesatKeys';
 import { buildOrdinalCustomInstructions, executeTrackedAction, type OneSatContext } from '@1sat/actions';
 import { Beef, P2PKH, PublicKey, Script, Spend, Transaction, Utils, type CreateActionArgs } from '@bsv/sdk';
 import { SERVICES, type Fetch } from './names';

@@ -19,7 +19,8 @@ import {
   type WalletProtocol,
 } from '@bsv/sdk';
 import { sweepDeposit } from '@1sat/actions';
-import { DEPOSIT_BASKET, P1SAT_PROTOCOL, isDepositHeld } from '@1sat/types';
+import { DEPOSIT_BASKET, isDepositHeld } from '@1sat/types';
+import { P1SAT_PROTOCOL } from '../utils/onesatKeys';
 import { isPlainPayment } from '../utils/plainPayment';
 
 type SweepContext = Parameters<typeof sweepDeposit.execute>[0];

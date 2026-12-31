@@ -1,5 +1,13 @@
 import { describe, expect, test } from 'bun:test';
-import { RESTORE_ROUTE, WipeError, forgotPasswordWipe, initialRoute, wipeLocalWallet } from './wipe';
+import { NEWER_DATABASE_ASK_AGAIN, NEWER_DATABASE_KEEP } from '../../services/newerDatabase';
+import {
+  NewerDatabaseError,
+  RESTORE_ROUTE,
+  WipeError,
+  forgotPasswordWipe,
+  initialRoute,
+  wipeLocalWallet,
+} from './wipe';
 
 const makeFakes = () => {
   const log: string[] = [];
@@ -44,7 +52,8 @@ const makeFakes = () => {
   const flags = new Map<string, string>();
   const session = { setItem: (k: string, v: string) => void flags.set(k, v) };
   const stopPots = async () => void log.push('pots.stop');
-  return { log, secure, chrome, native, idb, session, flags, stopPots };
+  const isNewer = async (_name: string): Promise<boolean | undefined> => false;
+  return { log, secure, chrome, native, idb, session, flags, stopPots, isNewer };
 };
 
 describe('wipeLocalWallet', () => {
@@ -82,6 +91,43 @@ describe('wipeLocalWallet', () => {
     });
     expect(closed).toBe(1);
     expect(local.size).toBe(0);
+  });
+
+  test('one wallet database newer than the app: nothing is removed, the fine one included', async () => {
+    const run = async (over: Partial<Parameters<typeof wipeLocalWallet>[0]>) => {
+      const f = makeFakes();
+      f.idb.databases = async () => [
+        { name: 'wallet-toolbox-one' },
+        { name: 'wallet-toolbox-two' },
+        { name: 'txos-1' },
+      ];
+      const e = await wipeLocalWallet({ ...f, wait: async () => undefined, ...over }).catch((x: unknown) => x);
+      return { f, e, untouched: f.log.length === 0 && f.secure.size === 3 && f.flags.size === 0 };
+    };
+    const second = async (name: string) => name === 'wallet-toolbox-two';
+    for (const versionUnknownOk of [false, true]) {
+      const { e, untouched } = await run({ isNewer: second, versionUnknownOk });
+      expect([(e as Error)?.message, untouched]).toEqual([NEWER_DATABASE_KEEP, true]);
+    }
+    // Couldn't tell: only when the person was told so.
+    const unknown = async (name: string) => (name === 'wallet-toolbox-two' ? undefined : false);
+    const stopped = await run({ isNewer: unknown });
+    expect([(stopped.e as Error)?.message, stopped.untouched]).toEqual([NEWER_DATABASE_ASK_AGAIN, true]);
+    const warned = await run({ isNewer: unknown, versionUnknownOk: true });
+    expect(warned.e).toBeUndefined();
+    expect(warned.f.log).toContain('idb.delete:wallet-toolbox-two');
+    // Delete account asks for everything to go: not checked, as before.
+    const gone = await run({ isNewer: async () => true, restore: false, closeWallet: async () => undefined });
+    expect(gone.f.log).toContain('idb.delete:wallet-toolbox-two');
+    // The screen shows the refusal alone, without the "Tap Try again" hint, and does not reload.
+    let reloaded = false;
+    const shown = await forgotPasswordWipe(
+      async () => {
+        throw new NewerDatabaseError(NEWER_DATABASE_KEEP);
+      },
+      () => void (reloaded = true),
+    );
+    expect([shown, reloaded]).toEqual([NEWER_DATABASE_KEEP, false]);
   });
 
   test('initialRoute returns the restore screen once after a wipe', () => {
