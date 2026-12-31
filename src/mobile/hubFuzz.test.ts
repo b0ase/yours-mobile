@@ -8,7 +8,13 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { applyAtomically } from './atomicStorage';
 import { Hub, type LocalBackend } from './hub';
 
-const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
+/**
+ * A wait of `ms` "milliseconds", each two turns of the event loop (0: one turn): waits end in the order real ones would,
+ * the same every run, and nothing sleeps on the real clock.
+ */
+const tick = async (ms = 0) => {
+  for (let i = 0; i < Math.max(1, ms * 2); i++) await new Promise((r) => setImmediate(r));
+};
 
 const prng = (seed: number) => () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
 
