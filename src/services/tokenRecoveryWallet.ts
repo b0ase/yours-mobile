@@ -2,7 +2,8 @@
  * Wires tokenRecovery to the real wallet, 1Sat services and chrome.storage.
  * See tokenRecovery.ts for what it does and why.
  */
-import { BSV21_BASKET, P1SAT_PROTOCOL } from '@1sat/types';
+import { BSV21_BASKET } from '@1sat/types';
+import { P1SAT_PROTOCOL } from '../utils/onesatKeys';
 import { bsv21FieldsFromOutput, ensurePlaintextCi, internalizeBeef } from '@1sat/actions';
 import type { OneSatServices } from '@1sat/wallet-browser';
 import { Beef, KeyDeriver, PrivateKey, PublicKey, Script, Transaction, Utils, type WalletInterface } from '@bsv/sdk';

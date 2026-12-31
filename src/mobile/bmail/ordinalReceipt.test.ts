@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { Beef, P2PKH, PrivateKey, ProtoWallet, PublicKey, Transaction, type InternalizeActionArgs } from '@bsv/sdk';
-import { buildOrdinalTransferDelivery, ORDINALS_BASKET, P1SAT_PROTOCOL } from '@1sat/actions';
+import { buildOrdinalTransferDelivery, ORDINALS_BASKET } from '@1sat/actions';
+import { P1SAT_PROTOCOL } from '../../utils/onesatKeys';
 import {
   deliveriesFor,
   internalizeSealedOrdinal,

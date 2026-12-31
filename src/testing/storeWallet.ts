@@ -17,9 +17,10 @@ import {
 } from '@bsv/sdk';
 import { StorageIdb, StorageProvider, Wallet, WalletStorageManager } from '@bsv/wallet-toolbox-client';
 import { forceLegacyActionBatch } from '../services/actionBatchMode';
+import { ONESAT_PROTOCOL } from '../utils/onesatKeys';
 
 const HEIGHT = 971_004;
-const PROTOCOL: [0, string] = [0, 'onesat'];
+const PROTOCOL: [0, string] = ONESAT_PROTOCOL;
 let n = 0;
 
 export async function storeWallet() {

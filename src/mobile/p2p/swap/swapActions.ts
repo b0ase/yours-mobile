@@ -14,7 +14,6 @@
  */
 import {
   BSV21_BASKET,
-  P1SAT_PROTOCOL,
   bsv21FilterTags,
   buildBsv21CustomInstructions,
   defaultPayAddress,
@@ -22,6 +21,7 @@ import {
   signP2PKHInput,
   type OneSatContext,
 } from '@1sat/actions';
+import { P1SAT_PROTOCOL } from '../../../utils/onesatKeys';
 import { Beef, P2PKH, PublicKey, Transaction, Utils, type WalletProtocol } from '@bsv/sdk';
 import { FeaturePausedError, assertNotPaused } from '../../config/killSwitch';
 import { withBroadcastNow } from '../../../services/bigDelayed';

@@ -9,8 +9,11 @@ type Protocol = readonly [number, string];
 
 /** Protocols only the wallet itself may use. Default for anything the wallet derives keys under. */
 export const RESERVED_PROTOCOLS: readonly Protocol[] = [
-  // Funds, ordinals, Locks, vesting, NFT ownership, deposit keys (@1sat ONESAT_PROTOCOL / P1SAT_PROTOCOL).
+  // Funds, ordinals, Locks, vesting, NFT ownership, deposit keys (utils/onesatKeys.ts).
   [0, 'onesat'],
+  // The same families in newer 1Sat libraries: not used by this wallet, kept for the wallet itself.
+  [1, 'onesat'],
+  [1, 'opns name'],
   // xInvites vault keys (src/mobile/chat/xInvites.ts).
   [0, 'bwx xinvites'],
   // bTrust owner / heir keys (src/mobile/btrust/inheritance.ts).

@@ -12,7 +12,6 @@
  */
 import {
   BSV21_BASKET,
-  P1SAT_PROTOCOL,
   buildBsv21CustomInstructions,
   bsv21FilterTags,
   defaultPayAddress,
@@ -21,6 +20,7 @@ import {
   sendBsv21,
   type OneSatContext,
 } from '@1sat/actions';
+import { P1SAT_PROTOCOL } from '../../utils/onesatKeys';
 import { BSV21, OrdLock, OrdLockV2 } from '@1sat/templates';
 import { Beef, P2PKH, PublicKey, Transaction, type CreateActionOutput } from '@bsv/sdk';
 import { search } from '../market/indexer';

@@ -2,6 +2,7 @@
 import { decrypt } from '../utils/crypto';
 import type { PlatformHooks } from '../platform';
 import { YoursNative, isNative, type BiometryType } from './native';
+import { isNewerDatabase, NEWER_DATABASE_MESSAGE } from '../services/newerDatabase';
 import { IS_TAURI } from './desktop/ipc';
 import { afterUnlockRead, enrolmentOffer, lockScreenMode, type UnlockRead } from './biometricDecision';
 
@@ -178,7 +179,13 @@ const unlock = async (): Promise<boolean> => {
   offeredThisSession = true;
   await chromeApi.storage.session.set({ passKey });
   await chromeApi.storage.local.set({ lastActiveTime: Date.now() });
-  await chromeApi.runtime.sendMessage({ action: 'WALLET_UNLOCKED' }).catch(() => undefined);
+  const opened = (await chromeApi.runtime.sendMessage({ action: 'WALLET_UNLOCKED' }).catch(() => undefined)) as
+    | { error?: string }
+    | undefined;
+  if (isNewerDatabase(opened?.error)) {
+    toast(NEWER_DATABASE_MESSAGE);
+    return false;
+  }
   return true;
 };
 

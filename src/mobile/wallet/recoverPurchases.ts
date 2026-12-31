@@ -1,5 +1,6 @@
 import { PublicKey, type WalletInterface } from '@bsv/sdk';
-import { BSV21_BASKET, P1SAT_PROTOCOL, bsv21FilterTags, buildBsv21CustomInstructions } from '@1sat/actions';
+import { BSV21_BASKET, bsv21FilterTags, buildBsv21CustomInstructions } from '@1sat/actions';
+import { P1SAT_PROTOCOL } from '../../utils/onesatKeys';
 import { buildTokenLabel } from '@1sat/types';
 import { withTrackingId } from '../../services/tokenSendHeal';
 

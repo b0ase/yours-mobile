@@ -8,7 +8,8 @@
  * Every Market / Exchange / agent buy goes through one of these: the listing's own script decides what the
  * wallet pays, so without the check the wallet would sign whatever the listing asks, not the price shown.
  */
-import { BSV21_BASKET, OPNS_BASKET, ORDINALS_BASKET, P1SAT_PROTOCOL, type OneSatContext } from '@1sat/actions';
+import { BSV21_BASKET, OPNS_BASKET, ORDINALS_BASKET, type OneSatContext } from '@1sat/actions';
+import { P1SAT_PROTOCOL } from '../../utils/onesatKeys';
 import { BSV21 } from '@1sat/templates';
 import { P2PKH, PublicKey } from '@bsv/sdk';
 import { checkedServedFeeAddress, MAX_OVERLAY_FEE_PER_OUTPUT, OVERLAY_FEE_REFUSAL } from '../wallet/send/tokenFee';

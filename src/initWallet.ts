@@ -210,7 +210,9 @@ import {
   ProcessedTxStoreIdb,
   createContext as createActionContext,
 } from '@1sat/actions';
-import { BSV21_BASKET, DEPOSIT_BASKET, FUNDING_BASKET, ONESAT_BASKET, ONESAT_PROTOCOL } from '@1sat/types';
+import { BSV21_BASKET, DEPOSIT_BASKET, FUNDING_BASKET, ONESAT_BASKET } from '@1sat/types';
+import { ONESAT_PROTOCOL } from './utils/onesatKeys';
+import { isNewerDatabase } from './services/newerDatabase';
 import { createAssetPermissionModules } from '@1sat/permission-module';
 import { Beef, Transaction, type WalletInterface, type WalletProtocol } from '@bsv/sdk';
 import { rescueStuckOutputs, type DepositDerivation } from './services/receiveRescue';
@@ -877,7 +879,7 @@ export const initWallet = async (
     // A backup that won't connect (e.g. 1Sat answering HTTP 400 to the iPhone WebView's auth
     // handshake) must not take the whole wallet down: the device's own copy is authoritative when
     // it's active. Open without backups; the address sync still finds funds on chain.
-    if (activeRemote || !backups?.length) throw err;
+    if (activeRemote || !backups?.length || isNewerDatabase(err)) throw err;
     console.warn('[initWallet] backup storage failed to connect; opening without it:', err);
     return createWebWallet({ ...walletConfig, backups: [] });
   });

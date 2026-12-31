@@ -18,7 +18,6 @@ import { P2PKH, PrivateKey, PublicKey, Script, Transaction, Utils } from '@bsv/s
 import { BSV21 } from '@1sat/templates';
 import {
   BSV21_BASKET,
-  P1SAT_PROTOCOL,
   bsv21FieldsFromOutput,
   bsv21FilterTags,
   buildBsv21CustomInstructions,
@@ -27,6 +26,7 @@ import {
   sweepBsv,
   type OneSatContext,
 } from '@1sat/actions';
+import { P1SAT_PROTOCOL } from '../../utils/onesatKeys';
 import { buildInputAssetLabel, buildTokenLabel, readAssetIdTag } from '@1sat/types';
 import { YoursNative } from '../native';
 import { guardedSweepBsv21, withTokenKeyCheck } from '../../services/tokenSpendGuard';

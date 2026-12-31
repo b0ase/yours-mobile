@@ -66,8 +66,8 @@ import {
   LOCK_BASKET,
   OPNS_BASKET,
   ORDINALS_BASKET,
-  P1SAT_PROTOCOL,
 } from '@1sat/types';
+import { P1SAT_PROTOCOL } from '../utils/onesatKeys';
 import { isPlainPayment } from '../utils/plainPayment';
 import { TAIL_ENTITIES } from './pullTail';
 import { WalletPermissionsManager } from '@bsv/wallet-toolbox-client';

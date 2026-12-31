@@ -13,6 +13,7 @@ import { VersionLabel } from './VersionLabel';
 import { QuickUnlock } from './QuickUnlock';
 import { ObsidianBackdrop } from '../mobile/ui/ObsidianBackdrop';
 import { sendMessageAsync } from '../utils/chromeHelpers';
+import { isNewerDatabase, NEWER_DATABASE_MESSAGE } from '../services/newerDatabase';
 import {
   type StickProbe,
   adoptPickedDrive,
@@ -208,6 +209,11 @@ export const UnlockWallet = (props: UnlockWalletProps) => {
         });
         if (!response?.success) {
           console.error('Wallet unlock failed:', response?.error);
+          // Nothing to show behind the lock: stay here and say what to do.
+          if (isNewerDatabase(response?.error)) {
+            failUnlock(NEWER_DATABASE_MESSAGE);
+            return;
+          }
         }
       } catch (error) {
         console.error('Wallet unlock error:', error);

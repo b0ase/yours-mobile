@@ -16,8 +16,9 @@ import {
   type WalletProtocol,
 } from '@bsv/sdk';
 import { randomIdTag } from '../../../services/tokenSendHeal';
+import { ONESAT_PROTOCOL } from '../../../utils/onesatKeys';
 
-export const ONESAT: WalletProtocol = [0, 'onesat'];
+export const ONESAT: WalletProtocol = ONESAT_PROTOCOL;
 
 const hex = (s: string) => Utils.toHex(Utils.toArray(s, 'utf8'));
 

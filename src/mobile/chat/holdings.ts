@@ -10,7 +10,8 @@
  */
 import { type OneSatContext } from '@1sat/actions';
 import { heldBsv21Balances } from '../airdrops/heldBalances';
-import { BSV21_BASKET, ONESAT_BASKET, ONESAT_PROTOCOL } from '@1sat/types';
+import { BSV21_BASKET, ONESAT_BASKET } from '@1sat/types';
+import { ONESAT_PROTOCOL } from '../../utils/onesatKeys';
 import { baseDerivations, rememberDeployKey, rememberedDeployKeys } from './issuerKey';
 import { Utils } from '@bsv/sdk';
 import { roomMeta } from '../market/indexer';

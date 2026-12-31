@@ -27,7 +27,8 @@
  * Not findable this way: the optional lock receipt inscription (random keyID `inscribe-…`), token escrows (keyID from
  * the bit-sign server), and locks under MIN_FOUND_LOCK_SATS. Token locks have their own finder (tokenLockApi).
  */
-import { listLocks, P1SAT_PROTOCOL, type OneSatContext } from '@1sat/actions';
+import { listLocks, type OneSatContext } from '@1sat/actions';
+import { P1SAT_PROTOCOL } from '../../utils/onesatKeys';
 import type { Beef, Transaction, WalletInterface } from '@bsv/sdk';
 import { mapPool } from '../../services/storageReconcile';
 import { withTimeout } from '../withTimeout';

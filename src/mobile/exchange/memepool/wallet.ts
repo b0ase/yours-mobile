@@ -25,8 +25,9 @@ import { signOurInputs, signSelfSpend } from './sign';
 import { bsv21TransferScript, addressPkh, parseBsv21Transfer, parseP2pkh } from './script';
 import type { Funding, OfferedCoin, OrdKey, PayKey, SpendGuard, TradeWallet } from './trade';
 import type { Template } from './validate';
+import { ONESAT_PROTOCOL } from '../../../utils/onesatKeys';
 
-const ONESAT: WalletProtocol = [0, 'onesat'];
+const ONESAT: WalletProtocol = ONESAT_PROTOCOL;
 const BRC29: WalletProtocol = [2, '3241645161d8'];
 /**
  * The most of a "Recover now" that may go anywhere but our explicit output: the network fee plus the wallet's own

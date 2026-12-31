@@ -16,7 +16,6 @@ import { Hash, OP, P2PKH, PublicKey, Script, Utils } from '@bsv/sdk';
 import { BSV21 } from '@1sat/templates';
 import {
   BSV21_BASKET,
-  P1SAT_PROTOCOL,
   bsv21FieldsFromOutput,
   bsv21FilterTags,
   buildBsv21CustomInstructions,
@@ -24,6 +23,7 @@ import {
   prepareP1SatArgs,
   type OneSatContext,
 } from '@1sat/actions';
+import { P1SAT_PROTOCOL } from '../../utils/onesatKeys';
 import { buildInputAssetLabel, buildTokenLabel, readAssetIdTag } from '@1sat/types';
 import { formatRaw } from './tokenRooms';
 import { withTokenKeyCheck } from '../../services/tokenSpendGuard';

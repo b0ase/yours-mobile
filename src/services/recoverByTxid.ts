@@ -26,7 +26,7 @@
  */
 import { Beef, MerklePath, P2PKH, Transaction, Utils, type TransactionOutput } from '@bsv/sdk';
 import { Lock } from '@1sat/templates';
-import { P1SAT_PROTOCOL } from '@1sat/types';
+import { P1SAT_PROTOCOL } from '../utils/onesatKeys';
 import type { KeyDeriver } from '@bsv/sdk';
 
 export const BRC29_PROTOCOL: [2, string] = [2, '3241645161d8'];

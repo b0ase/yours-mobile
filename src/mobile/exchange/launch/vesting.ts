@@ -21,6 +21,7 @@ import { Lock } from '@1sat/templates';
 import { LockingScript, OP, Script, Transaction, Utils } from '@bsv/sdk';
 import { BLOCKS_PER_DAY } from '../../locks/schedule';
 import { MAP_PREFIX } from '../../names/personalToken';
+import { ONESAT_PROTOCOL } from '../../../utils/onesatKeys';
 
 export const VEST_MAX_BPS = 2000; // 20%
 export const VEST_DEFAULT_BPS = 1000; // 10%
@@ -32,7 +33,7 @@ export const MAX_TRANCHES = 48;
 export const VEST_BASKET = 'vesting';
 export const VEST_KEY_ID = 'vest';
 /** The 1Sat wallets' protocol (P1SAT_PROTOCOL in @1sat/actions), so any 1Sat-style BRC-100 wallet derives the same key. */
-export const VEST_PROTOCOL: [0, 'onesat'] = [0, 'onesat'];
+export const VEST_PROTOCOL = ONESAT_PROTOCOL;
 export const VEST_RECEIPT_TYPE = 'creator-vesting';
 /** Days in a month for block maths (the same figure bShares uses). */
 const MONTH_DAYS = 30.44;
@@ -118,7 +119,7 @@ export type VestReceipt = {
   startHeight: number;
   lockAddress: string;
   /** How the creator's wallet derives the lock key from their seed (public, not a secret). */
-  key: { protocolID: [0, 'onesat']; keyID: typeof VEST_KEY_ID; counterparty: 'self' };
+  key: { protocolID: typeof ONESAT_PROTOCOL; keyID: typeof VEST_KEY_ID; counterparty: 'self' };
   /** Tranche outputs come first in the transaction, in schedule order. */
   tranches: { vout: number; height: number; amt: string }[];
 };

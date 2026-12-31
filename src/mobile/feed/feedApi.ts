@@ -1,5 +1,5 @@
 import { applyBapAip, BSOCIAL_BASKET, executeTrackedAction, LOCK_BASKET, type OneSatContext } from '@1sat/actions';
-import { P1SAT_PROTOCOL } from '@1sat/types';
+import { P1SAT_PROTOCOL } from '../../utils/onesatKeys';
 import { decodeLockTx, lockCandidates, lockOutputs, type PostLock } from './locks';
 import { FEED_APP } from './sources';
 import type { AuthorDeps } from './authorFeed';

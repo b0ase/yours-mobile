@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { P2PKH, PrivateKey, ProtoWallet, PushDrop, Transaction, UnlockingScript, Utils } from '@bsv/sdk';
-import { IDENTITY_FIELD, P1SAT_PROTOCOL, PROFILE_FIELD, opnsRegisterKeyId } from '@1sat/types';
+import { IDENTITY_FIELD, PROFILE_FIELD, opnsRegisterKeyId } from '@1sat/types';
+import { P1SAT_PROTOCOL } from '../../utils/onesatKeys';
 import { encodeProfile } from '@1sat/utils';
 import { destinationFor, opnsTrustLabel, parseRecipient, resolveRecipient, UNBOUND_NAME, type Fetch } from './names';
 import { resolveCallee, verifyCaller } from '../calls/peer';
