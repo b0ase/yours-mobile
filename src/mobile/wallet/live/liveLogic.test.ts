@@ -53,8 +53,8 @@ describe('ticker', () => {
     expect(liveTicks(l, 8_000).length).toBe(0);
   });
   test('text', () => {
-    expect(tickText({ sats: -27, label: 'TokenBlaster' })).toBe('−27 sats · TokenBlaster');
-    expect(tickText({ sats: 1500, label: '' })).toBe('+1,500 sats');
+    expect(tickText({ sats: -27, label: 'TokenBlaster' })).toBe('−0.00000027 BSV · TokenBlaster');
+    expect(tickText({ sats: 1500, label: '' })).toBe('+0.000015 BSV');
   });
 });
 

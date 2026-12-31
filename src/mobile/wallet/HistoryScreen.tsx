@@ -45,6 +45,7 @@ import {
   notReadyText,
 } from './accountHistory';
 import { statementHtml } from './txStatement';
+import { signedBsvLine } from './walletCardText';
 import { hiddenByRange, updatedText } from './historyRefresh';
 
 const BG = '#0d0e11';
@@ -70,7 +71,8 @@ const PRESETS: { id: RangePreset; label: string }[] = [
 ];
 
 const fmtBsv = (sats: number) => `${bsvString(sats).replace(/\.?0+$/, '') || '0'} BSV`;
-const fmtSats = (sats: number) => `${sats.toLocaleString()} sats`;
+/** History amounts in BSV, exact to the satoshi (was sats). Display only. */
+const fmtSats = (sats: number) => signedBsvLine(sats);
 
 const cacheKey = historyCacheKey;
 const readCache = readHistoryCache;
@@ -429,9 +431,6 @@ export const HistoryScreen = ({
                 </div>
                 <div className="font-semibold" style={{ color: c as string }}>
                   {fmtBsv(v as number)}
-                </div>
-                <div className="text-xs" style={{ color: MUTED }}>
-                  {fmtSats(v as number)}
                 </div>
               </div>
             ))}

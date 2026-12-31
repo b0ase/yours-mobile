@@ -1,4 +1,5 @@
 /** Pure text helpers for WalletCard. */
+import { formatFiat, fiatSymbol, usdToFiat } from '../../utils/displayCurrency';
 
 /**
  * The small line under the card's currency figure: "0.0012 BSV", "12,345.5 BSV", "0 BSV". Exact to the satoshi
@@ -12,6 +13,26 @@ export const cardBsvLine = (sats: number): string => {
     .replace(/0+$/, '');
   return `${whole}${frac ? `.${frac}` : ''} BSV`;
 };
+
+/** cardBsvLine with a sign: "-0.00015 BSV" for money out (History). Display only. */
+export const signedBsvLine = (sats: number): string => (sats < 0 ? `-${cardBsvLine(-sats)}` : cardBsvLine(sats));
+
+/**
+ * A per-unit price in BSV from a (possibly fractional) sats figure, e.g. a token's price: 3 significant digits and
+ * never rounded to 0 ("0.000000000123 BSV"). Display only.
+ */
+export const bsvPriceLine = (sats: number): string => {
+  const v = Math.max(0, sats) / 1e8;
+  if (v === 0) return '0 BSV';
+  return `${v.toLocaleString('en-US', { maximumSignificantDigits: 3, maximumFractionDigits: 20 })} BSV`;
+};
+
+/**
+ * The currency amount as a small line under a BSV figure: an amount worth something but under a cent reads
+ * "under $0.01" (or "under £0.01"), never "$0.00". With no rate yet (usd 0) it is the plain currency format.
+ */
+export const currencyLine = (usd: number): string =>
+  usd > 0 && usdToFiat(usd) < 0.01 ? `under ${fiatSymbol()}0.01` : formatFiat(usd);
 
 /** "12,345 sats" (always shown under the dollar amount, never first). */
 export const cardSats = (sats: number): string => `${Math.max(0, Math.round(sats)).toLocaleString('en-US')} sats`;

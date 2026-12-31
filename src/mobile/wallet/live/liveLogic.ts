@@ -4,6 +4,7 @@
  * reconciliation, the dApp session meter and its validation, the refresh schedule and the count-up tween.
  * Wiring lives in liveBus.ts; UI in LiveTicker.tsx and WalletCard.tsx. Spec: docs/LIVE-BALANCE.md.
  */
+import { cardBsvLine } from '../walletCardText';
 
 // ─── Activity ticker ────────────────────────────────────────────────────────
 
@@ -30,11 +31,9 @@ export const pushTick = (list: Tick[], t: Tick, max = TICK_MAX): Tick[] => {
 /** Ticks still on screen at `now`. */
 export const liveTicks = (list: Tick[], now: number, ttl = TICK_TTL_MS): Tick[] => list.filter((t) => now - t.at < ttl);
 
-const fmt = (n: number) => Math.round(n).toLocaleString('en-US');
-
-/** "−27 sats · TokenBlaster" / "+500 sats · tip from $alice". Unicode minus so it lines up with the plus. */
+/** "−0.00000027 BSV · TokenBlaster" / "+0.000005 BSV · tip from $alice". Unicode minus so it lines up with the plus. */
 export const tickText = (t: Pick<Tick, 'sats' | 'label'>): string =>
-  `${t.sats < 0 ? '−' : '+'}${fmt(Math.abs(t.sats))} sats${t.label ? ` · ${t.label}` : ''}`;
+  `${t.sats < 0 ? '−' : '+'}${cardBsvLine(Math.abs(t.sats))}${t.label ? ` · ${t.label}` : ''}`;
 
 // ─── Optimistic spends ──────────────────────────────────────────────────────
 

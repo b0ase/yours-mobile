@@ -1,7 +1,15 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { cardBsvLine, cardSats, memberSince, shortAddr } from './walletCardText';
+import {
+  bsvPriceLine,
+  cardBsvLine,
+  cardSats,
+  currencyLine,
+  memberSince,
+  shortAddr,
+  signedBsvLine,
+} from './walletCardText';
 
 describe('wallet card text', () => {
   test('sats and member since', () => {
@@ -21,9 +29,22 @@ describe('wallet card text', () => {
     expect(cardBsvLine(0.6)).toBe('0.00000001 BSV');
   });
 
+  test('signed BSV, per-unit prices and the currency line', () => {
+    expect(signedBsvLine(-15_000)).toBe('-0.00015 BSV');
+    expect(signedBsvLine(15_000)).toBe('0.00015 BSV');
+    expect(signedBsvLine(0)).toBe('0 BSV');
+    expect(bsvPriceLine(0.0123)).toBe('0.000000000123 BSV');
+    expect(bsvPriceLine(1234)).toBe('0.0000123 BSV');
+    expect(bsvPriceLine(0)).toBe('0 BSV');
+    expect(currencyLine(0.004)).toBe('under $0.01');
+    expect(currencyLine(0.0000001)).toBe('under $0.01');
+    expect(currencyLine(0)).toBe('$0.00');
+    expect(currencyLine(12.5)).toBe('$12.50');
+  });
+
   test('the card shows BSV, not sats, under a currency figure', () => {
     const src = readFileSync(join(import.meta.dir, 'WalletCard.tsx'), 'utf8');
-    expect(src).toContain("unit === 'usd' ? cardBsvLine(animSats) : formatUSD(animUsd)");
+    expect(src).toContain("unit === 'usd' ? cardBsvLine(animSats) : currencyLine(animUsd)");
     expect(src).not.toContain("unit === 'usd' ? cardSats(animSats) : formatUSD(animUsd)");
   });
 
