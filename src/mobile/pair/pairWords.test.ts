@@ -20,7 +20,6 @@ describe('where a pairing code came from', () => {
     expect(pairFrom('link', ret, ret)).toBe('returnLink');
     expect(pairFrom('link', ret, null)).toBe('link'); // a return the wallet won't use
     expect(pairFrom('link', {}, null)).toBe('link');
-    expect(pairFrom('link', { ...ret, nm: 1 }, ret)).toBe('link'); // a page shows a number only for another screen
     expect(pairFrom('paste', ret, ret)).toBe('paste');
   });
   test('a code the camera read is another computer, also when it says it is for this phone', () => {
@@ -81,18 +80,19 @@ describe('the words', () => {
       expect(!!w.extra).toBe(from !== 'camera');
     }
   });
-  test('a number to type for a link: only one you can see yourself, here or on a computer in front of you', () => {
-    for (const from of ['link', 'returnLink'] as const) {
-      const w = pairWords(from, { ...o, number: true });
-      expect(w.body).toBe(
-        "Only type a number this phone's browser is showing you, or a computer in front of you. If someone told you a number, stop.",
-      );
-      expect(w).toMatchObject({ stop: "There's no number in front of me", digits: 'Type the two digits you can see' });
-      expect(w.tick).toBeUndefined();
-      expect(pairWords(from, { ...o, number: true, later: true }).body).toContain(
-        'If someone sent you this link, stop.',
-      );
+  test('a number to type for a link: only the one on that computer, never one this phone shows', () => {
+    for (const phone of [true, false]) {
+      const w = pairWords('link', { ...o, phone, number: true });
+      expect(w).toEqual({
+        strong: true,
+        title: 'This signs in another computer as you.',
+        body: `It came from a link. Only type the number on that computer's screen, in front of you. If someone sent you this link, told you a number, or a web page on this ${phone ? 'phone' : 'device'} is showing you one, stop.`,
+        yes: 'Yes, sign it in',
+        stop: "There's no number in front of me",
+        digits: "Type the two digits on that computer's screen",
+      });
     }
+    expect(pairWords('link', { ...o, number: true, later: true }).title).toStartWith('This link may sign in');
   });
   test('the CLI card has the tick too; the sign-in sheet later only asks', () => {
     for (const w of [

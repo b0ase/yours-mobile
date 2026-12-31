@@ -105,7 +105,7 @@ describe.skipIf(!chromePath())('pairing cards, drawn', () => {
       await page.close();
     }, 60_000);
 
-  test('a confirmed address has nothing doubtful under it; an unconfirmed one says so', async () => {
+  test('a confirmed address has nothing doubtful beside it; an unconfirmed one says so once', async () => {
     const text = async (proven: boolean) => {
       const page = await open({ card: 'site', source: 'camera', proven });
       const t = await page.evaluate(() => document.body.innerText);
@@ -113,8 +113,8 @@ describe.skipIf(!chromePath())('pairing cards, drawn', () => {
       return t;
     };
     expect(await text(true)).toMatch(/Connect to\s+www\.example\.com/);
-    expect(await text(true)).not.toMatch(/claims|can't confirm/);
-    expect(await text(false)).toMatch(/claims to be\s+www\.example\.com\s+bWalletX can't confirm that address/);
+    expect(await text(true)).not.toMatch(/claims/);
+    expect(await text(false)).toMatch(/Connect to a site that claims to be\s+www\.example\.com\s+as sam/);
   }, 60_000);
 
   test('the CLI, and a link that asks for a return: the same tick before the button', async () => {

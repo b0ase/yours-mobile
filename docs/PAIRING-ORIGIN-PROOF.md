@@ -127,6 +127,7 @@ value: site key `11` × 32, wallet key `22` × 32, channel `AAECAwQFBgcICQoLDA0O
 - Wrong: the wallet sends a sealed `{t:'close', reason:'wrong number'}`, stores nothing and is done with that code. There
   is no second try, and the relay refuses the code to any other wallet.
 - A stored pairing that reconnects never asks.
+- A link never has both `nm` and `ret` or `rid`; the wallet refuses one that does.
 - Without `nm` the card shows the comparison code, as before, with a box to tick.
 
 `src/mobile/pair/numberSites.ts` lists sites that always need the number, checked against the origin the relay saw. A

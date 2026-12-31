@@ -462,7 +462,7 @@ describe('whose screen the code was on', () => {
               listed,
               source,
               extra,
-              step: extra.nm ? 'number' : without,
+              step: extra.nm ? (extra.ret ? sessions.MIXED_CODE_MESSAGE : 'number') : without,
             });
           }
     } finally {
@@ -630,15 +630,16 @@ describe('sites that always need the number', () => {
       e: Math.floor(Date.now() / 1000) + 120,
       ...extra,
     };
+    const n0 = FakeWS.all.length;
     const pending = sessions.beginPairing(pairUrl(link), { source, allowCli: true });
-    const ws = FakeWS.all.at(-1)!;
-    ws.deliver({ t: 'relay', verifiedOrigin: origin });
+    const ws = FakeWS.all[n0]; // none when the code itself is refused
+    ws?.deliver({ t: 'relay', verifiedOrigin: origin });
     const r = await pending.then(
       (p) => ({ number: p.number, error: '', cancel: p.cancel }),
       (e: Error) => ({ number: false, error: e.message, cancel: () => undefined }),
     );
     r.cancel();
-    return { ...r, hello: ws.sent.some((s) => s.includes('"hello"')) };
+    return { ...r, hello: !!ws?.sent.some((s) => s.includes('"hello"')) };
   };
   const ret = (o: string) => ({ ret: `${o}/`, rid: `rid${String(n).padStart(20, 'y')}` });
   const LISTED = 'https://listed.example';
@@ -652,10 +653,15 @@ describe('sites that always need the number', () => {
             error: sessions.NOT_THE_REAL_SITE_MESSAGE,
             hello: false,
           });
-      // With it: asked, also when the code adds a return.
-      for (const extra of [{}, ret(LISTED)])
-        for (const source of ['camera', 'link', 'paste'] as const)
-          expect(await at(LISTED, { nm: 1, ...extra }, source)).toMatchObject({ error: '', number: true });
+      // With it: asked. With it and a return as well, which no page makes: refused.
+      for (const source of ['camera', 'link', 'paste'] as const) {
+        expect(await at(LISTED, { nm: 1 }, source)).toMatchObject({ error: '', number: true });
+        for (const extra of [ret(LISTED), { ret: `${LISTED}/` }, { rid: 'r'.repeat(22) }])
+          expect(await at(LISTED, { nm: 1, ...extra }, source)).toMatchObject({
+            error: sessions.MIXED_CODE_MESSAGE,
+            hello: false,
+          });
+      }
       expect(await at('https://other.example', {}, 'camera')).toMatchObject({ error: '', number: false });
     } finally {
       sessions.setNumberSites(null);

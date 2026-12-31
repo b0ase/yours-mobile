@@ -58,11 +58,6 @@ export function SiteConfirm({
         <p className="m-0 break-all text-xl font-bold leading-tight text-white" data-testid="pair-claimed-host">
           {shownHost(new URL(p.origin).host)}
         </p>
-        {!p.proven && (
-          <p className="m-0 text-[13px]" style={{ color: MUTED }}>
-            {APP_NAME} can&apos;t confirm that address.
-          </p>
-        )}
         {(p.signInAs || p.signIn) && (
           <p className="mb-0 mt-1 text-sm" style={{ color: MUTED }} data-testid="pair-sign-in-as">
             as <span className="font-semibold text-white">{p.signInAs || 'this account'}</span>

@@ -15,14 +15,10 @@ export type PairFrom = PairSource | 'returnLink' | 'cameraOdd';
 
 /**
  * `plan` is planReturn's: a return to exactly the origin the relay saw. A camera can't read its own screen, so a scanned
- * code is always another computer's, whatever it asks for. A page shows a number (`nm`) only for another screen.
+ * code is always another computer's, whatever it asks for.
  */
-export const pairFrom = (
-  source: PairSource,
-  link: Pick<PairLink, 'ret' | 'rid' | 'nm'>,
-  plan: ReturnPlan,
-): PairFrom => {
-  if (source === 'link') return plan && !link.nm ? 'returnLink' : 'link';
+export const pairFrom = (source: PairSource, link: Pick<PairLink, 'ret' | 'rid'>, plan: ReturnPlan): PairFrom => {
+  if (source === 'link') return plan ? 'returnLink' : 'link';
   if (source === 'camera') return link.ret || link.rid ? 'cameraOdd' : 'camera';
   return source;
 };
@@ -74,33 +70,31 @@ export type PairCard = {
  */
 const linkWords = (from: 'returnLink' | 'link', o: PairCard): PairWords => {
   const here = o.phone ? 'on this phone' : 'on this device';
-  const typing = !!o.number && !o.later;
   const where = from === 'returnLink' ? here : `${here} or on a computer in front of you`;
   return {
     strong: from === 'link',
     title: 'This link may sign in another computer as you.',
-    body: typing
-      ? `Only type a number this ${o.phone ? "phone's" : "device's"} browser is showing you, or a computer in front of you. If someone told you a number, stop.`
-      : `Only go on if you just pressed Connect ${where}. If someone sent you this link, stop.`,
-    yes: o.signIn || typing ? 'Yes, sign in' : 'Yes, connect',
-    stop: typing ? NO_NUMBER : 'Stop',
-    ...(typing && { digits: 'Type the two digits you can see' }),
-    ...(!o.later && !typing && { tick: 'I just pressed Connect myself' }),
+    body: `Only go on if you just pressed Connect ${where}. If someone sent you this link, stop.`,
+    yes: o.signIn ? 'Yes, sign in' : 'Yes, connect',
+    stop: 'Stop',
+    ...(!o.later && { tick: 'I just pressed Connect myself' }),
   };
 };
 
 export const pairWords = (from: PairFrom, o: PairCard): PairWords => {
-  if (from === 'returnLink' || (from === 'link' && !o.cli)) return linkWords(from, o);
-  const extra = (o.cli || o.number ? SHORT : EXTRA)[from];
   const typing = !!o.number && !o.later;
+  if (from === 'returnLink' || (from === 'link' && !o.cli && !typing)) return linkWords(from, o);
+  const extra = (o.cli || o.number ? SHORT : EXTRA)[from];
   const tick = !o.number && !o.later;
   return {
-    strong: !!extra,
+    strong: !!extra || from === 'link',
     title: 'This signs in another computer as you.',
     body: o.cli
       ? 'Only go on if you just ran bwalletx login on it. If someone sent you this code, stop.'
-      : 'Only go on if that computer is in front of you. If someone sent you this code, stop.',
-    ...(extra && !o.later && { extra }),
+      : from === 'link'
+        ? `It came from a link. Only type the number on that computer's screen, in front of you. If someone sent you this link, told you a number, or a web page on this ${o.phone ? 'phone' : 'device'} is showing you one, stop.`
+        : 'Only go on if that computer is in front of you. If someone sent you this code, stop.',
+    ...(extra && !o.later && (o.cli || from !== 'link') && { extra }),
     // Typing or ticking has said that it is in front of them; then the button says what it does.
     yes: tick && o.cli ? 'Yes, pair it' : typing || tick ? 'Yes, sign it in' : "Yes, it's in front of me",
     stop: typing ? NO_NUMBER : 'Stop',

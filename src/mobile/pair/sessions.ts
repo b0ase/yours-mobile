@@ -86,6 +86,8 @@ export const PAIR_ACCOUNT_CHANGED_MESSAGE =
   'You switched accounts, so nothing was connected. Open the link on the site again to connect this account.';
 /** A listed site (numberSites.ts) always asks for its number, so a code that doesn't isn't its own. */
 export const NOT_THE_REAL_SITE_MESSAGE = "This code didn't come from the real site. Nothing was signed in.";
+/** No page asks for both: a number is for another screen, a return for this one. */
+export const MIXED_CODE_MESSAGE = "This code isn't one a real site makes. Nothing was signed in.";
 export const WRONG_NUMBER_MESSAGE =
   "That wasn't the number, so nothing was signed in and this code is finished. If a computer in front of you is showing one, get a new code there and try again.";
 export const NO_NUMBER_MESSAGE =
@@ -983,6 +985,7 @@ export function beginPairing(
   // a link that says "CLI" proves nothing. A CLI pairing is accepted only from the screens where the owner chose to
   // pair the CLI themselves (Agents, Settings), never from the general scanner or a link that opened the app.
   if (link.o === CLI_ORIGIN && !opts.allowCli) return Promise.reject(new Error(CLI_ONLY_FROM_SETTINGS));
+  if (link.nm && (link.ret || link.rid)) return Promise.reject(new Error(MIXED_CODE_MESSAGE));
   if (burned.has(link.c)) return Promise.reject(new Error(PAIR_CODE_USED_MESSAGE));
   const P = PrivateKey.fromRandom();
   // Bound to the QR (N3-2): a site that registered this claim's digest lets only us take the wallet role. Anyone who
