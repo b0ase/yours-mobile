@@ -7,25 +7,47 @@ import {
   planReveal,
   revealMany,
   revealStoppedMessage,
-  REVEAL_LABEL,
+  planToReveal,
+  readPublicCopies,
   type PrivateItem,
+  type PublicCopies,
 } from './privateMint';
 import { revealBlockedMessage } from './location';
 import { revealsInline } from './records';
 import { onMinted } from '../mint/mint';
 
-/** One private item, decrypted in memory, with an object URL for its preview (revoked on unmount). */
-export type PrivatePiece = PrivateItem & { url: string; revealed: boolean };
+/**
+ * One private item, decrypted in memory, with an object URL for its preview (revoked on unmount). `publicCopy`: the
+ * transaction of a public copy, when one is known.
+ */
+export type PrivatePiece = PrivateItem & { url: string; publicCopy?: string };
+
+const PAGE = 50;
+export const PRIVATE_LIST_ERROR = "Couldn't read your private items. They are still on chain. Try again later.";
 
 /**
- * Your private media (spec §9.5), decrypted on this device only, plus which of them already have a reveal post
- * (the wallet's own `bchat reveal` actions). Nothing decrypted is written to storage.
+ * Your private media (spec §9.5), decrypted on this device only, plus the public copies the
+ * wallet knows of. Nothing decrypted is written to storage.
  */
 // eslint-disable-next-line react-refresh/only-export-components -- the hook and its vault ship together
-export function usePrivateMedia(ctx: OneSatContext): { items: PrivatePiece[]; loading: boolean; reload: () => void } {
-  const [items, setItems] = useState<PrivatePiece[]>([]);
+export function usePrivateMedia(ctx: OneSatContext): {
+  items: PrivatePiece[];
+  loading: boolean;
+  /** The list couldn't be read, so an empty one means nothing. */
+  error: string;
+  reload: () => void;
+  /** There are older ones than those shown; `loadMore` opens the next page of them. */
+  hasMore: boolean;
+  loadMore: () => void;
+} {
+  const [opened, setOpened] = useState<(PrivateItem & { url: string })[]>([]);
+  const [copies, setCopies] = useState<PublicCopies | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const [tick, setTick] = useState(0);
+  const [limit, setLimit] = useState(PAGE);
+  const [hasMore, setHasMore] = useState(false);
+  const loadMore = useCallback(() => setLimit((n) => n + PAGE), []);
   const reload = useCallback(() => setTick((t) => t + 1), []);
   useEffect(() => onMinted(reload), [reload]);
   useEffect(() => {
@@ -33,34 +55,47 @@ export function usePrivateMedia(ctx: OneSatContext): { items: PrivatePiece[]; lo
     const wallet = ctx.wallet as WalletInterface;
     setLoading(true);
     (async () => {
-      const list = await listPrivateMedia(wallet).catch(() => [] as PrivateItem[]);
-      const revealed = new Set<string>();
-      try {
-        const { actions } = await wallet.listActions({ labels: [REVEAL_LABEL], includeOutputs: true, limit: 500 });
-        for (const a of actions)
-          for (const o of a.outputs ?? [])
-            for (const t of o.tags ?? []) if (t.startsWith('reveal:')) revealed.add(t.slice(7));
-      } catch {
-        // unknown: shown as private
+      const read = await listPrivateMedia(wallet, limit).catch((e) => {
+        console.warn('[private] the list could not be read:', e);
+        return null;
+      });
+      if (!read) {
+        // What was already open stays open.
+        if (live) {
+          setError(PRIVATE_LIST_ERROR);
+          setLoading(false);
+        }
+        return;
       }
       if (!live) return;
-      setItems((old) => {
+      setError('');
+      setOpened((old) => {
         old.forEach((o) => URL.revokeObjectURL(o.url));
-        return list.map((i) => ({
+        return read.items.map((i) => ({
           ...i,
           url: URL.createObjectURL(new Blob([i.file], { type: i.header.mime })),
-          revealed: revealed.has(i.outpoint),
         }));
       });
+      setHasMore(read.more);
       setLoading(false);
+      if (!read.items.length) return;
+      // Filled in after: the list never waits for it. When it can't be read, nothing is said about public copies.
+      const found = await readPublicCopies(wallet).catch((e) => {
+        console.warn('[private] public copies could not be looked up:', e);
+        return null;
+      });
+      if (live && found) setCopies(found);
     })();
     return () => {
       live = false;
     };
-  }, [ctx, tick]);
-  useEffect(() => () => items.forEach((o) => URL.revokeObjectURL(o.url)), [items]);
-  return { items, loading, reload };
+  }, [ctx, tick, limit]);
+  useEffect(() => () => opened.forEach((o) => URL.revokeObjectURL(o.url)), [opened]);
+  const items = useMemo(() => opened.map((i) => ({ ...i, publicCopy: copies?.of(i) })), [opened, copies]);
+  return { items, loading, error, reload, hasMore, loadMore };
 }
+
+const items1 = (n: number) => `${n} ${n === 1 ? 'item' : 'items'}`;
 
 const howRevealed = (i: PrivateItem) =>
   revealsInline(i.header.mime, i.header.bytes)
@@ -83,21 +118,31 @@ export const RevealSheet = ({
   onClose: () => void;
   onDone: () => void;
 }) => {
-  const { ok, blocked } = useMemo(() => planReveal(items.filter((i) => !i.revealed)), [items]);
+  const { ok, blocked } = useMemo(() => planReveal(items.filter((i) => !i.publicCopy)), [items]);
   const total = ok.length + blocked.length;
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(0);
   const [error, setError] = useState('');
   const go = async () => {
+    let sending = ok.length;
     setBusy(true);
     setError('');
     try {
+      // Checked at the press: one that has a public copy, or may have, is never paid for twice.
+      const now = await planToReveal(ctx.wallet as WalletInterface, ok).catch(() => null);
+      if (!now) return setError("Couldn't check. Try again.");
+      sending = now.items.length;
       // revealMany re-checks every item and sends nothing for a blocked one.
-      await revealMany(ctx, ok, { onEach: (n) => setDone(n) });
+      await revealMany(ctx, now.items, { onEach: (n) => setDone(n) });
       onDone();
+      const left = [
+        ...(now.already ? [`${items1(now.already)} already had a public copy`] : []),
+        ...(now.unsure ? [`an earlier try for ${items1(now.unsure)} may still go out`] : []),
+      ];
+      if (left.length) return setError(`Nothing was sent for some: ${left.join(', and ')}.`);
       onClose();
     } catch (e) {
-      setError(revealStoppedMessage(e, ok.length));
+      setError(revealStoppedMessage(e, sending));
       onDone();
     } finally {
       setBusy(false);
@@ -106,7 +151,6 @@ export const RevealSheet = ({
   const single = total === 1;
   const one = single ? (ok[0] ?? blocked[0].item) : null;
   const oneBlocked = single ? (blocked[0] ?? null) : null;
-  const items1 = (n: number) => `${n} ${n === 1 ? 'item' : 'items'}`;
   return createPortal(
     <div className="fixed inset-0 z-[450] flex items-end justify-center" style={{ background: 'rgba(0,0,0,0.6)' }}>
       <div
@@ -132,7 +176,8 @@ export const RevealSheet = ({
         ) : (
           <>
             <p className="m-0" style={{ color: 'var(--bw-lt-text, #FFB020)' }}>
-              This can't be undone. Once revealed, anyone can see it on chain, for good. Your private copy stays locked.
+              This can't be undone. Once revealed, anyone can see it on chain, for good. Your encrypted copy stays as it
+              is.
             </p>
             <p className="m-0 text-xs" style={{ color: '#bbb' }}>
               {one ? howRevealed(one) : 'Each one goes out as its own public bChat post.'} Network fees apply, as for
@@ -148,8 +193,8 @@ export const RevealSheet = ({
               {blocked.length === 1 ? 'This item contains' : 'These items contain'} location data (where it was taken).
               Revealing would publish that for good. Location removal is coming soon; until then{' '}
               {blocked.length === 1
-                ? 'it stays private and nothing is sent for it'
-                : 'they stay private and nothing is sent for them'}
+                ? 'it stays encrypted and nothing is sent for it'
+                : 'they stay encrypted and nothing is sent for them'}
               .
             </p>
           </div>
@@ -178,7 +223,7 @@ export const RevealSheet = ({
           className="h-11 rounded-xl font-bold border bg-transparent cursor-pointer"
           style={{ borderColor: '#3a2f0c', color: '#ccc' }}
         >
-          {ok.length ? 'Keep private' : 'Close'}
+          {ok.length ? "Don't reveal" : 'Close'}
         </button>
       </div>
     </div>,

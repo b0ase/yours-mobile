@@ -25,20 +25,19 @@ const NOUN: Record<MintedKind, string> = {
 /** What a row is called when its name can't be opened, or hasn't been yet. */
 export const nounFor = (i: MintedItem) => (i.ref?.edition ? 'Published edition' : NOUN[i.kind]);
 
-export const seenLabel = (i: MintedItem): string =>
-  i.seen === 'private' ? 'Private' : i.seen === 'public' ? 'Public' : 'Encrypted';
+export const seenLabel = (i: MintedItem): string => SEEN_MEANS.find((s) => s.seen === i.seen)!.label;
 
 /** A list has no room to say it all: what each word means is behind the info button. */
 export const SEEN_MEANS: { seen: Seen; label: string; means: string }[] = [
   {
     seen: 'private',
-    label: 'Private',
-    means: 'On chain, encrypted. Only you can open it, and nothing says whose it is.',
+    label: 'Encrypted',
+    means: 'On chain, encrypted. Only your wallet can open this copy, and nothing says whose it is.',
   },
   {
     seen: 'encrypted',
-    label: 'Encrypted',
-    means: "On chain, encrypted. Only you can open it, but your wallet's public ID shows next to it.",
+    label: 'Encrypted, ID shown',
+    means: "On chain, encrypted. Only your wallet can open this copy, but your wallet's public ID shows next to it.",
   },
   { seen: 'public', label: 'Public', means: 'On chain, and anyone can read it.' },
 ];
@@ -85,7 +84,7 @@ export const dateLabel = (at: number, now = Date.now()): string => {
 
 export const SUB = 'On chain from this wallet.';
 export const EMPTY_TITLE = 'Nothing minted yet';
-export const EMPTY_TEXT = 'Minting puts a file on chain, encrypted, so only you can open it.';
+export const EMPTY_TEXT = 'Minting puts a file on chain, encrypted, so only your wallet can open it.';
 
 export const failedText = (labels: string[]): string => {
   const list = labels.length > 1 ? `${labels.slice(0, -1).join(', ')} or ${labels[labels.length - 1]}` : labels[0];

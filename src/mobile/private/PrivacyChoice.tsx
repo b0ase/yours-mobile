@@ -44,7 +44,7 @@ export const PrivacyChoice = ({
         role="radiogroup"
         aria-label="Who can see it"
       >
-        {opt(false, Lock, 'Private (only you can see it)')}
+        {opt(false, Lock, 'Private')}
         {opt(true, Globe, 'Make public now')}
       </div>
     </div>

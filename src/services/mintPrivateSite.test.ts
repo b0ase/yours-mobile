@@ -251,7 +251,7 @@ describe('sequence approval', () => {
 });
 
 describe('sheet text', () => {
-  test('says the site, posts, sats, txs and that they are private', () => {
+  test('says the site, posts, sats, txs, and what encrypting them does and doesn’t do', () => {
     const t = mintPrivateSheetText({
       requestID: 'x',
       originator: 'bchatx.com',
@@ -263,7 +263,9 @@ describe('sheet text', () => {
     expect(t.title).toBe('Lock 19,011 posts to you');
     expect(t.site).toBe('bchatx.com is asking');
     expect(t.cost).toBe('About 1,370,000 sats in 77 transactions');
-    expect(t.privacy).toContain('only you can see them');
+    expect(t.privacy).toBe(
+      'Encrypted: only your wallet can open these copies. If you’ve posted them elsewhere, those stay as they are.',
+    );
     expect(t.chunks).toContain('20 parts');
   });
 });

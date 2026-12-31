@@ -1,7 +1,8 @@
 /**
  * bPics (owner, 12 Oct 2026): mint a photo as a 1Sat image ordinal, optionally shared in the bPics library.
  *
- * Sharing is opt-in: only a mint with "Share in bPics" ticked carries the bPics MAP tag (app=bpics, type=pic).
+ * Sharing is opt-in: only a mint with "Share in bPics" ticked is public and carries the bPics MAP tag (app=bpics,
+ * type=pic). An unticked one is encrypted to this wallet (mintPic.ts).
  * The library reads every bPics-tagged inscription from GorillaPool's MAP search, newest first, and keeps only
  * raster images (shown with <img>; SVG and HTML are dropped, never rendered). Reported/hidden pictures and
  * hidden minters drop out on this device. No likes, funding or sales here (store-safe in both editions).
@@ -13,7 +14,7 @@ import { RepeatGuard, repeatRefusal, requestFingerprint } from '../../services/r
 
 export const BPICS_APP = 'bpics';
 export const BPICS_TYPE = 'pic';
-/** "Share in bPics" starts unticked: a picture is private unless the person chooses to share it. */
+/** "Share in bPics" starts unticked: a picture is private (encrypted) unless the person chooses to share it. */
 export const SHARE_DEFAULT = false;
 /** Longest side of a minted picture (px) and its JPEG quality: ~150-400 KB, a few cents to mint. */
 export const PIC_MAX_EDGE = 1600;
@@ -22,12 +23,10 @@ export const PIC_QUALITY = 0.85;
 export const GP_API = 'https://ordinals.gorillapool.io/api';
 export const PAGE_SIZE = 30;
 
-/** MAP for a picture mint. Shared → the bPics tag (and the wallet named in `client`); else the plain mint MAP. */
-export function buildPicMap(f: { title: string; description: string; share: boolean }): Record<string, string> {
+/** MAP for a shared picture: the bPics tag, and the wallet named in `client`. A private one has none (mintPic.ts). */
+export function buildPicMap(f: { title: string; description: string }): Record<string, string> {
   const form: MintForm = { title: f.title, description: f.description, collection: { kind: 'none' } };
-  const base = buildMap(form);
-  if (!f.share) return base;
-  return { ...base, app: BPICS_APP, type: BPICS_TYPE, client: MINT_APP };
+  return { ...buildMap(form), app: BPICS_APP, type: BPICS_TYPE, client: MINT_APP };
 }
 
 /** GorillaPool inscription search by MAP fields (q = base64 JSON), newest first. */
@@ -185,5 +184,6 @@ export function splitDataUri(uri: string): { contentType: string; base64: string
   if (!m) throw new Error('That picture couldn’t be read.');
   return { contentType: m[1], base64: m[2] };
 }
+export const base64ToBytes = (b64: string): number[] => Array.from(atob(b64), (c) => c.charCodeAt(0));
 export const base64Bytes = (b64: string) =>
   Math.floor((b64.length * 3) / 4) - (b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0);

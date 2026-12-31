@@ -142,6 +142,34 @@ export function withExtraOutputs(ctx: OneSatContext, extra: ExtraOuts): OneSatCo
   return { ...ctx, wallet } as OneSatContext;
 }
 
+/**
+ * Tags every inscription of this file with its hash, as 1Sat's own `inscribe` does and its collection mints don't.
+ * That is how a public copy of a private item is found without reading it back (private/privateMint.ts readReveals).
+ */
+export function withFileHash(ctx: OneSatContext, base64Content: string): OneSatContext {
+  const tag = `sha256:${Utils.toHex(Hash.sha256(Utils.toArray(base64Content, 'base64')))}`;
+  const wallet = new Proxy(ctx.wallet as WalletInterface, {
+    get(target, prop, receiver) {
+      if (prop === 'createAction')
+        return (args: CreateActionArgs, originator?: string) =>
+          target.createAction(
+            {
+              ...args,
+              outputs: args.outputs?.map((o) =>
+                o.basket && lockOfInscription(o.lockingScript) && !o.tags?.some((t) => t.startsWith('sha256:'))
+                  ? { ...o, tags: [...(o.tags ?? []), tag] }
+                  : o,
+              ),
+            },
+            originator,
+          );
+      const v = Reflect.get(target, prop, receiver);
+      return typeof v === 'function' ? v.bind(target) : v;
+    },
+  });
+  return { ...ctx, wallet } as OneSatContext;
+}
+
 export async function mintMedia(apiContext: OneSatContext, m: MintMediaInput): Promise<MintMediaResult> {
   const meter = meterFees(apiContext);
   const base = meter.ctx;
@@ -169,7 +197,7 @@ export async function mintMedia(apiContext: OneSatContext, m: MintMediaInput): P
   } else {
     collectionId = collection.kind === 'existing' ? collection.id : '';
     if (collection.kind === 'new') {
-      const c = await mintCollection.execute(signed(base), {
+      const c = await mintCollection.execute(signed(withFileHash(base, base64Content)), {
         base64Content,
         contentType,
         name: collection.name.trim(),
@@ -181,7 +209,7 @@ export async function mintMedia(apiContext: OneSatContext, m: MintMediaInput): P
       register(c.txid);
       collectionId = collectionIdFrom(c.txid, c.collectionId);
     }
-    res = await mintCollectionItem.execute(signed(withFeeOutput(base, feeSats)), {
+    res = await mintCollectionItem.execute(signed(withFeeOutput(withFileHash(base, base64Content), feeSats)), {
       base64Content,
       contentType,
       name,

@@ -80,6 +80,9 @@ describe('readers', () => {
     w.reveal(txid, T + 1);
     const [i] = await list(privateReader, w);
     expect([i.seen, i.revealed, seenLabel(i)]).toEqual(['public', true, 'Public']);
+    const other = fixtureWallet();
+    await other.privateMedia({ name: 'b', mime: 'image/png', kind: 'picture', at: T });
+    expect(seenLabel((await list(privateReader, other))[0])).toBe('Encrypted');
   });
 
   test('public mints: only what this wallet made, one row for a run of copies', async () => {
@@ -588,7 +591,7 @@ describe('words', () => {
   });
   test('a document is never called private: its record names the wallet', () => {
     const doc = { seen: 'encrypted', kind: 'document' } as MintedItem;
-    expect(seenLabel(doc)).toBe('Encrypted');
+    expect(seenLabel(doc)).toBe('Encrypted, ID shown');
     expect(SEEN_MEANS.find((s) => s.seen === 'encrypted')?.means).toContain("your wallet's public ID shows");
     expect(renderToStaticMarkup(createElement(PublicView))).toContain('public ID shows next to it');
     expect(PUBLIC_VIEW.find((v) => v.id === 'documents')?.shows).toContain("wallet's public ID");

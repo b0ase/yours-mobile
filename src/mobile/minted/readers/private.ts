@@ -4,7 +4,7 @@ import {
   PRIVATE_BASKET,
   readMediaHead,
   readMediaAction,
-  REVEAL_LABEL,
+  readPublicCopies,
   type PrivateItem,
 } from '../../private/privateMint';
 import { isKid, type MediaKind } from '../../private/records';
@@ -28,15 +28,6 @@ const KINDS: Record<MediaKind, MintedKind> = {
 };
 const PAGE = 500;
 const MAX = 50_000;
-
-async function revealedRecords(wallet: ReadWallet): Promise<Set<string>> {
-  const out = new Set<string>();
-  const { actions } = await wallet.listActions({ labels: [REVEAL_LABEL], includeOutputs: true, limit: 500 });
-  for (const a of actions)
-    for (const o of a.outputs ?? [])
-      for (const t of o.tags ?? []) if (t.startsWith('reveal:')) out.add(t.slice(7).replace(':', '.'));
-  return out;
-}
 
 /** The first record of an item, opened. Null when the wallet's list has moved on, or it isn't this wallet's. */
 async function openHead(wallet: ReadWallet, item: MintedItem) {
@@ -73,13 +64,13 @@ export const privateReader: Reader = {
       if (outputs.length < PAGE) break;
     }
     if (!heads.length) return [];
-    const [actions, revealed] = await Promise.all([listAll(wallet, [MEDIA_LABEL]), revealedRecords(wallet)]);
+    const [actions, revealed] = await Promise.all([listAll(wallet, [MEDIA_LABEL]), readPublicCopies(wallet, false)]);
     const times = new Map(actions.map((a) => [a.txid, a]));
     return heads.flatMap((h): MintedItem[] => {
       const txid = txidOf(h.outpoint);
       const a = times.get(txid);
       if (offChain(a?.status)) return [];
-      const open = revealed.has(h.outpoint.replace('_', '.'));
+      const open = revealed.marked.has(h.outpoint.replace(/[._]/, ':'));
       return [
         {
           key: `private:${h.outpoint}`,

@@ -267,7 +267,7 @@ export const MintChooser = ({ view, push, back, run, hasFlow, openSite }: Props)
         <Bullets
           items={[
             `Proof of when you minted it, even if ${s.label} deletes it`,
-            'Only you can open it: it’s encrypted on this device first',
+            'Encrypted on this device first: only your wallet can open it',
             'Reveal it later, if you ever want to show it',
           ]}
         />

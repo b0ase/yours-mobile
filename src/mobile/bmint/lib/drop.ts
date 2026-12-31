@@ -27,6 +27,12 @@ export function tileForFile(type: string, name: string): DropTile | null {
   return null;
 }
 
+/** Who can see it once minted. A web page has no private kind (private/records.ts): it only goes on chain in clear. */
+export const whoCanSee = (tile: DropTile): string =>
+  tile === 'website'
+    ? 'Anyone. A web page can only be minted publicly'
+    : 'Encrypted: only your wallet can open it, unless you choose public next';
+
 export const DROP_UNSUPPORTED =
   "That kind of file can't be minted yet. Try a picture, a track, a video, a 3D model, a PDF or ebook, or a web page.";
 

@@ -22,16 +22,7 @@ import { useTheme } from '../../hooks/useTheme';
 import { SendConfirmation } from '../../components/SendConfirmation';
 import { cachedExchangeRate, fetchExchangeRate } from '../../utils/wallet';
 import { useBackClose } from '../backStack';
-import { mintMedia } from '../mint/mintMedia';
-import {
-  BLOCKED_MESSAGE,
-  blockedText,
-  estimateCost,
-  formatBytes,
-  notifyMinted,
-  validateForm,
-  wocTxUrl,
-} from '../mint/mint';
+import { BLOCKED_MESSAGE, blockedText, formatBytes, notifyMinted, validateForm, wocTxUrl } from '../mint/mint';
 import { money, moneyWithSats } from '../money/money';
 import { contentUrls } from '../market/indexer';
 import { cachedIssuer, verifyIssuer, type IssuerInfo } from '../issuer/issuerVerify';
@@ -43,11 +34,9 @@ import { prepareCardImage, saveCardImage } from '../wallet/cardFrontArt';
 import { shareLink } from '../chat/shareLink';
 import {
   base64Bytes,
-  buildPicMap,
   feedUrl,
   hideMinter,
   hidePic,
-  isSafeImageType,
   loadHidden,
   PAGE_SIZE,
   parseFeed,
@@ -57,9 +46,13 @@ import {
   SHARE_DEFAULT,
   splitDataUri,
   visibleFeed,
-  withRepeatGuard,
   type Pic,
 } from './bpics';
+import { mintPic, picCost } from './mintPic';
+import { myPics, txidOf, type Item, type JustMinted } from './myPics';
+import { EncryptedBadge, WhoCanOpen } from './PicPrivacy';
+import { Badge } from './Badge';
+import { usePrivateMedia } from '../private/PrivateVault';
 import { ALLOWED_COLLECTIONS, fetchCollectionPage, COLLECTION_PAGE, ordfsUrl, type ChainPic } from './collections';
 import { APP_NAME, MARKET_ENABLED } from '../storeBuild';
 
@@ -77,31 +70,6 @@ const GOLD_BG = 'linear-gradient(135deg, #2a2207, #0b0b0b)';
 const GOLD_BTN = 'linear-gradient(135deg, #FFE27A, #E0A800)';
 
 type Tab = 'chain' | 'library' | 'mine';
-
-/** One picture as the grid and the lightbox see it, from either tab. */
-type Item = {
-  key: string;
-  origin: string;
-  urls: string[];
-  name: string;
-  description: string;
-  contentType: string;
-  /** Block height; 0 = not yet mined (Pending). Undefined = unknown (wallet items). */
-  height?: number;
-  owner?: string;
-  who?: string;
-  avatar?: string;
-  shared?: boolean;
-  pending?: boolean;
-  pic?: Pic;
-  walletUrl?: string;
-  /** On-chain collection items: collection name, item number, listing price (sats; 0 = not listed). */
-  collection?: string;
-  number?: string;
-  price?: number;
-};
-
-const txidOf = (origin: string) => origin.slice(0, 64);
 
 // ── Shared bits ──
 
@@ -172,19 +140,6 @@ const PicImg = ({
   );
 };
 
-const Badge = ({ children, tone = 'dark' }: { children: ReactNode; tone?: 'dark' | 'gold' }) => (
-  <span
-    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold"
-    style={
-      tone === 'gold'
-        ? { background: GOLD, color: '#1a1400' }
-        : { background: 'rgba(0,0,0,0.65)', color: '#eee', backdropFilter: 'blur(4px)' }
-    }
-  >
-    {children}
-  </span>
-);
-
 /** Empty state with gold art. */
 const Empty = ({ title, text, action }: { title: string; text: string; action?: ReactNode }) => (
   <div className="flex flex-col items-center text-center py-16 px-4 gap-3">
@@ -247,11 +202,7 @@ const Grid = ({ items, onOpen }: { items: Item[]; onOpen: (i: number) => void })
         <PicImg urls={it.urls} alt={it.name} />
         <div className="absolute top-2 left-2 flex gap-1">
           {(it.pending || it.height === 0) && <Badge tone="gold">Pending</Badge>}
-          {it.shared === false && (
-            <Badge>
-              <Lock size={10} /> Private
-            </Badge>
-          )}
+          <EncryptedBadge it={it} />
         </div>
         <div
           className="absolute inset-x-0 bottom-0 px-3 pt-8 pb-2 flex items-center gap-2 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
@@ -289,9 +240,6 @@ const minterKeys = (p: Pic, info: IssuerInfo | null | undefined, hiding = false)
   ),
   handle: info?.status === 'verified' ? (info.handle ?? null) : null,
 });
-
-/** Pictures minted in this session that the wallet list hasn't returned yet. */
-type JustMinted = { txid: string; uri: string; title: string; share: boolean };
 
 // ── Page ──
 
@@ -722,54 +670,32 @@ const SheetButton = ({ icon, label, onClick }: { icon: ReactNode; label: string;
   </button>
 );
 
+/** The picture itself: an encrypted one is already open in memory, any other is fetched. */
+const pictureOf = async (it: Item): Promise<Blob> => {
+  if (it.file) return it.file;
+  const r = await fetch(it.urls[0]);
+  if (!r.ok) throw new Error();
+  return r.blob();
+};
+
 // ── My pics ──
 
 const Mine = ({ q, justMinted, onMint }: { q: string; justMinted: JustMinted[]; onMint: () => void }) => {
-  const { chromeStorageService } = useServiceContext();
-  const { items: shownRaw, loading, error, hasMore, loadMore } = useWalletMedia();
-  const media = useWithoutHidden(shownRaw);
+  const { apiContext, chromeStorageService } = useServiceContext();
+  const { items: media, loading, error, hasMore, loadMore } = useWalletMedia();
   const [note, setNote] = useState('');
   const [open, setOpen] = useState<number | null>(null);
   const identityPubKey = chromeStorageService.getCurrentAccountObject().account?.pubKeys?.identityPubKey;
 
-  const held = media.filter((i) => isSafeImageType(i.type));
-  const heldTx = new Set(held.map((i) => txidOf(i.origin)));
-  const minted = new Map(justMinted.map((m) => [m.txid, m]));
-  const items: Item[] = [
-    ...justMinted
-      .filter((m) => !heldTx.has(m.txid))
-      .map(
-        (m): Item => ({
-          key: `pending-${m.txid}`,
-          origin: `${m.txid}_0`,
-          urls: [m.uri],
-          name: m.title,
-          description: '',
-          contentType: 'image/jpeg',
-          pending: true,
-          shared: m.share,
-        }),
-      ),
-    ...held.map(
-      (p): Item => ({
-        key: p.output.outpoint,
-        origin: p.origin,
-        urls: [p.url],
-        name: p.name,
-        description: '',
-        contentType: p.type ?? '',
-        shared: minted.get(txidOf(p.origin))?.share,
-        walletUrl: p.url,
-      }),
-    ),
-  ].filter((it) => matches(it, q));
+  const sealed = usePrivateMedia(apiContext);
+  const items = useWithoutHidden(
+    useMemo(() => myPics(media, sealed.items, justMinted), [media, sealed.items, justMinted]),
+  ).filter((it) => matches(it, q));
 
-  const applyToCard = async (url: string) => {
+  const applyToCard = async (it: Item) => {
     setNote('');
     try {
-      const r = await fetch(url);
-      if (!r.ok) throw new Error();
-      const blob = await r.blob();
+      const blob = await pictureOf(it);
       const uri = await prepareCardImage(new File([blob], 'pic', { type: blob.type || 'image/jpeg' }));
       setNote(saveCardImage(identityPubKey, uri) ? 'Done. Your card shows this picture.' : 'No room on this device.');
     } catch {
@@ -787,13 +713,14 @@ const Mine = ({ q, justMinted, onMint }: { q: string; justMinted: JustMinted[]; 
           {note}
         </p>
       )}
-      {items.length > 0 || loading ? (
+      {items.length > 0 || loading || sealed.loading ? (
         <Masonry>
           <Grid items={items} onOpen={setOpen} />
-          {loading && <Skeletons n={held.length ? 4 : 8} />}
+          {(loading || (sealed.loading && !sealed.items.length)) && <Skeletons n={items.length ? 4 : 8} />}
         </Masonry>
       ) : (
         !error &&
+        !sealed.error &&
         (q ? (
           <Empty title="Nothing found" text={`None of your pictures match “${q}”.`} />
         ) : (
@@ -809,7 +736,17 @@ const Mine = ({ q, justMinted, onMint }: { q: string; justMinted: JustMinted[]; 
           {error}
         </p>
       )}
-      <Sentinel active={hasMore && !loading && !error && held.length > 0} onMore={() => void loadMore()} />
+      {sealed.error && (
+        <p className="text-sm mt-4" style={{ color: '#ff6b6b' }}>
+          {sealed.error}
+        </p>
+      )}
+      {sealed.hasMore && (
+        <div className="my-4">
+          <GoldButton onClick={sealed.loadMore}>Show older encrypted pictures</GoldButton>
+        </div>
+      )}
+      <Sentinel active={hasMore && !loading && !error && items.length > 0} onMore={() => void loadMore()} />
       {open !== null && items[open] && (
         <Lightbox
           items={items}
@@ -817,12 +754,12 @@ const Mine = ({ q, justMinted, onMint }: { q: string; justMinted: JustMinted[]; 
           onIndex={setOpen}
           onClose={() => setOpen(null)}
           extra={(it) =>
-            it.walletUrl && (
+            (it.walletUrl || it.file) && (
               <ActionButton
                 icon={<ImagePlus size={15} />}
                 label="Use on my card"
                 onClick={() => {
-                  void applyToCard(it.walletUrl!);
+                  void applyToCard(it);
                   setOpen(null);
                 }}
               />
@@ -923,7 +860,8 @@ const Lightbox = ({
   if (!it) return null;
   const pending = it.pending || it.height === 0;
   const txid = txidOf(it.origin);
-  const publicUrl = contentUrls(it.origin)[0] ?? '';
+  // What is on chain for an encrypted picture opens for nobody else, so there is no link to share.
+  const publicUrl = it.file ? '' : (contentUrls(it.origin)[0] ?? '');
 
   const share = async () => {
     const r = await shareLink({ title: it.name, text: it.name, url: publicUrl });
@@ -931,9 +869,7 @@ const Lightbox = ({
   };
   const download = async () => {
     try {
-      const r = await fetch(urls[0]);
-      if (!r.ok) throw new Error();
-      const blob = await r.blob();
+      const blob = await pictureOf(it);
       const ext = (blob.type.split('/')[1] || 'jpg').replace('jpeg', 'jpg');
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
@@ -1015,12 +951,9 @@ const Lightbox = ({
               <Globe size={11} /> Shared in bPics
             </Badge>
           )}
-          {it.shared === false && (
-            <Badge>
-              <Lock size={11} /> Private
-            </Badge>
-          )}
+          <EncryptedBadge it={it} size={11} />
         </div>
+        <WhoCanOpen it={it} />
         {it.description && (
           <p className="text-sm whitespace-pre-wrap" style={{ color: '#ccc' }}>
             {it.description}
@@ -1114,7 +1047,9 @@ const MintPicSheet = ({ onClose, onMinted }: { onClose: () => void; onMinted: (m
     if (!rate) void fetchExchangeRate('main').then(setRate, () => undefined);
   }, [rate]);
 
-  const cost = pic ? estimateCost(pic.bytes, chromeStorageService.getCustomFeeRate(), rate) : null;
+  const cost = pic ? picCost(pic.bytes, share, chromeStorageService.getCustomFeeRate(), rate) : null;
+  // Only a shared picture carries a description, so only a shared one has words to check.
+  const words = { title, description: share ? description : '', collection: { kind: 'none' as const } };
 
   const pick = async (file: File | undefined) => {
     setError('');
@@ -1135,31 +1070,30 @@ const MintPicSheet = ({ onClose, onMinted }: { onClose: () => void; onMinted: (m
 
   const review = () => {
     if (!pic) return setError('Choose a picture.');
-    const err = validateForm({ title, description, collection: { kind: 'none' } });
+    const err = validateForm(words);
     setError(err ?? '');
     if (!err) setConfirming(true);
   };
 
   const mint = async () => {
     if (!pic || !cost) return;
-    if (blockedText({ title, description, collection: { kind: 'none' } })) {
+    if (blockedText(words)) {
       setConfirming(false);
       return setError(BLOCKED_MESSAGE);
     }
     setBusy(true);
     setConfirming(false);
     try {
-      const res = await mintMedia(withRepeatGuard(apiContext), {
-        base64Content: pic.base64,
+      const res = await mintPic(apiContext, {
+        base64: pic.base64,
         contentType: pic.contentType,
         title,
         description,
-        collection: { kind: 'none' },
+        share,
         feeSats: cost.feeSats,
-        map: buildPicMap({ title, description, share }),
       });
       setDone(res.txid);
-      onMinted({ txid: res.txid, uri: pic.uri, title: title.trim(), share });
+      onMinted({ txid: res.txid, uri: pic.uri, title: title.trim(), sealed: res.sealed });
       notifyMinted();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Mint failed');
@@ -1209,7 +1143,9 @@ const MintPicSheet = ({ onClose, onMinted }: { onClose: () => void; onMinted: (m
               <Badge tone="gold">Pending</Badge>
               <p>
                 “{title.trim()}” is sent to the network. It shows Pending until it's confirmed in a block.{' '}
-                {share ? 'It will appear in the public library shortly.' : 'It stays private in your wallet.'}
+                {share
+                  ? 'It will appear in the public library shortly.'
+                  : 'It is encrypted: only your wallet can open it.'}
               </p>
               <a
                 href={wocTxUrl(done)}
@@ -1298,15 +1234,6 @@ const MintPicSheet = ({ onClose, onMinted }: { onClose: () => void; onMinted: (m
                   maxLength={100}
                   onChange={(e) => setTitle(e.target.value)}
                 />
-                <textarea
-                  className={input}
-                  style={{ borderColor: BORDER, color: '#fff' }}
-                  placeholder="Description"
-                  rows={3}
-                  value={description}
-                  maxLength={1000}
-                  onChange={(e) => setDescription(e.target.value)}
-                />
                 <label
                   className="flex items-start gap-3 cursor-pointer rounded-xl border p-3"
                   style={{ borderColor: share ? GOLD : BORDER }}
@@ -1325,10 +1252,21 @@ const MintPicSheet = ({ onClose, onMinted }: { onClose: () => void; onMinted: (m
                     <span className="block text-xs mt-0.5" style={{ color: MUTED }}>
                       {share
                         ? 'Anyone can see it in the public library.'
-                        : 'Private: it stays in your wallet, not listed in the library.'}
+                        : "Encrypted: only your wallet can open it. It isn't listed in the library."}
                     </span>
                   </span>
                 </label>
+                {share && (
+                  <textarea
+                    className={input}
+                    style={{ borderColor: BORDER, color: '#fff' }}
+                    placeholder="Description"
+                    rows={3}
+                    value={description}
+                    maxLength={1000}
+                    onChange={(e) => setDescription(e.target.value)}
+                  />
+                )}
                 <div className="rounded-xl p-3 border" style={{ borderColor: BORDER, background: '#0f0f0f' }}>
                   {cost && pic ? (
                     <>
@@ -1376,7 +1314,12 @@ const MintPicSheet = ({ onClose, onMinted }: { onClose: () => void; onMinted: (m
         show={confirming}
         theme={theme}
         lineItems={[
-          { address: `Mint "${title.trim()}"`, amount: pic ? formatBytes(pic.bytes) : '' },
+          {
+            address: share
+              ? `Mint "${title.trim()}" publicly`
+              : `Mint "${title.trim()}" privately (encrypted: only your wallet can open it)`,
+            amount: pic ? formatBytes(pic.bytes) : '',
+          },
           ...(cost ? [{ address: 'Network fee (est.)', amount: money(cost.networkSats, rate) }] : []),
           ...(cost && cost.feeSats > 0
             ? [{ address: 'bWallet mint fee (1%)', amount: money(cost.feeSats, rate) }]

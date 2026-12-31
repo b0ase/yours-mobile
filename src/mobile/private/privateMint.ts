@@ -1,7 +1,18 @@
 import { executeTrackedAction, inscribe, type OneSatContext } from '@1sat/actions';
-import { Hash, PublicKey, Script, Transaction, Utils, type CreateActionArgs, type WalletInterface } from '@bsv/sdk';
+import {
+  Hash,
+  PublicKey,
+  Script,
+  Transaction,
+  Utils,
+  type CreateActionArgs,
+  type WalletInterface,
+  type WalletOutput,
+} from '@bsv/sdk';
+import { sdk as toolboxSdk } from '@bsv/wallet-toolbox-client';
 import { assertNameToPost, NameNeededError } from '../feed/authorBinding';
 import { publish } from '../feed/feedApi';
+import { ORDINALS_BASKET } from '@1sat/types';
 import { fileToBase64, withFeeOutput } from '../mint/mint';
 import { LocationBlockedError, locationVerdict, type LocationVerdict } from './location';
 import {
@@ -180,10 +191,16 @@ export type PrivateItem = {
 };
 
 /**
- * Your private media, newest first: listActions by label, then decrypt each head and its chunks (§9.5). Records that
- * fail to decrypt or fail the sha256 are skipped. Nothing decrypted is stored.
+ * Your newest private media, newest first: listActions by label, then decrypt each head and its chunks (§9.5). Records
+ * that fail to decrypt or fail the sha256 are skipped. Nothing decrypted is stored. The wallet lists the oldest first,
+ * so the count is asked for before the last `limit` are read; `more` = there are older ones.
  */
-export async function listPrivateMedia(wallet: WalletInterface, limit = 50, offset = 0): Promise<PrivateItem[]> {
+export async function listPrivateMedia(
+  wallet: WalletInterface,
+  limit = 50,
+): Promise<{ items: PrivateItem[]; more: boolean }> {
+  const { totalActions } = await wallet.listActions({ labels: [MEDIA_LABEL], limit: 1 });
+  const offset = Math.max(0, totalActions - limit);
   const { actions } = await wallet.listActions({
     labels: [MEDIA_LABEL],
     includeOutputs: true,
@@ -193,7 +210,7 @@ export async function listPrivateMedia(wallet: WalletInterface, limit = 50, offs
   });
   const out: PrivateItem[] = [];
   for (const a of [...actions].reverse()) out.push(...(await readMediaAction(wallet, a)));
-  return out;
+  return { items: out, more: offset > 0 };
 }
 
 type MediaAction = Awaited<ReturnType<WalletInterface['listActions']>>['actions'][number];
@@ -258,6 +275,123 @@ export async function readMediaHead(
 export const REVEAL_LABEL = 'bchat reveal';
 export const revealTag = (outpoint: string) => `reveal:${outpoint}`;
 
+export type PublicCopies = {
+  /** The transaction of a public copy this wallet knows of. None known is not the same as none. */
+  of: (i: Pick<PrivateItem, 'outpoint' | 'header'>) => string | undefined;
+  /** By the item's record alone, when the item isn't open. */
+  marked: ReadonlyMap<string, string>;
+  /** Items with a reveal marked failed: it may still have gone out. */
+  failed: ReadonlySet<string>;
+};
+
+/**
+ * The public copies this wallet knows of: what it marked as a reveal, every page of them, and with `held`, a
+ * collectible it holds with the same file (`sha256:<hash>` on it; an item's header has the same hash). A reveal still
+ * going out counts. What is marked failed is left out of the ordinary list, so it is asked for by its own label, as
+ * nativeSeal.findSealAction does (read only: never 'unfail', which rewrites the status). Throws when a list can't be
+ * read to the end.
+ */
+export async function readPublicCopies(
+  wallet: Pick<WalletInterface, 'listActions' | 'listOutputs'>,
+  held = true,
+): Promise<PublicCopies> {
+  const PAGE = 500;
+  const marked = new Map<string, string>();
+  const failed = new Set<string>();
+  const hashes = new Map<string, string>();
+  const pages = async <T>(get: (offset: number) => Promise<[T[], number]>, each: (row: T) => void) => {
+    for (let offset = 0, total = 1; offset < total; ) {
+      const [rows, n] = await get(offset);
+      rows.forEach(each);
+      offset += rows.length;
+      total = n;
+      if (!rows.length && offset < total) throw new Error('the list stopped short');
+    }
+  };
+  const reveals = (more: string[], found: (outpoint: string, txid: string) => void) =>
+    pages(
+      async (offset) => {
+        const labels = [REVEAL_LABEL, ...more];
+        const r = await wallet.listActions({ labels, includeOutputs: true, limit: PAGE, offset });
+        return [r.actions, r.totalActions];
+      },
+      (a: MediaAction) => {
+        // Never handed to the network.
+        if (['nosend', 'unsigned', 'nonfinal'].includes(String(a.status))) return;
+        for (const o of a.outputs ?? [])
+          for (const t of o.tags ?? []) if (t.startsWith('reveal:')) found(t.slice('reveal:'.length), a.txid);
+      },
+    );
+  await reveals([], (outpoint, txid) => marked.set(outpoint, txid));
+  await reveals([toolboxSdk.specOpFailedActions], (outpoint) => failed.add(outpoint));
+  if (held)
+    await pages(
+      async (offset) => {
+        const r = await wallet.listOutputs({ basket: ORDINALS_BASKET, includeTags: true, limit: PAGE, offset });
+        return [r.outputs, r.totalOutputs];
+      },
+      (o: WalletOutput) => {
+        for (const t of o.tags ?? []) if (t.startsWith('sha256:')) hashes.set(t.slice(7), o.outpoint.split('.')[0]);
+      },
+    );
+  return { of: (i) => marked.get(i.outpoint) ?? hashes.get(i.header.sha256), marked, failed };
+}
+
+/** What may be revealed now, and what is left alone: it has a public copy already, or an earlier try may have got out. */
+export async function planToReveal<T extends PrivateItem>(
+  wallet: Pick<WalletInterface, 'listActions' | 'listOutputs'>,
+  items: T[],
+): Promise<{ items: T[]; already: number; unsure: number }> {
+  const copies = await readPublicCopies(wallet);
+  const rest = items.filter((i) => !copies.of(i));
+  const now = rest.filter((i) => !copies.failed.has(i.outpoint));
+  return { items: now, already: items.length - rest.length, unsure: rest.length - now.length };
+}
+
+/** The public copy is on chain, but the bChat post about it didn't go out. */
+export class PostAfterRevealError extends Error {
+  constructor(cause: unknown) {
+    super(
+      `the public copy went out, but the bChat post about it didn't (${cause instanceof Error ? cause.message : 'unknown error'})`,
+    );
+    this.name = 'PostAfterRevealError';
+  }
+}
+
+/** An inscription's envelope: OP_FALSE OP_IF "ord". */
+const ORD = '0063036f7264';
+
+/**
+ * Inscribes the public copy of a private item. The transaction that carries it is marked as the reveal (label and tag)
+ * in the write itself, so no later step can lose it. Anything else the inscription asked the wallet for would leave
+ * the copy unmarked, so it is refused before it is sent.
+ */
+export async function revealInscription(ctx: OneSatContext, item: PrivateItem): Promise<string> {
+  let done = false;
+  const wallet = new Proxy(ctx.wallet as WalletInterface, {
+    get(target, prop, receiver) {
+      if (prop === 'createAction')
+        return async (args: CreateActionArgs, originator?: string) => {
+          const [first, ...rest] = args.outputs ?? [];
+          if (done || !first?.lockingScript.startsWith(ORD))
+            throw new Error('This could not be marked as a reveal, so it was not sent.');
+          done = true;
+          const outputs = [{ ...first, tags: [...(first.tags ?? []), revealTag(item.outpoint)] }, ...rest];
+          return target.createAction({ ...args, outputs, labels: [...(args.labels ?? []), REVEAL_LABEL] }, originator);
+        };
+      const v = Reflect.get(target, prop, receiver);
+      return typeof v === 'function' ? v.bind(target) : v;
+    },
+  });
+  const ins = await inscribe.execute({ ...ctx, wallet } as OneSatContext, {
+    base64Content: fileToBase64(item.file.buffer as ArrayBuffer),
+    contentType: item.header.mime,
+    map: mediaRevealInscriptionMap(item.outpoint),
+  });
+  if (!ins.txid || ins.error) throw new Error(ins.error || 'Reveal failed');
+  return ins.txid;
+}
+
 /**
  * §9.6: makes one private item public for good. Small images / videos go inline in one bChat post; anything else is
  * inscribed in clear as a normal 1-sat ordinal (MAP type media-reveal) and a post references it. Both posts are
@@ -288,13 +422,7 @@ export async function revealMedia(
     );
     return { postTxid };
   }
-  const ins = await inscribe.execute(ctx, {
-    base64Content: fileToBase64(item.file.buffer as ArrayBuffer),
-    contentType: mime,
-    map: mediaRevealInscriptionMap(item.outpoint),
-  });
-  if (!ins.txid || ins.error) throw new Error(ins.error || 'Reveal failed');
-  const inscription = `${ins.txid}_0`;
+  const inscription = `${await revealInscription(ctx, item)}_0`;
   const postTxid = await publish(
     ctx,
     mediaRevealRefScript(inscription, mime, item.outpoint),
@@ -302,7 +430,9 @@ export async function revealMedia(
     [revealTag(item.outpoint)],
     undefined,
     [REVEAL_LABEL],
-  );
+  ).catch((e) => {
+    throw new PostAfterRevealError(e);
+  });
   return { postTxid, inscription };
 }
 
@@ -342,8 +472,8 @@ export class RevealStoppedError extends Error {
 export const revealStoppedMessage = (e: unknown, total: number): string => {
   const n = e instanceof RevealStoppedError ? e.done : 0;
   if (e instanceof RevealStoppedError && e.needsName)
-    return `${n} of ${total} revealed. The rest need a $name before they can be made public, and stay private.`;
-  return `${n} of ${total} revealed. Stopped: ${e instanceof Error ? e.message : 'reveal failed'}. The rest stay private.`;
+    return `${n} of ${total} revealed. The rest need a $name before they can be made public, and stay encrypted.`;
+  return `${n} of ${total} revealed. Stopped: ${e instanceof Error ? e.message : 'reveal failed'}. The rest stay encrypted.`;
 };
 
 /**
@@ -362,7 +492,8 @@ export async function revealMany<T extends PrivateItem>(
     try {
       await reveal(ctx, item);
     } catch (e) {
-      throw new RevealStoppedError(n, ok.length, e);
+      // Its public copy is out: it is not one of those that stayed private.
+      throw new RevealStoppedError(e instanceof PostAfterRevealError ? n + 1 : n, ok.length, e);
     }
     n++;
     opts.onEach?.(n, ok.length);

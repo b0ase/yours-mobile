@@ -156,7 +156,7 @@ export default function BavatarMintSheet({ onClose }: { onClose: () => void }) {
             <span>
               {makePublic
                 ? 'Public: your bAvatar art, your name and your number, inscribed as a 1-sat ordinal anyone can see. The QR opens your paymail. Send it on and the art and number go with it; your account stays yours.'
-                : 'Private: your bAvatar is encrypted with your own keys before it goes on chain, so only you can see it. You can reveal it later from bMint › Your vault.'}
+                : 'Encrypted: only your wallet can open it. You can reveal it later from bMint › Your vault.'}
             </span>
           ) : undefined
         }
@@ -229,7 +229,7 @@ export default function BavatarMintSheet({ onClose }: { onClose: () => void }) {
                 </svg>
                 Scans to your paymail
               </Chip>
-              <Chip>{makePublic ? 'Public' : 'Private: only you'}</Chip>
+              <Chip>{makePublic ? 'Public' : 'Encrypted: only your wallet can open it'}</Chip>
               <Chip>Yours forever</Chip>
             </div>
             {isCurrent && (lastTxid ?? mine.minted?.txid) && (

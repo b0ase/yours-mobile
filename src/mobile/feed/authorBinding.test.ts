@@ -47,7 +47,13 @@ import {
   type AuthorBindingRecord,
 } from './authorBindingState';
 import { lookupPaymailStateAt } from '../names/paymail';
-import { revealMany, revealMedia, RevealStoppedError, revealStoppedMessage } from '../private/privateMint';
+import {
+  readPublicCopies,
+  revealMany,
+  revealMedia,
+  RevealStoppedError,
+  revealStoppedMessage,
+} from '../private/privateMint';
 import { replyByName, tipDestinations } from './tipMessage';
 import { oneAtATime, postAfterPaidSteps, publish } from './feedApi';
 
@@ -1713,6 +1719,43 @@ describe('the name rule stops unnamed accounts, never named ones', () => {
       expect(lookups).toBe(0);
     });
 
+    test('the post fails after the public copy is written: the copy itself says what it reveals', async () => {
+      const a = account();
+      cached = 'peytonmoon69@bwalletx.com';
+      const made: { labels?: string[]; outputs?: { tags?: string[]; lockingScript: string }[] }[] = [];
+      const wallet = {
+        ...(a.ctx.wallet as object),
+        getPublicKey: async () => ({ publicKey: PrivateKey.fromRandom().toPublicKey().toString() }),
+        createAction: async (args: (typeof made)[number]) => {
+          if (made.length) throw new Error('no money for the post');
+          made.push(args);
+          return { txid: 'cd'.repeat(32) };
+        },
+        listOutputs: async () => ({ totalOutputs: 0, outputs: [] }),
+        // None is marked failed.
+        listActions: async ({ labels }: { labels: string[] }) => ({
+          totalActions: labels.length !== 1 ? 0 : made.length,
+          actions: (labels.length !== 1 ? [] : made).map((m) => ({
+            txid: 'cd'.repeat(32),
+            status: 'unproven',
+            outputs: m.outputs,
+          })),
+        }),
+      };
+      const err = await revealMany({ ...a.ctx, wallet } as never, [item(), item()] as never[]).catch((e) => e);
+      expect(made.length).toBe(1);
+      expect(made[0].labels).toContain('bchat reveal');
+      expect(made[0].outputs?.[0].tags).toContain(`reveal:${item().outpoint}`);
+      expect(made[0].outputs?.[0].tags?.some((t) => t.startsWith('type:audio'))).toBe(true);
+      const copies = await readPublicCopies(wallet as never);
+      expect([...copies.marked]).toEqual([[item().outpoint, 'cd'.repeat(32)]]);
+      // Counted as made public, not as one that stayed private.
+      expect(err.done).toBe(1);
+      expect(revealStoppedMessage(err, 2)).toMatch(
+        /^1 of 2 revealed\. Stopped: the public copy went out, but the bChat post/,
+      );
+    });
+
     test('reveals still don’t count as "posted" for linking', () => {
       expect(isAuthoredPost([`reveal:${'ef'.repeat(32)}:0`])).toBe(false);
     });
@@ -1932,20 +1975,20 @@ describe('a batch reveal that stops on the name rule', () => {
     expect(err.done).toBe(2);
     expect(err.needsName).toBe(true);
     const text = revealStoppedMessage(err, 4);
-    expect(text).toBe('2 of 4 revealed. The rest need a $name before they can be made public, and stay private.');
+    expect(text).toBe('2 of 4 revealed. The rest need a $name before they can be made public, and stay encrypted.');
     expect(text).not.toMatch(/Nothing was posted or paid/);
   });
 
   test('any other stop keeps its own words', () => {
     const err = new RevealStoppedError(1, 3, new Error('Insufficient funds'));
     expect(err.needsName).toBe(false);
-    expect(revealStoppedMessage(err, 3)).toBe('1 of 3 revealed. Stopped: Insufficient funds. The rest stay private.');
-    expect(revealStoppedMessage(new Error('boom'), 3)).toBe('0 of 3 revealed. Stopped: boom. The rest stay private.');
+    expect(revealStoppedMessage(err, 3)).toBe('1 of 3 revealed. Stopped: Insufficient funds. The rest stay encrypted.');
+    expect(revealStoppedMessage(new Error('boom'), 3)).toBe('0 of 3 revealed. Stopped: boom. The rest stay encrypted.');
   });
 
   test('the reveal sheet uses it', async () => {
     const { readFileSync } = await import('node:fs');
     const src = readFileSync(new URL('../private/PrivateVault.tsx', import.meta.url), 'utf8');
-    expect(src).toContain('setError(revealStoppedMessage(e, ok.length));');
+    expect(src).toContain('setError(revealStoppedMessage(e, sending));');
   });
 });

@@ -1,4 +1,5 @@
 import { LockingScript, P2PKH, PrivateKey, ProtoWallet, Random, Script, Utils, type WalletInterface } from '@bsv/sdk';
+import { sdk as toolboxSdk } from '@bsv/wallet-toolbox-client';
 import { MEDIA_LABEL, planPrivateMedia, REVEAL_LABEL } from '../private/privateMint';
 import type { MediaKind } from '../private/records';
 import { TITLES } from './readers/office';
@@ -69,8 +70,12 @@ export function fixtureWallet(seed = PrivateKey.fromRandom()) {
       calls.push({ method: 'listActions', args });
       if (broken.has('actions')) throw new Error('storage said no');
       const times = args.labels.some((l) => l.startsWith('action time from '));
-      const labels = args.labels.filter((l) => !l.startsWith('action time '));
-      const all = actions.filter((a) => !labels.length || labels.some((l) => a.labels.includes(l)));
+      // As the wallet's storage does: failed ones only when asked for by their own label, and then nothing else.
+      const failed = args.labels.includes(toolboxSdk.specOpFailedActions);
+      const labels = args.labels.filter((l) => !l.startsWith('action time ') && l !== toolboxSdk.specOpFailedActions);
+      const all = actions.filter(
+        (a) => (a.status === 'failed') === failed && (!labels.length || labels.some((l) => a.labels.includes(l))),
+      );
       const page = all.slice(args.offset ?? 0, (args.offset ?? 0) + (args.limit ?? 10));
       return {
         totalActions: all.length,
