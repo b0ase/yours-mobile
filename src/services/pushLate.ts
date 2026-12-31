@@ -290,7 +290,7 @@ export const listed = (key: string, entity: string, id: number): boolean =>
   lists.get(key)?.[entity]?.idMap?.[String(id)] !== undefined;
 /** That list (the backup's sync map for this device), and leave to send one slice in the push now starting. */
 export function giveSlice(key: string, syncMap?: unknown) {
-  slices.set(key, { rows: SLICE_ROWS });
+  slices.set(key, { rows: sliceRows });
   try {
     const m = (typeof syncMap === 'string' ? JSON.parse(syncMap) : syncMap) as never;
     if (m && typeof m === 'object') lists.set(key, m);
@@ -327,6 +327,9 @@ const UNDER: Partial<Record<LateKey, [idField: string, key: LateKey][]>> = {
 
 /** A push sends at most this many old rows, and starts no more pages of them after this long. */
 const SLICE_ROWS = 400;
+let sliceRows = SLICE_ROWS;
+/** Tests: a smaller slice, to go with a smaller wallet (no argument: the app's). */
+export const _setLateSliceRows = (n = SLICE_ROWS) => void (sliceRows = n);
 const SLICE_MS = 3_000;
 const SLICE_BYTES = 2_000_000;
 const PAGE_BYTES = 5_000_000;
