@@ -203,6 +203,8 @@ export class World {
   readonly backupPages: number[] = [];
   readonly writeAheadBudgetMs?: number;
   private storeKey: PrivateKey;
+  /** The wallet's `owns`, made once as initWallet makes it (its key cache then lasts, and the keys aren't redone). */
+  private readonly owns: ReturnType<typeof IS.walletOwnership>;
   private n = 0;
   private offs: (() => void)[] = [];
 
@@ -211,6 +213,7 @@ export class World {
     this.root = new PrivateKey(this.rand.bytes(32));
     this.kd = new KeyDeriver(this.root);
     this.identityKey = this.kd.identityKey;
+    this.owns = IS.walletOwnership(this.root);
     this.storeKey = new PrivateKey(this.rand.bytes(32));
     this.chain.external.add(new P2PKH().lock(this.storeKey.toAddress()).toHex());
     this.writeAheadBudgetMs = o.writeAheadBudgetMs;
@@ -389,7 +392,7 @@ export class World {
     const log = (...a: unknown[]) => this.log(`[${name}]`, ...a);
     // initWallet's checkBackupRows verifier, over the fake chain (WhatsOnChain first, then the 1Sat stack).
     const verifier: IS.InboundVerifier = {
-      owns: IS.walletOwnership(this.root),
+      owns: this.owns,
       ...eitherChainSource(
         wocChainLookups({ fetch: this.chain.fetch, minIntervalMs: 0, attempts: 2, timeoutMs: 1_000, sleep: noSleep }),
         () => oneSatChainLookups(svc),
@@ -848,12 +851,10 @@ export class World {
     return {
       listQueued: () =>
         sm.runAsStorageProvider((sp) =>
-          listQueuedSends(
-            sp as unknown as QueueStore,
-            (t) => d.marks.released(t),
-            IS.walletOwnership(this.root) as never,
-            { heldHere: (t) => d.marks.heldHere(t), seen: (t) => d.marks.seen(t) },
-          ),
+          listQueuedSends(sp as unknown as QueueStore, (t) => d.marks.released(t), this.owns as never, {
+            heldHere: (t) => d.marks.heldHere(t),
+            seen: (t) => d.marks.seen(t),
+          }),
         ),
       knownOnChain: (txid) => knownOnChain(txid, chainLookups(f)),
       cancel: (q, by) => sm.runAsStorageProvider((sp) => cancelQueued(sp, q, by, IS.queueForAdmission)),
