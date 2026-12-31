@@ -7,15 +7,16 @@ import {
   planReveal,
   revealMany,
   revealStoppedMessage,
-  REVEAL_LABEL,
+  readReveals,
   type PrivateItem,
+  type Revealed,
 } from './privateMint';
 import { revealBlockedMessage } from './location';
 import { revealsInline } from './records';
 import { onMinted } from '../mint/mint';
 
 /** One private item, decrypted in memory, with an object URL for its preview (revoked on unmount). */
-export type PrivatePiece = PrivateItem & { url: string; revealed: boolean };
+export type PrivatePiece = PrivateItem & { url: string; revealed: Revealed };
 
 const PAGE = 50;
 
@@ -49,22 +50,14 @@ export function usePrivateMedia(ctx: OneSatContext): {
         items: [] as PrivateItem[],
         more: false,
       }));
-      const revealed = new Set<string>();
-      try {
-        const { actions } = await wallet.listActions({ labels: [REVEAL_LABEL], includeOutputs: true, limit: 500 });
-        for (const a of actions)
-          for (const o of a.outputs ?? [])
-            for (const t of o.tags ?? []) if (t.startsWith('reveal:')) revealed.add(t.slice(7));
-      } catch {
-        // unknown: shown as private
-      }
+      const revealed = await readReveals(wallet);
       if (!live) return;
       setItems((old) => {
         old.forEach((o) => URL.revokeObjectURL(o.url));
         return list.map((i) => ({
           ...i,
           url: URL.createObjectURL(new Blob([i.file], { type: i.header.mime })),
-          revealed: revealed.has(i.outpoint),
+          revealed: revealed(i.outpoint),
         }));
       });
       setHasMore(more);

@@ -16,8 +16,9 @@ export type Item = {
   who?: string;
   avatar?: string;
   shared?: boolean;
-  /** My pics only. 'you' = really encrypted, not revealed. The Private badge shows for nothing else. */
-  opens?: 'you' | 'anyone' | 'revealed';
+  /** My pics only. 'you' = really encrypted, not revealed. The Private badge shows for nothing else.
+   *  'unknown' = encrypted, but whether it was revealed couldn't be found out. */
+  opens?: 'you' | 'anyone' | 'revealed' | 'unknown';
   pending?: boolean;
   pic?: Pic;
   walletUrl?: string;
@@ -69,7 +70,7 @@ export function myPics(held: Held[], sealed: PrivatePiece[], justMinted: JustMin
         name: p.header.name,
         description: '',
         contentType: p.header.mime,
-        opens: p.revealed ? 'revealed' : 'you',
+        opens: p.revealed === null ? 'unknown' : p.revealed ? 'revealed' : 'you',
         file: new Blob([p.file], { type: p.header.mime }),
       }),
     ),

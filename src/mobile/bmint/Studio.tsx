@@ -13,6 +13,7 @@ import { useRelayxAccount } from '../sweep/useRelayxAccount';
 import { loadSavedRelayx } from '../sweep/relayxSaved';
 import type { Found } from '../../sweep/relayxRecover';
 import { coverOf, groupVault, PRIVATE_ID, runCollection, type SubVault, type VaultPiece } from './lib/vaultGroups';
+import type { Revealed } from '../private/privateMint';
 import { RevealSheet, usePrivateMedia, type PrivatePiece } from '../private/PrivateVault';
 import { DROP_ACCEPT, DROP_UNSUPPORTED, handOff, TILE_LABEL, tileForFile, whoCanSee, type DropTile } from './lib/drop';
 import { MARKET_ENABLED } from '../storeBuild';
@@ -278,21 +279,23 @@ const PieceArt = ({ piece }: { piece?: VaultPiece }) => {
   return <HubArt id={piece?.kind === 'music' ? 'music' : 'books'} />;
 };
 
-const PrivateTile = ({ item, onOpen, revealed }: { item: VaultPiece; onOpen: () => void; revealed: boolean }) => (
+const PrivateTile = ({ item, onOpen, revealed }: { item: VaultPiece; onOpen: () => void; revealed: Revealed }) => (
   <button
     type="button"
     className="bm-vtile"
     onClick={onOpen}
-    aria-label={`${item.name}, ${revealed ? 'public' : 'private'}. Reveal`}
+    aria-label={`${item.name}, ${revealed === null ? 'not checked' : revealed ? 'public' : 'private'}. Reveal`}
   >
     <span className="bm-vart">
       <PieceArt piece={item} />
-      <span className="bm-chip bm-vpending">{revealed ? 'Public' : 'Private'}</span>
+      <span className="bm-chip bm-vpending">{revealed === null ? 'Not checked' : revealed ? 'Public' : 'Private'}</span>
       <Seal className="bm-vseal" />
     </span>
     <span className="bm-vcap">
       <b>{item.name}</b>
-      <span>{revealed ? 'Revealed' : 'Only you · tap to reveal'}</span>
+      <span>
+        {revealed === null ? "Couldn't check who can open this" : revealed ? 'Revealed' : 'Only you · tap to reveal'}
+      </span>
     </span>
   </button>
 );
@@ -380,8 +383,10 @@ export const Vault = ({ name }: { name: string }) => {
       </div>
       {inside?.id === PRIVATE_ID && (
         <p className="bm-fine">
-          Only you can see these: they are encrypted with your keys. Revealing one makes it public for good
-          {priv.items.some((p) => p.revealed) ? '; anyone can see the ones marked Public' : ''}.{' '}
+          These are encrypted with your keys, so only you can open them, except any marked Public. Revealing one makes
+          it public for good.
+          {priv.items.some((p) => p.revealed === null) &&
+            " Couldn't check whether some of them have been made public."}{' '}
           {priv.items.some((p) => !p.revealed) && (
             <button
               type="button"

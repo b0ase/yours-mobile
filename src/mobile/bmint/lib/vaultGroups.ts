@@ -30,7 +30,7 @@ export type SubVault = { id: string; title: string; items: VaultPiece[] };
 export const OTHER_ID = '__other__';
 export const NPG_ID = 'run:npg';
 export const PRIVATE_ID = '__private__';
-export const PRIVATE_TITLE = 'Private (only you)';
+export const PRIVATE_TITLE = 'Private';
 /** "Other" with this many pieces or fewer shows them one by one instead of as a sub-vault. */
 export const LOOSE_MAX = 3;
 

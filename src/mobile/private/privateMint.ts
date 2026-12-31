@@ -264,6 +264,70 @@ export async function readMediaHead(
 export const REVEAL_LABEL = 'bchat reveal';
 export const revealTag = (outpoint: string) => `reveal:${outpoint}`;
 
+/** Whether a private item has a public copy. Null = that couldn't be found out, so nothing may be claimed. */
+export type Revealed = boolean | null;
+
+/**
+ * Which private items have been made public, by the wallet's own reveal records, every page of them. A record that is
+ * still going out counts as public. Null for an item whose reveal failed (it may still have got out), and for every
+ * item not found when the records couldn't all be read.
+ */
+export async function readReveals(
+  wallet: Pick<WalletInterface, 'listActions'>,
+): Promise<(outpoint: string) => Revealed> {
+  const PAGE = 500;
+  const open = new Set<string>();
+  const unsure = new Set<string>();
+  let all = false;
+  try {
+    for (let offset = 0; ; offset += PAGE) {
+      const r = await wallet.listActions({ labels: [REVEAL_LABEL], includeOutputs: true, limit: PAGE, offset });
+      for (const a of r.actions) {
+        // Never handed to the network.
+        if (['nosend', 'unsigned', 'nonfinal'].includes(String(a.status))) continue;
+        const to = a.status === 'failed' ? unsure : open;
+        for (const o of a.outputs ?? [])
+          for (const t of o.tags ?? []) if (t.startsWith('reveal:')) to.add(t.slice('reveal:'.length));
+      }
+      if (!r.actions.length || offset + r.actions.length >= r.totalActions) break;
+    }
+    all = true;
+  } catch (e) {
+    console.warn('[private] reveal records could not be read:', e);
+  }
+  return (outpoint) => (open.has(outpoint) ? true : !all || unsure.has(outpoint) ? null : false);
+}
+
+/** The public copy is on chain, but the bChat post about it didn't go out. */
+export class PostAfterRevealError extends Error {
+  constructor(cause: unknown) {
+    super(
+      `the public copy went out, but the bChat post about it didn't (${cause instanceof Error ? cause.message : 'unknown error'})`,
+    );
+    this.name = 'PostAfterRevealError';
+  }
+}
+
+/** Marks the next transaction as the reveal of `outpoint`, in the write itself: no later step can lose it. */
+function asReveal(ctx: OneSatContext, outpoint: string): OneSatContext {
+  let done = false;
+  const wallet = new Proxy(ctx.wallet as WalletInterface, {
+    get(target, prop, receiver) {
+      if (prop === 'createAction' && !done)
+        return (args: CreateActionArgs, originator?: string) => {
+          done = true;
+          const outputs = (args.outputs ?? []).map((o, i) =>
+            i === 0 ? { ...o, tags: [...(o.tags ?? []), revealTag(outpoint)] } : o,
+          );
+          return target.createAction({ ...args, outputs, labels: [...(args.labels ?? []), REVEAL_LABEL] }, originator);
+        };
+      const v = Reflect.get(target, prop, receiver);
+      return typeof v === 'function' ? v.bind(target) : v;
+    },
+  });
+  return { ...ctx, wallet } as OneSatContext;
+}
+
 /**
  * §9.6: makes one private item public for good. Small images / videos go inline in one bChat post; anything else is
  * inscribed in clear as a normal 1-sat ordinal (MAP type media-reveal) and a post references it. Both posts are
@@ -294,7 +358,7 @@ export async function revealMedia(
     );
     return { postTxid };
   }
-  const ins = await inscribe.execute(ctx, {
+  const ins = await inscribe.execute(asReveal(ctx, item.outpoint), {
     base64Content: fileToBase64(item.file.buffer as ArrayBuffer),
     contentType: mime,
     map: mediaRevealInscriptionMap(item.outpoint),
@@ -308,7 +372,9 @@ export async function revealMedia(
     [revealTag(item.outpoint)],
     undefined,
     [REVEAL_LABEL],
-  );
+  ).catch((e) => {
+    throw new PostAfterRevealError(e);
+  });
   return { postTxid, inscription };
 }
 
@@ -368,7 +434,8 @@ export async function revealMany<T extends PrivateItem>(
     try {
       await reveal(ctx, item);
     } catch (e) {
-      throw new RevealStoppedError(n, ok.length, e);
+      // Its public copy is out: it is not one of those that stayed private.
+      throw new RevealStoppedError(e instanceof PostAfterRevealError ? n + 1 : n, ok.length, e);
     }
     n++;
     opts.onEach?.(n, ok.length);

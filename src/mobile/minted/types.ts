@@ -19,8 +19,9 @@ export type SourceId = 'private' | 'public' | 'sheets' | 'documents';
  *   private    the title, the content and whose it is are all hidden
  *   encrypted  the title and the content are hidden, but the record names this wallet's public ID
  *   public     anyone can read it
+ *   unchecked  encrypted, but whether it was made public since couldn't be found out
  */
-export type Seen = 'private' | 'encrypted' | 'public';
+export type Seen = 'private' | 'encrypted' | 'public' | 'unchecked';
 
 export type MintedItem = {
   /** Unique in the list, and the same from one load to the next. */

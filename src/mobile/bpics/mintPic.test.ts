@@ -190,7 +190,7 @@ describe('the Private badge', () => {
     url: 'https://x.example/y',
     output: { outpoint: `${tx(c)}.0` },
   });
-  const piece = (c: string, revealed = false, mime = 'image/jpeg') =>
+  const piece = (c: string, revealed: boolean | null = false, mime = 'image/jpeg') =>
     ({
       outpoint: `${tx(c)}:0`,
       kid: 'k',
@@ -214,6 +214,12 @@ describe('the Private badge', () => {
     // Its on-chain bytes are no picture: opened from memory, never linked to.
     expect(mine.file?.type).toBe('image/jpeg');
     expect(mine.walletUrl).toBeUndefined();
+  });
+  test('not known whether it was made public: no badge, no "Only you"', () => {
+    const [it] = myPics([], [piece('h', null)], []);
+    expect(badge(it)).toBe(false);
+    expect(says(it)).toContain('Couldn&#x27;t check who can open this picture');
+    expect(says(it)).not.toContain('Only you');
   });
   test('just minted: the badge follows how it really went out, and it is listed once', () => {
     const now = [

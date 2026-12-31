@@ -25,8 +25,7 @@ const NOUN: Record<MintedKind, string> = {
 /** What a row is called when its name can't be opened, or hasn't been yet. */
 export const nounFor = (i: MintedItem) => (i.ref?.edition ? 'Published edition' : NOUN[i.kind]);
 
-export const seenLabel = (i: MintedItem): string =>
-  i.seen === 'private' ? 'Private' : i.seen === 'public' ? 'Public' : 'Encrypted';
+export const seenLabel = (i: MintedItem): string => SEEN_MEANS.find((s) => s.seen === i.seen)!.label;
 
 /** A list has no room to say it all: what each word means is behind the info button. */
 export const SEEN_MEANS: { seen: Seen; label: string; means: string }[] = [
@@ -41,6 +40,11 @@ export const SEEN_MEANS: { seen: Seen; label: string; means: string }[] = [
     means: "On chain, encrypted. Only you can open it, but your wallet's public ID shows next to it.",
   },
   { seen: 'public', label: 'Public', means: 'On chain, and anyone can read it.' },
+  {
+    seen: 'unchecked',
+    label: 'Not checked',
+    means: "On chain, encrypted. Couldn't check whether you have made it public.",
+  },
 ];
 
 /** A new version of a document is a new thing to read. */

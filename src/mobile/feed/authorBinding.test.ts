@@ -47,7 +47,7 @@ import {
   type AuthorBindingRecord,
 } from './authorBindingState';
 import { lookupPaymailStateAt } from '../names/paymail';
-import { revealMany, revealMedia, RevealStoppedError, revealStoppedMessage } from '../private/privateMint';
+import { readReveals, revealMany, revealMedia, RevealStoppedError, revealStoppedMessage } from '../private/privateMint';
 import { replyByName, tipDestinations } from './tipMessage';
 import { oneAtATime, postAfterPaidSteps, publish } from './feedApi';
 
@@ -1711,6 +1711,38 @@ describe('the name rule stops unnamed accounts, never named ones', () => {
       const err = await revealMedia(a.ctx, item() as never).catch((e) => e);
       expect(err).not.toBeInstanceOf(NameNeededError);
       expect(lookups).toBe(0);
+    });
+
+    test('the post fails after the public copy is written: the copy itself says what it reveals', async () => {
+      const a = account();
+      cached = 'peytonmoon69@bwalletx.com';
+      const made: { labels?: string[]; outputs?: { tags?: string[]; lockingScript: string }[] }[] = [];
+      const wallet = {
+        ...(a.ctx.wallet as object),
+        getPublicKey: async () => ({ publicKey: PrivateKey.fromRandom().toPublicKey().toString() }),
+        createAction: async (args: (typeof made)[number]) => {
+          if (made.length) throw new Error('no money for the post');
+          made.push(args);
+          return { txid: 'cd'.repeat(32) };
+        },
+        listActions: async () => ({
+          totalActions: made.length,
+          actions: made.map((m) => ({ txid: 'cd'.repeat(32), status: 'unproven', outputs: m.outputs })),
+        }),
+      };
+      const err = await revealMany({ ...a.ctx, wallet } as never, [item(), item()] as never[]).catch((e) => e);
+      expect(made.length).toBe(1);
+      expect(made[0].labels).toContain('bchat reveal');
+      expect(made[0].outputs?.[0].tags).toContain(`reveal:${item().outpoint}`);
+      expect(made[0].outputs?.[0].tags?.some((t) => t.startsWith('type:audio'))).toBe(true);
+      const revealed = await readReveals(wallet as never);
+      expect(revealed(item().outpoint)).toBe(true);
+      expect(revealed(`${'ee'.repeat(32)}:0`)).toBe(false);
+      // Counted as made public, not as one that stayed private.
+      expect(err.done).toBe(1);
+      expect(revealStoppedMessage(err, 2)).toMatch(
+        /^1 of 2 revealed\. Stopped: the public copy went out, but the bChat post/,
+      );
     });
 
     test('reveals still don’t count as "posted" for linking', () => {

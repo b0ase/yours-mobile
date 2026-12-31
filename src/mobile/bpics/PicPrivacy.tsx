@@ -14,6 +14,7 @@ const WHO: Record<NonNullable<Item['opens']>, string> = {
   you: 'Only you can open this picture. It was encrypted on this device before it went on chain.',
   anyone: "Anyone can open this picture on the chain. It isn't encrypted.",
   revealed: 'Anyone can open this picture: you made it public.',
+  unknown: "Couldn't check who can open this picture. Try again later.",
 };
 
 /** Who can open the picture, said plainly on its page. */

@@ -82,6 +82,18 @@ describe('readers', () => {
     expect([i.seen, i.revealed, seenLabel(i)]).toEqual(['public', true, 'Public']);
   });
 
+  test('one whose reveal could not be checked is neither Private nor Public', async () => {
+    const w = fixtureWallet();
+    await w.privateMedia({ name: 'a', mime: 'image/png', kind: 'picture', at: T });
+    const listActions = w.wallet.listActions.bind(w.wallet);
+    w.wallet.listActions = async (a, o) => {
+      if (a.labels.includes('bchat reveal')) throw new Error('storage said no');
+      return listActions(a, o);
+    };
+    const [i] = await list(privateReader, w);
+    expect([i.seen, i.revealed, seenLabel(i)]).toEqual(['unchecked', false, 'Not checked']);
+  });
+
   test('public mints: only what this wallet made, one row for a run of copies', async () => {
     const w = fixtureWallet();
     w.publicMint({ name: 'Mine', mime: 'image/png', at: T, copies: 10 });
