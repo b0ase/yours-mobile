@@ -12,6 +12,7 @@ import { refusalCode } from '../services/reservedProtocols';
 import { NOT_READY, ORIGIN_CODE, UNSUPPORTED_CODE, answerLost } from '../services/failureClass';
 import { siteFailure, withFailureFields } from '../services/siteError';
 import { signInBindingRefusal } from '../services/signInBinding';
+import { teamPassRefusal } from '../services/teamPass';
 import { isPairedHost, originatorForOrigin } from '../services/originKey';
 import { liveBchatUrl } from '../services/bchatOrigin';
 import {
@@ -191,6 +192,9 @@ export const handleSiteCall = async (
   // checks again with the sender origin this call carries.
   const signIn = signInBindingRefusal(type, params, o.origin);
   if (signIn) return { success: false, error: signIn, code: refusalCode(signIn) };
+  // A team pass names the site it is for, and is never made over a phone pairing (services/teamPass.ts).
+  const pass = teamPassRefusal(type, params, o.origin);
+  if (pass) return { success: false, ...pass };
   const chrome = contextFor(o, url);
   // Store edition (CTO, A9): a site's purchase, listing or cancelled listing is refused BEFORE Face ID, by the same
   // check the wallet-side backstop runs (services/storeMarketGate.ts storeMarketRefusal). SITE_MARKET_ACTIONS_ENABLED is

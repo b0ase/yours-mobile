@@ -596,6 +596,7 @@ import {
 } from './services/pinnedMint';
 import { oneUseGrant } from './services/oneShotGrant';
 import { signInBindingRefusal } from './services/signInBinding';
+import { isTeamPassCall, teamPassRefusal } from './services/teamPass';
 import { answerWithoutSheet, type SheetlessRequest } from './services/sheetlessAnswer';
 import { isOneUseRequestID } from './services/sharedKeySigning';
 import {
@@ -2000,8 +2001,10 @@ type BundledRequest = PermissionRequest & { requestID: string };
  * the blocked and trusted checks and only for what is really shown, so a blocked site or a long queue can't use the
  * cap up for everyone (review of 276ee663). True when the sheet still has lines to show.
  */
+/** Ending a team pass early is never held back: not by an earlier Not now, nor by the cap (services/teamPass.ts). */
+const endsTeamPass = (r: object): boolean => (r as BundleRequest).teamPass?.words.kind === 'end';
 const onceSheetAllowed = (bundle: { id: string; items: { requestID: string }[] }): boolean => {
-  const once = bundle.items.filter((i) => isOneUseRequestID(i.requestID));
+  const once = bundle.items.filter((i) => isOneUseRequestID(i.requestID) && !endsTeamPass(i));
   if (once.length === 0 || onceDenials.allowSheet()) return true;
   for (const r of once) {
     const pending = pendingPermissionRequests.get(r.requestID);
@@ -2104,7 +2107,7 @@ const leftOut = new LeftOut({
 /** When each read-only line that had been left unticked was asked for again (account, site and key). */
 const leftAskedAt = new Map<string, number>();
 const leftAskKey = (originator: string, key: string) => [unlockedIdentityKey(), permissionSite(originator), key].join('\n');
-// A "Not now" to a one-signature request stands for that site for 10 minutes (services/sessionDenials.ts OnceDenials):
+// A "Not now" to a one-signature request stands for that site for a few minutes (services/sessionDenials.ts OnceDenials):
 // a site can't wear the user down with SIGN ONCE sheets one after another.
 const onceDenials = new OnceDenials({
   load: async () => {
@@ -2118,8 +2121,9 @@ const onceDenials = new OnceDenials({
 });
 /** A one-signature request the user refused (services/sharedKeySigning.ts): remember it for the site. */
 const noteOnceDenial = (r: { requestID?: string; originator?: string }) => {
-  if (r.originator && r.originator !== ADMIN_ORIGINATOR && isOneUseRequestID(r.requestID))
-    void onceDenials.note(normalizeOriginator(r.originator));
+  if (!r.originator || r.originator === ADMIN_ORIGINATOR || !isOneUseRequestID(r.requestID) || endsTeamPass(r)) return;
+  const site = normalizeOriginator(r.originator);
+  void ((r as BundleRequest).teamPass ? onceDenials.noteTeam(site) : onceDenials.note(site));
 };
 /** A basket read the user refused: remember it for the session. */
 const noteBasketDenial = (r: { type?: string; basket?: unknown; usageType?: unknown; originator?: string }) => {
@@ -3563,8 +3567,13 @@ const showPermissionPrompt = (request: PermissionRequest & { requestID: string }
       : // A one-signature request from a site whose last one the user refused minutes ago: no new sheet
         // (services/sessionDenials.ts OnceDenials). The per-minute cap is counted only when a sheet really shows
         // (onceSheetAllowed, the bundler's onReady), never for a blocked site or a queued request.
-        request.originator && request.originator !== ADMIN_ORIGINATOR && isOneUseRequestID(request.requestID)
-        ? onceDenials.active(normalizeOriginator(request.originator))
+        request.originator &&
+          request.originator !== ADMIN_ORIGINATOR &&
+          isOneUseRequestID(request.requestID) &&
+          !endsTeamPass(request)
+        ? (request as BundleRequest).teamPass
+          ? onceDenials.teamActive(normalizeOriginator(request.originator))
+          : onceDenials.active(normalizeOriginator(request.originator))
         : Promise.resolve(false);
   return Promise.all([
     siteBlocked(request.originator),
@@ -4704,6 +4713,18 @@ if (!(
         sendResponse({ type: message?.action, success: false, error: refusal, code: refusalCode(refusal) });
         return true;
       }
+      // A team pass or its end (services/teamPass.ts): exactly its text, for this very site, never inside another one.
+      const around = framePolicy(sender);
+      const pass = teamPassRefusal(
+        String(message?.action ?? ''),
+        message?.params,
+        sender.origin,
+        around.ok && around.framed ? { inside: around.topHost } : {},
+      );
+      if (pass) {
+        sendResponse({ type: message?.action, success: false, ...pass });
+        return true;
+      }
     }
 
     // Framed sites (services/frameAccess.ts). Everything comes from Chrome's sender (frameId, origin, tab.url,
@@ -4769,7 +4790,10 @@ if (!(
     // and the refusal comes before any unlock or permission sheet (services/reservedProtocols.ts, audit C1).
     if (!isFromExtension && message?.originator !== ADMIN_ORIGINATOR) {
       const refusal =
-        reservedProtocolRefusal(String(message?.action ?? ''), message?.params) ??
+        // A true team pass got past its own check above; the wallet's guard asks and signs (services/teamPass.ts).
+        (isTeamPassCall(String(message?.action ?? ''), message?.params)
+          ? null
+          : reservedProtocolRefusal(String(message?.action ?? ''), message?.params)) ??
         // The wallet's own action labels (services/reservedLabels.ts): refused the same way, before any sheet.
         reservedLabelRefusal(String(message?.action ?? ''), message?.params) ??
         // Protocols pinned to their home site (services/pinnedProtocols.ts): a user's private archive keys.

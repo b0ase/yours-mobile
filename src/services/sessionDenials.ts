@@ -116,6 +116,9 @@ export class ManifestOnce {
  * already ends a sheet loop: the site's next request a few minutes later is a single sheet, not a storm).
  */
 export const ONCE_DENIAL_MS = 3 * 60_000;
+/** The same for a team pass (services/teamPass.ts), which stands for hours: counted apart from one-signature requests. */
+export const TEAM_DENIAL_MS = 10 * 60_000;
+const TEAM = 'team:';
 /** chrome.storage.session key: survives the MV3 service worker restarting (about 30 s idle), not the browser session. */
 export const ONCE_DENIALS_KEY = 'bwx.onceDenials';
 /** Most one-signature sheets shown in any rolling minute, all sites together. More are refused without a sheet. */
@@ -274,6 +277,20 @@ export class OnceDenials {
     return t !== undefined && this.now() < t;
   }
 
+  /** "Not now" to a team pass. */
+  async noteTeam(originator: string | undefined): Promise<void> {
+    if (!originator) return;
+    await this.ready();
+    this.until.set(TEAM + onceSiteKey(originator), this.now() + TEAM_DENIAL_MS);
+    await this.save();
+  }
+
+  async teamActive(originator: string | undefined): Promise<boolean> {
+    if (!originator) return false;
+    await this.ready();
+    return this.now() < (this.until.get(TEAM + onceSiteKey(originator)) ?? 0);
+  }
+
   /** A one-signature sheet is about to be shown: false when ONCE_SHEETS_PER_MINUTE showed in the last minute. */
   allowSheet(): boolean {
     const t = this.now();
@@ -286,6 +303,7 @@ export class OnceDenials {
   async forget(originator: string): Promise<void> {
     await this.ready();
     this.until.delete(onceSiteKey(originator));
+    this.until.delete(TEAM + onceSiteKey(originator));
     await this.save();
   }
 

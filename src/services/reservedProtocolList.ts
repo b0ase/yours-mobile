@@ -93,6 +93,9 @@ export const RESERVED_PROTOCOLS: readonly Protocol[] = [
   // Scam City drops (src/mobile/drops/api.ts): the dropper's list request and "paid" report to the game. Reserved so
   // no site, the game's own page included, can sign them as the user.
   [2, 'scamcity drops'],
+  // Team passes (src/services/teamPass.ts): the wallet signs exactly a pass or its end, for the site named in it, on a
+  // card every time. Reserved so that everything else under it is refused and no stored grant counts.
+  [2, 'sign team work'],
 ];
 
 /**

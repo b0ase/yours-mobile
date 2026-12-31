@@ -88,6 +88,14 @@ let identityKey = '';
 let root: PrivateKey;
 const BRC29: [2, string] = [2, '3241645161d8'];
 
+const OLD_TEAM_GRANT = {
+  type: 'protocol',
+  originator: 'shop.example',
+  protocolLevel: 2,
+  protocolName: 'sign team work',
+  counterparty: 'anyone',
+  privileged: false,
+};
 beforeAll(async () => {
   const keys = getKeys();
   const passKey = Utils.toHex(Random(32));
@@ -120,6 +128,11 @@ beforeAll(async () => {
   session.passKey = passKey;
   const { ChromeStorageService } = await import('./services/ChromeStorage.service');
   const { initWallet } = await import('./initWallet');
+  // What a build from before the protocol was the wallet's own may have kept (services/teamPass.ts).
+  const { openAccountPermissionStore } = await import('./services/accountPermissionStore');
+  const before = await openAccountPermissionStore(keys.identityAddress, 1);
+  await before.putGrant({ key: OLD_TEAM_GRANT, expiry: 0, grantedAt: Date.now(), reason: 'old' } as never);
+  expect(await before.listGrants({ type: 'protocol' })).toHaveLength(1);
   ctx = await initWallet(new ChromeStorageService(), { startSyncsAfter: () => new Promise(() => undefined) });
 }, 60_000);
 
@@ -130,6 +143,50 @@ afterAll(async () => {
 });
 
 describe('the real initWallet wiring', () => {
+  test('team passes: an old stored grant is gone once the wallet is open, and answers nothing', async () => {
+    expect(await ctx.permissionStore.listGrants({ type: 'protocol' })).toEqual([]);
+    const from = new Date().toISOString();
+    const browserKey = 'a'.repeat(64);
+    const words = [
+      'bwallet-team-pass|v1',
+      `Origin: https://${SITE}`,
+      'App: Example Editor',
+      `For: team t${'0'.repeat(31)}`,
+      `Browser key: ${browserKey}`,
+      `From: ${from}`,
+      `Until: ${new Date(Date.parse(from) + 3600_000).toISOString()}`,
+      `Random: ${'0'.repeat(32)}`,
+      "This can't spend money or sign anything else.",
+    ].join('\n');
+    const args = { protocolID: [2, 'sign team work'], keyID: 'a'.repeat(32), counterparty: 'anyone' };
+    // Anything but a true pass: refused with no card.
+    const cards: { requestID: string; teamPass?: { account: string } }[] = [];
+    const w = ctx.wallet as unknown as {
+      bindCallback(n: string, f: (r: never) => void): void;
+      denyPermission(id: string): Promise<void>;
+    };
+    w.bindCallback('onProtocolPermissionRequested', (r: { requestID: string }) => {
+      cards.push(r as never);
+      void w.denyPermission(r.requestID);
+    });
+    await expect(
+      ctx.wallet.createSignature({ ...args, data: Utils.toArray('anything', 'utf8') } as never, SITE),
+    ).rejects.toThrow(/not a team pass/);
+    await expect(
+      ctx.wallet.createSignature({ ...args, hashToDirectlySign: Array(32).fill(1) } as never, SITE),
+    ).rejects.toThrow(/never a hash/);
+    await expect(ctx.wallet.getPublicKey(args as never, SITE)).rejects.toThrow(/reserved/);
+    expect(cards).toEqual([]);
+    // A true one asks, whatever was stored, and a No signs nothing.
+    await expect(
+      ctx.wallet.createSignature({ ...args, data: Utils.toArray(words, 'utf8') } as never, SITE),
+    ).rejects.toThrow(/denied/i);
+    expect(cards).toHaveLength(1);
+    expect(cards[0].requestID.startsWith('once:')).toBe(true);
+    expect(cards[0].teamPass?.account).toBe(identityKey);
+    expect(await ctx.permissionStore.listGrants({ type: 'protocol' })).toEqual([]);
+  });
+
   const pay = (labels: string[]) => ({
     description: 'Buy a rare ordinal',
     labels,

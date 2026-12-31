@@ -1,0 +1,131 @@
+{
+  "about": "Exact texts for services/teamPass.ts, with made-up names. passes and ends are true; refuse and refuseEnds must never be signed. The clock is set to From (a pass) or At (an end).",
+  "passes": [
+    {
+      "note": "a real site, a day",
+      "words": "bwallet-team-pass|v1\nOrigin: https://editor.example.com\nApp: Example Editor\nFor: team t0123456789abcdef0123456789abcde\nBrowser key: ee581760c45be4762efe02e316dfd3a4f6a146efa8716b2ac80f4c1c47216a82\nFrom: 2026-12-31T09:00:00.000Z\nUntil: 2027-01-01T09:00:00.000Z\nRandom: fd714cd254375dd7b20267e6f9e3d48b\nThis can't spend money or sign anything else.",
+      "keyID": "ee581760c45be4762efe02e316dfd3a4"
+    },
+    {
+      "note": "the longest there is: 7 days",
+      "words": "bwallet-team-pass|v1\nOrigin: https://editor.example.com\nApp: Example Editor\nFor: team t0123456789abcdef0123456789abcde\nBrowser key: 4baee40fccad70c4f1c459336e49f16bd2a45df723b390a21e6874d260d4b48c\nFrom: 2026-12-31T09:00:00.000Z\nUntil: 2027-01-07T09:00:00.000Z\nRandom: 14b5c0d2bcd8c7e78a2e7260222f1167\nThis can't spend money or sign anything else.",
+      "keyID": "4baee40fccad70c4f1c459336e49f16b"
+    },
+    {
+      "note": "localhost",
+      "words": "bwallet-team-pass|v1\nOrigin: http://editor.localhost:4917\nApp: Example Editor\nFor: team t0123456789abcdef0123456789abcde\nBrowser key: 9ad874e36168e2dc6eb97de9e46f3ffaa78cfdd2075df5da10dae05d6ddb32eb\nFrom: 2026-12-31T09:00:00.000Z\nUntil: 2027-01-01T09:00:00.000Z\nRandom: 0b72efbbc118770b154ecb7a5ca96e9b\nThis can't spend money or sign anything else.",
+      "keyID": "9ad874e36168e2dc6eb97de9e46f3ffa"
+    },
+    {
+      "note": "an address with a port, an app name with a space",
+      "words": "bwallet-team-pass|v1\nOrigin: https://app.example.com:8443\nApp: Test App 2\nFor: team t0123456789abcdef0123456789abcde\nBrowser key: 2de5fcee866bbb42d0f821300171deaf0d36a8080398ba6ede80d12cc958e6d2\nFrom: 2026-12-31T09:00:00.001Z\nUntil: 2026-12-31T10:00:00.001Z\nRandom: f17afcc3e6a35e5f39e5027dc0f8bf5b\nThis can't spend money or sign anything else.",
+      "keyID": "2de5fcee866bbb42d0f821300171deaf"
+    }
+  ],
+  "ends": [
+    {
+      "note": "one browser key, nothing kept",
+      "words": "bwallet-team-pass-end|v1\nOrigin: https://editor.example.com\nFor: team t0123456789abcdef0123456789abcde\nEnd: browser key ee581760c45be4762efe02e316dfd3a4f6a146efa8716b2ac80f4c1c47216a82\nKeep: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\nAt: 2026-12-31T11:00:00.000Z\nRandom: c6232de5c2b8e5b6432ae3977ac3df5c",
+      "keyID": "c6232de5c2b8e5b6432ae3977ac3df5c"
+    },
+    {
+      "note": "all before a time, nothing kept",
+      "words": "bwallet-team-pass-end|v1\nOrigin: https://editor.example.com\nFor: team t0123456789abcdef0123456789abcde\nEnd: all before 2026-12-31T10:00:00.000Z\nKeep: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\nAt: 2026-12-31T11:00:00.000Z\nRandom: 798d9f2cb3a9614e5dbddf63fa054302",
+      "keyID": "798d9f2cb3a9614e5dbddf63fa054302"
+    },
+    {
+      "note": "all before a time, several marks kept, given out of order and one twice",
+      "words": "bwallet-team-pass-end|v1\nOrigin: https://editor.example.com\nFor: team t0123456789abcdef0123456789abcde\nEnd: all before 2026-12-31T10:00:00.000Z\nKeep: 22004ebc03aacaaec083674be257dbae71ea1e121ffab732f87d0fdaa885c314\nAt: 2026-12-31T11:00:00.000Z\nRandom: 75419abf3996f333b2dfe998ffe571b9",
+      "keyID": "75419abf3996f333b2dfe998ffe571b9"
+    },
+    {
+      "note": "true, but for another team: nothing at all in the first one",
+      "words": "bwallet-team-pass-end|v1\nOrigin: https://editor.example.com\nFor: team t5555555555555555555555555555555\nEnd: all before 2026-12-31T10:00:00.000Z\nKeep: 22004ebc03aacaaec083674be257dbae71ea1e121ffab732f87d0fdaa885c314\nAt: 2026-12-31T11:00:00.000Z\nRandom: 359e3b60f0607f5d3148972c4fb3a715",
+      "keyID": "359e3b60f0607f5d3148972c4fb3a715"
+    }
+  ],
+  "refuse": [
+    {
+      "note": "a newline at the end",
+      "words": "bwallet-team-pass|v1\nOrigin: https://editor.example.com\nApp: Example Editor\nFor: team t0123456789abcdef0123456789abcde\nBrowser key: ee581760c45be4762efe02e316dfd3a4f6a146efa8716b2ac80f4c1c47216a82\nFrom: 2026-12-31T09:00:00.000Z\nUntil: 2027-01-01T09:00:00.000Z\nRandom: fd714cd254375dd7b20267e6f9e3d48b\nThis can't spend money or sign anything else.\n"
+    },
+    {
+      "note": "the last line changed",
+      "words": "bwallet-team-pass|v1\nOrigin: https://editor.example.com\nApp: Example Editor\nFor: team t0123456789abcdef0123456789abcde\nBrowser key: ee581760c45be4762efe02e316dfd3a4f6a146efa8716b2ac80f4c1c47216a82\nFrom: 2026-12-31T09:00:00.000Z\nUntil: 2027-01-01T09:00:00.000Z\nRandom: fd714cd254375dd7b20267e6f9e3d48b\nThis can not spend money or sign anything else."
+    },
+    {
+      "note": "a typographic apostrophe",
+      "words": "bwallet-team-pass|v1\nOrigin: https://editor.example.com\nApp: Example Editor\nFor: team t0123456789abcdef0123456789abcde\nBrowser key: ee581760c45be4762efe02e316dfd3a4f6a146efa8716b2ac80f4c1c47216a82\nFrom: 2026-12-31T09:00:00.000Z\nUntil: 2027-01-01T09:00:00.000Z\nRandom: fd714cd254375dd7b20267e6f9e3d48b\nThis can’t spend money or sign anything else."
+    },
+    {
+      "note": "longer than 7 days",
+      "words": "bwallet-team-pass|v1\nOrigin: https://editor.example.com\nApp: Example Editor\nFor: team t0123456789abcdef0123456789abcde\nBrowser key: ee581760c45be4762efe02e316dfd3a4f6a146efa8716b2ac80f4c1c47216a82\nFrom: 2026-12-31T09:00:00.000Z\nUntil: 2027-01-07T09:00:00.001Z\nRandom: fd714cd254375dd7b20267e6f9e3d48b\nThis can't spend money or sign anything else."
+    },
+    {
+      "note": "until before from",
+      "words": "bwallet-team-pass|v1\nOrigin: https://editor.example.com\nApp: Example Editor\nFor: team t0123456789abcdef0123456789abcde\nBrowser key: ee581760c45be4762efe02e316dfd3a4f6a146efa8716b2ac80f4c1c47216a82\nFrom: 2026-12-31T09:00:00.000Z\nUntil: 2026-12-30T09:00:00.000Z\nRandom: fd714cd254375dd7b20267e6f9e3d48b\nThis can't spend money or sign anything else."
+    },
+    {
+      "note": "the usual port written out",
+      "words": "bwallet-team-pass|v1\nOrigin: https://editor.example.com:443\nApp: Example Editor\nFor: team t0123456789abcdef0123456789abcde\nBrowser key: ee581760c45be4762efe02e316dfd3a4f6a146efa8716b2ac80f4c1c47216a82\nFrom: 2026-12-31T09:00:00.000Z\nUntil: 2027-01-01T09:00:00.000Z\nRandom: fd714cd254375dd7b20267e6f9e3d48b\nThis can't spend money or sign anything else."
+    },
+    {
+      "note": "http on a real site",
+      "words": "bwallet-team-pass|v1\nOrigin: http://editor.example.com\nApp: Example Editor\nFor: team t0123456789abcdef0123456789abcde\nBrowser key: ee581760c45be4762efe02e316dfd3a4f6a146efa8716b2ac80f4c1c47216a82\nFrom: 2026-12-31T09:00:00.000Z\nUntil: 2027-01-01T09:00:00.000Z\nRandom: fd714cd254375dd7b20267e6f9e3d48b\nThis can't spend money or sign anything else."
+    },
+    {
+      "note": "no team: every team on this site",
+      "words": "bwallet-team-pass|v1\nOrigin: https://editor.example.com\nApp: Example Editor\nFor: every team on this site\nBrowser key: ee581760c45be4762efe02e316dfd3a4f6a146efa8716b2ac80f4c1c47216a82\nFrom: 2026-12-31T09:00:00.000Z\nUntil: 2027-01-01T09:00:00.000Z\nRandom: fd714cd254375dd7b20267e6f9e3d48b\nThis can't spend money or sign anything else."
+    },
+    {
+      "note": "no team: the line is missing",
+      "words": "bwallet-team-pass|v1\nOrigin: https://editor.example.com\nApp: Example Editor\nBrowser key: ee581760c45be4762efe02e316dfd3a4f6a146efa8716b2ac80f4c1c47216a82\nFrom: 2026-12-31T09:00:00.000Z\nUntil: 2027-01-01T09:00:00.000Z\nRandom: fd714cd254375dd7b20267e6f9e3d48b\nThis can't spend money or sign anything else."
+    },
+    {
+      "note": "a team id with a capital",
+      "words": "bwallet-team-pass|v1\nOrigin: https://editor.example.com\nApp: Example Editor\nFor: team T0123456789ABCDEF0123456789ABCDE\nBrowser key: ee581760c45be4762efe02e316dfd3a4f6a146efa8716b2ac80f4c1c47216a82\nFrom: 2026-12-31T09:00:00.000Z\nUntil: 2027-01-01T09:00:00.000Z\nRandom: fd714cd254375dd7b20267e6f9e3d48b\nThis can't spend money or sign anything else."
+    },
+    {
+      "note": "capitals in the browser key",
+      "words": "bwallet-team-pass|v1\nOrigin: https://editor.example.com\nApp: Example Editor\nFor: team t0123456789abcdef0123456789abcde\nBrowser key: EE581760C45BE4762EFE02E316DFD3A4F6A146EFA8716B2AC80F4C1C47216A82\nFrom: 2026-12-31T09:00:00.000Z\nUntil: 2027-01-01T09:00:00.000Z\nRandom: fd714cd254375dd7b20267e6f9e3d48b\nThis can't spend money or sign anything else."
+    },
+    {
+      "note": "a line too many",
+      "words": "bwallet-team-pass|v1\nOrigin: https://editor.example.com\nApp: Example Editor\nFor: team t0123456789abcdef0123456789abcde\nBrowser key: ee581760c45be4762efe02e316dfd3a4f6a146efa8716b2ac80f4c1c47216a82\nFrom: 2026-12-31T09:00:00.000Z\nUntil: 2027-01-01T09:00:00.000Z\nNote: hello\nRandom: fd714cd254375dd7b20267e6f9e3d48b\nThis can't spend money or sign anything else."
+    },
+    {
+      "note": "a time without its thousandths",
+      "words": "bwallet-team-pass|v1\nOrigin: https://editor.example.com\nApp: Example Editor\nFor: team t0123456789abcdef0123456789abcde\nBrowser key: ee581760c45be4762efe02e316dfd3a4f6a146efa8716b2ac80f4c1c47216a82\nFrom: 2026-12-31T09:00:00Z\nUntil: 2027-01-01T09:00:00.000Z\nRandom: fd714cd254375dd7b20267e6f9e3d48b\nThis can't spend money or sign anything else."
+    }
+  ],
+  "refuseEnds": [
+    {
+      "note": "Keep in capitals",
+      "words": "bwallet-team-pass-end|v1\nOrigin: https://editor.example.com\nFor: team t0123456789abcdef0123456789abcde\nEnd: all before 2026-12-31T10:00:00.000Z\nKeep: 22004EBC03AACAAEC083674BE257DBAE71EA1E121FFAB732F87D0FDAA885C314\nAt: 2026-12-31T11:00:00.000Z\nRandom: 75419abf3996f333b2dfe998ffe571b9"
+    },
+    {
+      "note": "Keep too short",
+      "words": "bwallet-team-pass-end|v1\nOrigin: https://editor.example.com\nFor: team t0123456789abcdef0123456789abcde\nEnd: all before 2026-12-31T10:00:00.000Z\nKeep: 22004ebc03aacaaec083674be257dbae71ea1e121ffab732f87d0fdaa885c31\nAt: 2026-12-31T11:00:00.000Z\nRandom: 75419abf3996f333b2dfe998ffe571b9"
+    },
+    {
+      "note": "every team",
+      "words": "bwallet-team-pass-end|v1\nOrigin: https://editor.example.com\nFor: every team on this site\nEnd: all before 2026-12-31T10:00:00.000Z\nKeep: 22004ebc03aacaaec083674be257dbae71ea1e121ffab732f87d0fdaa885c314\nAt: 2026-12-31T11:00:00.000Z\nRandom: 75419abf3996f333b2dfe998ffe571b9"
+    },
+    {
+      "note": "no For line",
+      "words": "bwallet-team-pass-end|v1\nOrigin: https://editor.example.com\nEnd: all before 2026-12-31T10:00:00.000Z\nKeep: 22004ebc03aacaaec083674be257dbae71ea1e121ffab732f87d0fdaa885c314\nAt: 2026-12-31T11:00:00.000Z\nRandom: 75419abf3996f333b2dfe998ffe571b9"
+    },
+    {
+      "note": "no Keep line",
+      "words": "bwallet-team-pass-end|v1\nOrigin: https://editor.example.com\nFor: team t0123456789abcdef0123456789abcde\nEnd: all before 2026-12-31T10:00:00.000Z\nAt: 2026-12-31T11:00:00.000Z\nRandom: 75419abf3996f333b2dfe998ffe571b9"
+    },
+    {
+      "note": "Keep after At",
+      "words": "bwallet-team-pass-end|v1\nOrigin: https://editor.example.com\nFor: team t0123456789abcdef0123456789abcde\nEnd: all before 2026-12-31T10:00:00.000Z\nAt: 2026-12-31T11:00:00.000Z\nKeep: 22004ebc03aacaaec083674be257dbae71ea1e121ffab732f87d0fdaa885c314\nRandom: 75419abf3996f333b2dfe998ffe571b9"
+    },
+    {
+      "note": "a newline at the end",
+      "words": "bwallet-team-pass-end|v1\nOrigin: https://editor.example.com\nFor: team t0123456789abcdef0123456789abcde\nEnd: all before 2026-12-31T10:00:00.000Z\nKeep: 22004ebc03aacaaec083674be257dbae71ea1e121ffab732f87d0fdaa885c314\nAt: 2026-12-31T11:00:00.000Z\nRandom: 75419abf3996f333b2dfe998ffe571b9\n"
+    }
+  ]
+}

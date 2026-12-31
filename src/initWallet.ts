@@ -114,7 +114,8 @@ import { chromeKeyOnlyStore, guardKeyOnlyGrants } from './services/keyOnlyGrants
 import { withDefaultExpiry } from './services/grantExpiry';
 import { guardOutsiders, sweepOutsiderGrants } from './services/outsiderWarning';
 import { guardReservedProtocols, revokeReservedProtocolGrants } from './services/reservedProtocols';
-import { guardSharedKeySigning, revokeSharedKeyGrantsOnce } from './services/sharedKeySigning';
+import { guardSharedKeySigning, ONE_USE_REQUEST_PREFIX, revokeSharedKeyGrantsOnce } from './services/sharedKeySigning';
+import { guardTeamPass } from './services/teamPass';
 import { recordDisclosure, updateConnectionLog } from './mobile/wallet/connectionLog';
 import { recordProofs } from './mobile/bidx/proofLog';
 import { emptyListMeansAny, guardProveCertificate } from './services/certificateLookup';
@@ -1774,6 +1775,14 @@ export const initWallet = async (
       listConsent: chromeConsentStore(undefined, accountId || 'no-account'),
     },
   );
+  // Team passes (services/teamPass.ts): outside the reserved protocols, which refuse everything else under theirs.
+  const signsAs = baseWallet.keyDeriver.identityKey;
+  guardTeamPass(siteWallet, {
+    adminOriginator: ADMIN_ORIGINATOR,
+    oncePrefix: ONE_USE_REQUEST_PREFIX,
+    account: signsAs,
+    openAccount: options?.accountAsks?.openKey ?? (() => signsAs),
+  });
   // A site's own key (services/siteKeys.ts, docs/SITE-IDENTITY.md): keyID must be the caller's own host, counterparty
   // 'self', no linkage reveal. Refused before any sheet. Never a substitute for the identity key.
   guardSiteKeys(siteWallet, ADMIN_ORIGINATOR);

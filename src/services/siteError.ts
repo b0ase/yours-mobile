@@ -79,6 +79,8 @@ const BY_CODE: Readonly<Record<string, Readonly<FailureFields>>> = {
   RATE_LIMITED: UNAVAILABLE,
   ERR_PAIRING_ENDED: UNAVAILABLE_CHECK,
   ERR_INTERNAL: UNAVAILABLE_CHECK,
+  // The time in the request and the wallet's clock are apart (services/teamPass.ts).
+  ERR_CLOCK: UNAVAILABLE_CHECK,
   WERR_NOSEND_UNSAFE: UNAVAILABLE_CHECK,
   [UNREACHABLE_CODE]: UNREACHABLE,
   // These four say the opposite: it may have gone out, or will.
