@@ -64,13 +64,23 @@ export const privateReader: Reader = {
       if (outputs.length < PAGE) break;
     }
     if (!heads.length) return [];
-    const [actions, revealed] = await Promise.all([listAll(wallet, [MEDIA_LABEL]), readPublicCopies(wallet, false)]);
+    const [actions, marked] = await Promise.all([
+      listAll(wallet, [MEDIA_LABEL]),
+      // Not knowing of a public copy never hides the item: it is still listed, as encrypted, which it is.
+      readPublicCopies(wallet, false).then(
+        (c) => c.marked,
+        (e) => {
+          console.warn(`[minted] public copies couldn't be looked up (${e instanceof Error ? e.name : typeof e})`);
+          return new Map<string, string>();
+        },
+      ),
+    ]);
     const times = new Map(actions.map((a) => [a.txid, a]));
     return heads.flatMap((h): MintedItem[] => {
       const txid = txidOf(h.outpoint);
       const a = times.get(txid);
       if (offChain(a?.status)) return [];
-      const open = revealed.marked.has(h.outpoint.replace(/[._]/, ':'));
+      const open = marked.has(h.outpoint.replace(/[._]/, ':'));
       return [
         {
           key: `private:${h.outpoint}`,
