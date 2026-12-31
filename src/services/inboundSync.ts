@@ -1498,13 +1498,16 @@ function idbAdmissionList(name: string): AdmissionList {
           const had = (await idbRequest(s.get(key))) as PendingAdmission | undefined;
           // Only an entry that waited for its row (or one from before the reason was kept) starts again: one waiting on
           // the chain keeps its back-off, so WhatsOnChain is not asked again early (review, 6 Nov 2026).
-          const fresh = had && (had.waitingFor === undefined || had.waitingFor === 'row');
+          // Nor does one waiting out its week (`held`) that a copy now calls spendable: the payment was given up there.
+          const back = had?.held && a.kind === 'coin' && !a.quiet;
+          const fresh = had && (back || had.waitingFor === undefined || had.waitingFor === 'row');
           s.put(
             had
               ? {
                   ...had,
                   ...(a.kind === 'tx' ? { claim: a.claim } : a.quiet ? {} : { quiet: undefined }),
                   ...(fresh ? { tries: 0, nextAt: Math.min(had.nextAt, now) } : {}),
+                  ...(back ? { held: undefined } : {}),
                 }
               : { ...a, key, identityKey, firstAt: now, nextAt: now + Math.max(0, opts?.delayMs ?? 0), tries: 0 },
           );
@@ -1616,11 +1619,15 @@ const SPENT_RECHECK_MS = 3_600_000;
  * A coin no copy calls spendable waits until any payment that spends it is this old, failed or cancelled ones too: a lost
  * device may still send one, and by then every device has given up on a payment that never went out (stuckSends.ts).
  * Counted from when the payment was made, never from the coin's own times: a repair or a restore moves those.
- * What this can't cover: a device lost before the payment, or its link to the coin, reached any backup. Nothing here can
- * know of it, so the coin may be freed and spent while that device could still send. No money is lost: the network takes
- * only one of the two payments, and the other fails.
+ * What this can't cover, where a coin another device's unsent payment uses may be freed and spent here:
+ *  - that device was lost before the payment, or its link to the coin, reached any backup;
+ *  - this device was restored by 5.2.83 or older, which dropped the link and kept no note of it;
+ *  - the copy it was restored from was filled by such a device;
+ *  - the payment's date is wrong, or a clock is more than a week ahead.
+ * No money is lost in any of them: the network takes only one of the two payments, and the other fails.
  */
 const HELD_REST_MS = 7 * 24 * 3_600_000;
+const UNDATED_KEEP_MS = 30 * 24 * 3_600_000;
 const LOCAL_GIVE_UP_MS = 3 * 24 * 3_600_000;
 /**
  * Inside a prompt window (opts.prompt): an entry that arrived with that pull is asked again after this, not after the
@@ -1723,7 +1730,8 @@ async function spentSince(
   store: AdmitStore,
   userId: number,
   since: number,
-  /** When this device first saw a payment that has no readable date, by its reference. */
+  now: number,
+  /** When this device first saw a payment with no date, or one still to come, by its reference. */
   firstSeen: (reference: string) => Promise<number>,
 ): Promise<Map<string, number>> {
   const out = new Map<string, number>();
@@ -1732,7 +1740,7 @@ async function spentSince(
     noRawTx: true,
   })) {
     const made = time(created_at as Date | undefined);
-    const at = Number.isNaN(made) ? await firstSeen(String(txid ?? reference ?? transactionId)) : made;
+    const at = Number.isNaN(made) || made > now ? await firstSeen(String(txid ?? reference ?? transactionId)) : made;
     if (at < since) continue;
     const say = (coin: string) => out.set(coin, Math.max(at, out.get(coin) ?? 0));
     const [t] = await store.findTransactions({ partial: { userId, transactionId } });
@@ -2364,12 +2372,22 @@ async function admitOnce(
     if (e.unseenAt !== undefined) e = { ...e, unseenAt: undefined, unseen: undefined };
     // No copy calls it spendable: a coin check may have set it aside, which this device has no list of. Both must say so.
     if (e.quiet) {
-      spentLately ??= spentSince(store, userId, now - HELD_REST_MS, async (payment) => {
-        const name = `undated|${payment}`;
-        const had = (await list.notes(identityKey)).get(name);
-        if (had === undefined) await list.setNote(identityKey, name, now);
-        return had ?? now;
-      });
+      spentLately ??= (async () => {
+        const notes = await list.notes(identityKey);
+        const used = new Set<string>();
+        const out = await spentSince(store, userId, now - HELD_REST_MS, now, async (payment) => {
+          const name = `undated|${payment}`;
+          used.add(name);
+          const had = notes.get(name);
+          if (had === undefined) await list.setNote(identityKey, name, now);
+          return had ?? now;
+        });
+        // Notes on payments no longer here, or dated since. One still here keeps its note, or its week would start again.
+        for (const [name, at] of notes)
+          if (name.startsWith('undated|') && !used.has(name) && now - at > UNDATED_KEEP_MS)
+            await list.setNote(identityKey, name, undefined);
+        return out;
+      })();
       linkedAt ??= list.notes(identityKey).then((notes) => {
         const m = new Map<string, number>();
         for (const [name, at] of notes) {

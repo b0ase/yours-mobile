@@ -294,46 +294,64 @@ describe('coins a copy was still checking when it filled a backup', () => {
       expect(await free()).toBe(true);
     }, 60_000);
 
-    test('a payment with no date: held a week from when it was first seen here, not for ever', async () => {
-      const { Script, Transaction } = await import('@bsv/sdk');
-      await used(0);
-      await w.sync('B');
-      await w.admit(w.B);
-      w.advance(30 * 24 * HOUR);
-      const mine = (await outs(w.B.s)).find((o) => o.spendable && o.change)!;
-      const tx = new Transaction();
-      tx.addInput({
-        sourceTXID: mine.txid!,
-        sourceOutputIndex: mine.vout,
-        unlockingScript: Script.fromHex(''),
-      } as never);
-      tx.addOutput({ satoshis: 1, lockingScript: Script.fromHex('51') });
-      const find = w.B.s.findTransactions.bind(w.B.s);
-      const [like] = await find({ partial: { transactionId: mine.transactionId }, noRawTx: true });
-      const id = await w.B.s.insertTransaction({
-        ...like,
-        transactionId: 0,
-        txid: tx.id('hex'),
-        rawTx: tx.toBinary(),
-        status: 'failed',
-        provenTxId: undefined,
-        reference: 'no date',
-      });
-      w.B.s.findTransactions = async (a) =>
-        (await find(a)).map((t) => (t.transactionId === id ? { ...t, created_at: undefined as never } : t));
-      await w.B.s.updateOutput(mine.outputId, { spendable: false });
-      await requeueHeldCoins(store(), w.identityKey);
-      const free = async () => (await outs(w.B.s)).find((o) => o.outputId === mine.outputId)!.spendable;
-      for (let day = 0; day < 7; day++) {
+    for (const date of ['no date', 'a date a year ahead'])
+      test(`a payment with ${date}: held a week from when it was first seen here, not for ever`, async () => {
+        const { Script, Transaction } = await import('@bsv/sdk');
+        await used(0);
+        await w.sync('B');
         await w.admit(w.B);
-        expect([day, await free()]).toEqual([day, false]);
-        expect(await progress()).toMatchObject({ held: true });
-        w.advance(24 * HOUR);
-      }
-      w.advance(HOUR);
-      await w.admit(w.B);
-      expect(await free()).toBe(true);
-    }, 60_000);
+        w.advance(30 * 24 * HOUR);
+        const mine = (await outs(w.B.s)).find((o) => o.spendable && o.change)!;
+        const tx = new Transaction();
+        tx.addInput({
+          sourceTXID: mine.txid!,
+          sourceOutputIndex: mine.vout,
+          unlockingScript: Script.fromHex(''),
+        } as never);
+        tx.addOutput({ satoshis: 1, lockingScript: Script.fromHex('51') });
+        const ahead = date === 'no date' ? undefined : new Date(Date.now() + 365 * 24 * HOUR);
+        const find = w.B.s.findTransactions.bind(w.B.s);
+        const [like] = await find({ partial: { transactionId: mine.transactionId }, noRawTx: true });
+        const id = await w.B.s.insertTransaction({
+          ...like,
+          transactionId: 0,
+          txid: tx.id('hex'),
+          rawTx: tx.toBinary(),
+          status: 'failed',
+          provenTxId: undefined,
+          reference: 'no date',
+        });
+        w.B.s.findTransactions = async (a) =>
+          (await find(a)).map((t) => (t.transactionId === id ? { ...t, created_at: ahead as never } : t));
+        await w.B.s.updateOutput(mine.outputId, { spendable: false });
+        await requeueHeldCoins(store(), w.identityKey);
+        const free = async () => (await outs(w.B.s)).find((o) => o.outputId === mine.outputId)!.spendable;
+        for (let day = 0; day < 7; day++) {
+          await w.admit(w.B);
+          expect([day, await free()]).toEqual([day, false]);
+          expect(await progress()).toMatchObject({ held: true });
+          w.advance(24 * HOUR);
+        }
+        w.advance(HOUR);
+        await w.admit(w.B);
+        expect(await free()).toBe(true);
+        // Its note stays while the payment is here, and goes once it is not, a month on.
+        const list = admissionListFor(w.B.s.getSettings().storageIdentityKey);
+        const noted = async () =>
+          [...(await list.notes(w.identityKey)).keys()].filter((n) => n.startsWith('undated|')).length;
+        const again = async () => {
+          w.advance(31 * 24 * HOUR);
+          await w.B.s.updateOutput(mine.outputId, { spendable: false });
+          await requeueHeldCoins(store(), w.identityKey);
+          await w.admit(w.B);
+        };
+        await again();
+        expect([await noted(), await free()]).toEqual([1, true]);
+        const all = w.B.s.findTransactions;
+        w.B.s.findTransactions = async (a) => (await all(a)).filter((t) => t.transactionId !== id);
+        await again();
+        expect([await noted(), await free()]).toEqual([0, true]);
+      }, 60_000);
 
     test('a payment whose bytes can’t be read: what its input BEEF carries is held', async () => {
       await used(0);
@@ -494,6 +512,30 @@ describe('a payment another device has begun and not signed (review of #818)', (
       await requeueHeldCoins(store(), w.identityKey);
       await w.admit(w.B);
       expect(await freed(uses)).toBe(0);
+    }, 60_000);
+
+  for (const unclear of [false, true])
+    test(`given up on there: its coins come back here at the next look${unclear ? ', though the first look got no clear answer' : ''}`, async () => {
+      const uses = await begun('money');
+      const v = w.B.verifier;
+      const { look, spent } = v;
+      await requeueHeldCoins(store(), w.identityKey);
+      if (unclear) {
+        v.look = async () => new Map();
+        v.spent = async () => ({ state: 'unclear' });
+        await w.admit(w.B);
+        Object.assign(v, { look, spent });
+        w.advance(HOUR);
+      }
+      await w.admit(w.B);
+      expect(await freed(uses)).toBe(0);
+      const [t] = await w.A.s.findTransactions({ partial: { status: 'unsigned' }, noRawTx: true });
+      await w.A.wallet.abortAction({ reference: t.reference });
+      w.advance(HOUR);
+      await w.sync('A');
+      await w.sync('B');
+      await w.admit(w.B);
+      expect(await freed(uses)).toBe(uses.size);
     }, 60_000);
 
   test('known to the copy by its reference alone, with no bytes at all: held for the week', async () => {
