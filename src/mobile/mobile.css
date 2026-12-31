@@ -842,11 +842,24 @@ body,
   background: linear-gradient(135deg, var(--bw-accent-hi), var(--bw-accent-lo));
   border: 0;
   border-radius: 999px;
-  /* The same height as Scan beside it (.bw-wcard-scan > span); the margin keeps the header row's height. */
-  height: 34px;
-  margin-block: -3px;
+  /* Shorter than Scan: the card's height is fixed, and at 34px (with a -3px margin) it ran into the balance below on
+     360-390px screens. The ::after keeps a 44px-tall tap area without taking space in the row. */
+  position: relative;
+  height: 24px;
   padding: 0 12px;
   cursor: pointer;
+}
+.bw-wcard-getname::after {
+  content: '';
+  position: absolute;
+  inset: -10px -4px;
+}
+/* Below 420px the card front is full when this button shows (it is taller than a paymail line): a little less
+   padding above and below gives it room. A card with a name keeps its layout. */
+@media (max-width: 419px) {
+  .bw-wcard-front:has(.bw-wcard-getname) {
+    padding-block: 10px;
+  }
 }
 .bw-wcard-since {
   display: flex;
