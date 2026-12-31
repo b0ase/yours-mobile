@@ -5,7 +5,7 @@
  * each went through the permission manager on its own: up to 4–5 sheets on a first sign-in, and none at all once the
  * login protocol had been granted (a silent sign-in). Now:
  *
- * - The login signature ALWAYS shows one sheet, "Sign in to <host> as $handle?", and is never remembered. It is
+ * - The login signature ALWAYS shows one sheet, "Sign in to <host> as <name>?", and is never remembered. It is
  *   recognised by its content, not by a label the site chose: protocol [2, 'bwallet sign in'], counterparty 'anyone',
  *   and data that is exactly bit-sign's challenge text (bit-sign src/lib/bwallet-login.ts bwalletLoginMessage) for
  *   THIS pairing's origin, with keyID = its nonce and an expiry in the next few minutes. The SSO hub's
@@ -26,6 +26,7 @@ import { BSM, PublicKey, Utils } from '@bsv/sdk';
 import { MESSAGE_SIGNING_PROTOCOL } from '@1sat/types';
 import { USER_DENIED_CODE, USER_DENIED_MESSAGE } from '../../services/userDenied';
 import { APP_NAME } from '../storeBuild';
+import { plainName, type PairFrom } from './pairWords';
 import {
   hubOrigins,
   isSignInCall,
@@ -134,7 +135,14 @@ export const forgetLogin = (channel: string) => void follows.delete(channel);
 /* ---------- the sheet ---------- */
 
 /** What the sign-in sheet shows: "Sign in to <host>", the full origin under it. Both from the pairing, not the page. */
-export type LoginAsk = { host: string; origin: string; handle: string; proven: boolean };
+export type LoginAsk = {
+  host: string;
+  origin: string;
+  handle: string;
+  proven: boolean;
+  /** Where the pairing's code came from (pairWords.ts); unset for a pairing stored before that was kept. */
+  from?: PairFrom;
+};
 type Pending = { ask: LoginAsk; resolve: (ok: boolean) => void };
 let pending: Pending[] = [];
 const listeners = new Set<() => void>();
@@ -188,10 +196,12 @@ type WalletLike = {
 export type PairLoginDeps = {
   /** The wallet's own context (unlocked), or undefined while locked. */
   wallet: WalletLike | undefined;
-  /** The account's name to show ("$b0asex"); '' when it has none. */
+  /** The account's name to show ("b0asex"); '' when it has none. */
   handle: () => string;
   /** The pairing proved its origin (PairSheet shows "claims to be" otherwise). */
   proven: boolean;
+  /** Where the pairing's code came from: the sheet says so when the site is on another computer. */
+  from?: PairFrom;
   ask?: (a: LoginAsk) => Promise<boolean>;
   /** A sign-in went through for this origin: close any other Connect card it left open. */
   onSignedIn?: (origin: string) => void;
@@ -220,9 +230,13 @@ export async function handlePairLoginCall(
     if (!deps.proven && hubOrigins().includes(req.origin))
       return { error: { code: 'REJECTED', message: PAIRED_HUB_REFUSAL } };
     if (!deps.wallet) return LOCKED;
-    const raw = deps.handle().trim();
-    const handle = raw ? (raw.startsWith('$') ? raw : `$${raw}`) : '';
-    const ok = await (deps.ask ?? askLogin)({ host: req.host, origin: req.origin, handle, proven: deps.proven });
+    const ok = await (deps.ask ?? askLogin)({
+      host: req.host,
+      origin: req.origin,
+      handle: plainName(deps.handle()),
+      proven: deps.proven,
+      ...(deps.from && { from: deps.from }),
+    });
     if (!ok) return { error: { code: USER_DENIED_CODE, message: USER_DENIED_MESSAGE } };
     const { signature } = await deps.wallet.createSignature({
       protocolID: [...req.protocolID],

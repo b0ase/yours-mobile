@@ -33,6 +33,7 @@ import {
   type ReturnPlatform,
 } from '../../pair/returnTo';
 import { returnPlatform } from './openReturn';
+import { isAnotherComputer, pairFrom, plainName, type PairFrom, type PairSource } from './pairWords';
 import { closeSiteSheets, handleSiteCall } from '../dappBrowser';
 import {
   ANOTHER_WALLET_CODE,
@@ -304,6 +305,8 @@ export type StoredSession = {
   wcv?: 2;
   /** The site proved its origin (protocol.ts verifyPairProof). Unset: the host is only claimed. */
   proven?: boolean;
+  /** Where its code came from, for the words on its sign-in sheet. Missing on sessions stored before 31 Dec 2026. */
+  from?: PairFrom;
 };
 
 /** What the UI shows while a scan is being confirmed. A CLI pairing passes its grant to confirm. */
@@ -311,6 +314,8 @@ export type PendingPair = {
   origin: string;
   code: string;
   cli: boolean;
+  /** Where the code came from, and whether the site is on this same device (pairWords.ts). The card's words follow it. */
+  from: PairFrom;
   /** The site proved its origin with its well-known pairing key; else the UI says "claims to be". */
   proven: boolean;
   /**
@@ -325,7 +330,7 @@ export type PendingPair = {
    * background, after the user has gone back to the browser, so the sign-in never happened.
    */
   signIn: boolean;
-  /** The account that signs in on this card ("$b0asex"), or '' when it has no name. Shown on the card (review 22 Nov). */
+  /** The account that signs in on this card ("b0asex"), or '' when it has no name. Shown on the card (review 22 Nov). */
   signInAs: string;
   /**
    * Resolves, once `ready` is sealed, with what a same-phone return carries (the wallet's pairing key and that sealed
@@ -711,15 +716,22 @@ async function onRequest(
       })),
     });
   try {
-    // Sign-in (pairLogin.ts): one "Sign in to <host> as $handle?" sheet for the login signature, every time; the
+    // Sign-in (pairLogin.ts): one "Sign in to <host> as <name>?" sheet for the login signature, every time; the
     // identity key and the matching chat-key proof go with it. Every other call goes on below, unchanged.
     const login = await handlePairLoginCall(l.stored.c, l.stored.origin, action, params, {
       wallet: agentDeps.ctx?.wallet as never,
       handle: () => accountNamesFor(agentDeps.currentId).payable,
       proven: false, // review 3 (22 Nov 2026): origin proofs are not trusted
       onSignedIn: closeConnectCardsFor,
+      from: l.stored.from,
     });
-    if (login) return reply(l, { t: 'res', id, ...login });
+    if (login) {
+      await reply(l, { t: 'res', id, ...login });
+      // "Stop" on a sign-in for another computer ends the pairing too: the site hears both, and has to show a new code.
+      const stopped = 'error' in login && login.error.code === USER_DENIED_CODE;
+      if (stopped && l.stored.from && isAnotherComputer(l.stored.from)) forget(l.stored.c);
+      return;
+    }
     // The relay's origin is a claim, not proof (audit H1): run under the paired key, never the site's own grants.
     const as = keyOf(l.stored); // this pairing's own key: never shared with another channel claiming the host
     const callSite: typeof handleSiteCall = (...a) =>
@@ -927,7 +939,11 @@ export function forget(c: string, notify = true) {
  * Start pairing from a scanned QR. Resolves with what the confirm screen needs; the session is
  * stored only when the user taps Connect.
  */
-export function beginPairing(scanned: string, opts: { allowCli?: boolean } = {}): Promise<PendingPair> {
+export function beginPairing(
+  scanned: string,
+  /** `source`: how the code got here. A caller that doesn't say gets the words for a link, the most careful ones. */
+  opts: { allowCli?: boolean; source?: PairSource } = {},
+): Promise<PendingPair> {
   let link: PairLink;
   try {
     link = parsePairUrl(scanned, undefined, { allowLocalRelay: ALLOW_LOCAL_RELAY });
@@ -950,7 +966,7 @@ function connectPairing(
   P: PrivateKey,
   claim: string,
   sessionClaim: string,
-  opts: { allowCli?: boolean },
+  opts: { allowCli?: boolean; source?: PairSource },
 ): Promise<PendingPair> {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(relaySocketUrl(link.r, link.c, 'wallet', undefined, claim, claimDigestSync(sessionClaim)));
@@ -971,7 +987,8 @@ function connectPairing(
       void relayReachable(link.r).then((up) => fail(up ? PAIR_CODE_USED_MESSAGE : PAIR_UNREACHABLE_MESSAGE));
     };
     ws.onclose = (ev) => !settled && !probing && fail(ev.code === 1006 ? PAIR_CODE_USED_MESSAGE : 'Pairing closed.');
-    const samePhone = !!(link.ret && link.rid);
+    const source = opts.source ?? 'link';
+    const samePhone = source === 'link' && !!(link.ret && link.rid);
     let helloSent = '';
     // After the card is up (settled) and until Connect or Cancel: the site leaving, or the channel closing, ends it.
     let open = false;
@@ -1024,7 +1041,7 @@ function connectPairing(
       // §4.4: the relay's view of the origin must match the QR. This only catches honest mistakes: a non-browser
       // client can set any Origin header, so the session never gets the site's saved grants (see onRequest).
       if (f.verifiedOrigin !== link.o)
-        return fail(`This code was shown by ${f.verifiedOrigin}, not ${link.o}. Don't connect.`);
+        return fail(`This code was shown by ${f.verifiedOrigin}, not the site it names. Don't connect.`);
       // The relay says it bound the wallet role to our session claim: tell the site, which re-binds it on reconnects.
       const v2 = f.wcv === 2;
       const hello: HelloFrame = {
@@ -1042,7 +1059,10 @@ function connectPairing(
       // route can't tell a browser from a script). The host is always shown as "a site that claims to be", and the
       // return always goes to the ROOT of the relay-seen origin.
       const proven = false;
-      const returnPlan = f.verifiedOrigin === CLI_ORIGIN ? null : planReturn(link, f.verifiedOrigin);
+      // Only a page that opened the wallet by link is returned to: a scanned or pasted code belongs to another screen.
+      const asked = f.verifiedOrigin === CLI_ORIGIN ? null : planReturn(link, f.verifiedOrigin);
+      const from = pairFrom(source, link, asked);
+      const returnPlan = from === 'thisDevice' ? asked : null;
       let returnTaken = false;
       // The site's sign-in, folded into Connect, only when the wallet can return: the signature travels ONLY in the
       // return (the fragment the wallet opens in this phone's browser at the exact relay-seen origin), never over the
@@ -1079,13 +1099,11 @@ function connectPairing(
         origin: f.verifiedOrigin,
         code,
         cli: f.verifiedOrigin === CLI_ORIGIN && !!opts.allowCli,
+        from,
         proven,
         returnPlan,
         signIn: !!loginReq,
-        signInAs: (() => {
-          const raw = (accountNamesFor(agentDeps.currentId).payable ?? '').trim();
-          return raw ? (raw.startsWith('$') ? raw : `$${raw}`) : '';
-        })(),
+        signInAs: plainName(accountNamesFor(agentDeps.currentId).payable ?? ''),
         takeReturn: () => {
           if (!returnPlan || returnTaken) return null;
           returnTaken = true;
@@ -1148,6 +1166,7 @@ function connectPairing(
             lastSeen: 0,
             createdAt: Date.now(),
             lastUsed: Date.now(),
+            from,
             ...(agent && { agent }),
             ...(agentDeps.currentId && { account: agentDeps.currentId }),
             // v2: the QR claim is spent at the relay; rejoin with the session claim. An older relay kept the QR claim.

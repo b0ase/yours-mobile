@@ -1,7 +1,9 @@
 import { formatPairCode } from '../../pair/protocol';
 import { APP_NAME, MARKET_ENABLED } from '../storeBuild';
 import { useState } from 'react';
-import { Terminal } from 'lucide-react';
+import { IS_EXTENSION } from '../extension';
+import { PairButtons, PairWarning } from './PairWarning';
+import { cliHereWords, pairWords, shownHost, type PairFrom } from './pairWords';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { isPairableAgent } from '../agents/agentAccounts';
 import { makeGrant, type AgentGrant, type AgentScope } from './agentPairing';
@@ -27,12 +29,15 @@ const originHost = (origin: string): string => {
 export const CliPairConfirm = ({
   code,
   origin,
+  from,
   onCancel,
   onConnect,
 }: {
   code: string;
   /** The origin that asked to pair; shown so a website can't pass itself off as the CLI. */
   origin: string;
+  /** Where the code came from (pairWords.ts). */
+  from: PairFrom;
   onCancel: () => void;
   onConnect: (g: AgentGrant) => void;
 }) => {
@@ -58,6 +63,7 @@ export const CliPairConfirm = ({
     ...(mint ? ['mint' as AgentScope] : []),
   ];
   const canPair = agent || mint;
+  const words = IS_EXTENSION ? cliHereWords(from) : pairWords(from, { phone: true, signIn: true, cli: true });
   const numberField = (
     label: string,
     value: number,
@@ -78,7 +84,7 @@ export const CliPairConfirm = ({
           step={step}
           value={value}
           onChange={(e) => set(Number(e.target.value))}
-          className="w-full bg-transparent py-2 text-sm text-white outline-none border-0"
+          className="w-full bg-transparent py-1.5 text-sm text-white outline-none border-0"
         />
       </span>
     </label>
@@ -88,7 +94,7 @@ export const CliPairConfirm = ({
     <button
       type="button"
       onClick={() => set(!on)}
-      className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left border-0"
+      className="flex w-full items-center gap-3 rounded-xl px-3 py-1.5 text-left border-0"
       style={{ background: PANEL }}
     >
       <span
@@ -99,7 +105,7 @@ export const CliPairConfirm = ({
       </span>
       <span className="flex-1">
         <span className="block text-sm font-semibold text-white">{label}</span>
-        <span className="block text-xs" style={{ color: MUTED }}>
+        <span className="block text-xs leading-tight" style={{ color: MUTED }}>
           {hint}
         </span>
       </span>
@@ -107,123 +113,95 @@ export const CliPairConfirm = ({
   );
 
   return (
-    <div className="mt-6 flex flex-col items-center text-center">
-      <span
-        className="grid h-14 w-14 place-items-center rounded-2xl"
-        style={{ background: 'rgb(var(--bw-accent-rgb) / 0.12)' }}
-      >
-        <Terminal size={28} color={GOLD} />
-      </span>
-      <p className="mt-4 text-xl font-bold text-white">Pair the {APP_NAME} CLI</p>
-      <p className="mt-1 break-all font-mono text-sm text-white">{originHost(origin)}</p>
-      <p className="mt-1 text-sm" style={{ color: MUTED }}>
-        A program on a computer (CLI or an AI agent through MCP)
-      </p>
-      <p className="mt-3 text-sm font-semibold" style={{ color: 'var(--bw-lt-danger, #FDA29B)' }}>
-        Only pair if you just ran <span className="font-mono">bwalletx login</span> on your own computer. Any program
-        can call itself the CLI; a website or a stranger asking you to scan this is a scam.
-      </p>
-      <p className="mt-5 text-sm" style={{ color: MUTED }}>
-        Does the terminal show this code?
-      </p>
-      <p
-        className={`mt-2 whitespace-nowrap font-mono font-bold ${code.length > 4 ? 'text-3xl tracking-[0.15em]' : 'text-4xl tracking-[0.3em]'}`}
-        style={{ color: GOLD }}
-        data-testid="pair-code"
-      >
-        {formatPairCode(code)}
-      </p>
-      <p className="mt-6 text-sm text-white">
-        For <b>{account?.name || 'this account'}</b> only.{' '}
-        {agent
-          ? 'Its balance is the budget; your other accounts are never touched.'
-          : 'This is not an agent account, so the CLI may only mint, within the budget below.'}
-      </p>
-      <div className="mt-4 flex w-full flex-col gap-2">
-        {toggle(true, () => {}, 'See balances, prices and activity', 'Always on')}
-        {agent &&
-          MARKET_ENABLED &&
-          market &&
-          toggle(
-            trade,
-            setTrade,
-            MARKET_ENABLED ? 'Buy tokens' : '',
-            MARKET_ENABLED
-              ? 'Within the account’s limits and its strategy’s rules, except the percent stop, which isn’t active yet'
-              : '',
-          )}
-        {agent &&
-          MARKET_ENABLED &&
-          toggle(
-            strategy,
-            setStrategy,
-            'Suggest strategies',
-            'It can only send a strategy for you to read and approve here. Nothing changes until you tap Approve',
-          )}
-        {agent && toggle(send, setSend, 'Send BSV', "To anyone, up to the account's daily cap")}
-        {toggle(mint, setMint, 'Mint NFTs', 'Photos, music, video, PDFs: signed here, within the limits below')}
-        {mint && (
-          <div className="rounded-xl px-3 py-3" style={{ background: PANEL }}>
-            <div className="flex gap-2">
-              {numberField('Most items', maxItems, setMaxItems, MAX_MINT_ITEMS, 1)}
-              {numberField('Most to spend (USD)', maxUsd, setMaxUsd, MAX_MINT_USD, 0.5, '$')}
-            </div>
-            <p className="mt-3 mb-0 text-sm font-semibold" style={{ color: GOLD }}>
-              {describeMintLimits(limits)}
-            </p>
-            <p className="mt-1 mb-0 text-xs" style={{ color: MUTED }}>
-              Network fees plus the 1% {APP_NAME} mint fee count toward it. Each mint is checked against what’s left
-              before it is signed.
-            </p>
-          </div>
-        )}
-      </div>
-      {!canPair && (
-        <p className="mt-4 text-sm" style={{ color: 'var(--bw-lt-danger, #FDA29B)' }}>
-          {/* Store wording (CTO decision 8, 16 Nov 2026): no trading in the store edition. */}
-          {MARKET_ENABLED
-            ? 'Trading and sending need an agent account (Settings › Agents). Turn on Mint NFTs to pair this account for minting only.'
-            : 'Sending needs an agent account (Settings › Agents). Turn on Mint NFTs to pair this account for minting only.'}
+    <div className="mx-auto flex min-h-0 w-full max-w-md flex-1 flex-col px-4">
+      <div className="flex min-h-0 flex-1 flex-col items-center overflow-y-auto text-center sm:flex-initial">
+        <PairWarning words={words} />
+        <p className="mb-0 mt-2 text-[13px] leading-snug" style={{ color: MUTED }}>
+          A program that says it is <span className="break-all text-white">{shownHost(originHost(origin))}</span>. For{' '}
+          <b className="text-white">{account?.name || 'this account'}</b> only.{' '}
+          {agent ? 'Its balance is the budget.' : 'Not an agent account, so it may only mint.'}
         </p>
-      )}
-      <div className="mt-4 flex w-full items-center gap-2 text-sm" style={{ color: MUTED }}>
-        Lasts
-        {[1, 7, 30].map((d) => (
-          <button
-            key={d}
-            type="button"
-            onClick={() => setDays(d)}
-            className="rounded-full px-3 py-1 text-sm font-semibold border-0"
-            style={{ background: days === d ? GOLD : PANEL, color: days === d ? '#000' : MUTED }}
-          >
-            {d === 1 ? '1 day' : `${d} days`}
-          </button>
-        ))}
-      </div>
-      <p className="mt-4 text-xs" style={{ color: MUTED }}>
-        Your keys stay on this phone: the computer asks, {APP_NAME} checks and signs. Keep {APP_NAME} open on this
-        account while it works. Disconnect any time in Settings › Paired websites.
-      </p>
-      <div className="mt-6 flex w-full gap-3">
-        <button
-          onClick={onCancel}
-          className="flex-1 rounded-xl py-3 font-semibold text-white"
-          style={{ background: PANEL }}
+        <p
+          className="mb-0 mt-1.5 flex flex-wrap items-center justify-center gap-x-2 text-[13px]"
+          style={{ color: MUTED }}
         >
-          No
-        </button>
-        <button
+          Does the terminal show
+          <span
+            className="whitespace-nowrap font-mono text-2xl font-bold leading-none tracking-[0.12em]"
+            style={{ color: GOLD }}
+            data-testid="pair-code"
+          >
+            {formatPairCode(code)}
+          </span>
+        </p>
+        <div className="mt-2 flex w-full flex-col gap-1.5">
+          <p className="m-0 text-[13px]" style={{ color: MUTED }}>
+            It can always see balances, prices and activity.
+          </p>
+          {agent &&
+            MARKET_ENABLED &&
+            market &&
+            toggle(
+              trade,
+              setTrade,
+              MARKET_ENABLED ? 'Buy tokens' : '',
+              MARKET_ENABLED ? 'Within its limits and rules. No percent stop yet' : '',
+            )}
+          {agent &&
+            MARKET_ENABLED &&
+            toggle(strategy, setStrategy, 'Suggest strategies', 'You read and approve each one here first')}
+          {agent && toggle(send, setSend, 'Send BSV', "To anyone, up to the account's daily cap")}
+          {toggle(mint, setMint, 'Mint NFTs', 'Photos, music, video, PDFs, within your limits')}
+          {mint && (
+            <div className="rounded-xl px-3 py-2" style={{ background: PANEL }}>
+              <div className="flex gap-2">
+                {numberField('Most items', maxItems, setMaxItems, MAX_MINT_ITEMS, 1)}
+                {numberField('Most to spend (USD)', maxUsd, setMaxUsd, MAX_MINT_USD, 0.5, '$')}
+              </div>
+              <p className="mb-0 mt-1.5 text-[13px] font-semibold" style={{ color: GOLD }}>
+                {describeMintLimits(limits)}, fees included
+              </p>
+            </div>
+          )}
+        </div>
+        {!canPair && (
+          <p className="mt-4 text-sm" style={{ color: 'var(--bw-lt-danger, #FDA29B)' }}>
+            {/* Store wording (CTO decision 8, 16 Nov 2026): no trading in the store edition. */}
+            {MARKET_ENABLED
+              ? 'Trading and sending need an agent account (Settings › Agents). Turn on Mint NFTs to pair this account for minting only.'
+              : 'Sending needs an agent account (Settings › Agents). Turn on Mint NFTs to pair this account for minting only.'}
+          </p>
+        )}
+        <div className="mt-2 flex w-full items-center gap-2 text-sm" style={{ color: MUTED }}>
+          Lasts
+          {[1, 7, 30].map((d) => (
+            <button
+              key={d}
+              type="button"
+              onClick={() => setDays(d)}
+              className="rounded-full border-0 px-3 py-1 text-sm font-semibold"
+              style={{ background: days === d ? GOLD : PANEL, color: days === d ? '#000' : MUTED }}
+            >
+              {d === 1 ? '1 day' : `${d} days`}
+            </button>
+          ))}
+        </div>
+        <p className="mb-0 mt-2 text-[12px] leading-snug" style={{ color: MUTED }}>
+          Your keys stay here. Keep {APP_NAME} open while it works. Disconnect any time in Settings › Paired websites.
+        </p>
+      </div>
+      <div className="pt-2" style={{ paddingBottom: 'max(env(safe-area-inset-bottom), 12px)' }}>
+        <PairButtons
+          words={words}
+          onStop={onCancel}
           disabled={!canPair || !id}
-          onClick={() =>
+          onYes={() =>
             onConnect(
               makeGrant(id!, account?.name || 'Agent account', scopes, days, Date.now(), mint ? limits : undefined),
             )
           }
-          className="flex-1 rounded-xl py-3 font-bold"
-          style={{ background: GOLD, color: '#000', opacity: canPair ? 1 : 0.4 }}
-        >
-          Yes, pair
-        </button>
+          yesTestId="pair-yes"
+        />
       </div>
     </div>
   );

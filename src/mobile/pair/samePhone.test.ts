@@ -22,6 +22,8 @@ import {
   signPairProofV2,
   type PairLink,
 } from '../../pair/protocol';
+import type { PairSource } from './pairWords';
+import { answerLogin, currentLogin, loginMessage, LOGIN_PROTOCOL_NAME } from './pairLogin';
 import { keepGlobals, stubGlobals } from '../../testing/stubGlobals';
 
 class FakeWS {
@@ -97,7 +99,7 @@ const chan = () => `SAME${String(++n).padStart(18, 'A')}`;
 const loginFields = (ms = 120_000) => ({ ln: `nonce_${n}_abcdef`, lx: new Date(Date.now() + ms).toISOString() });
 
 /** Scan a same-phone link (ret, rid; `extra` adds ln/lx) and get the Connect card up. `proven`: signed s2. */
-const card = async (extra: Partial<PairLink> = {}, same = true, proven = false) => {
+const card = async (extra: Partial<PairLink> = {}, same = true, proven = false, source?: PairSource) => {
   const site = PrivateKey.fromRandom();
   const link: PairLink = {
     v: PAIR_VERSION,
@@ -110,7 +112,7 @@ const card = async (extra: Partial<PairLink> = {}, same = true, proven = false) 
     ...extra,
   };
   if (proven) link.s2 = signPairProofV2({ ...link, ret: link.ret!, rid: link.rid! }, originKey);
-  const pending = sessions.beginPairing(pairUrl(link));
+  const pending = sessions.beginPairing(pairUrl(link), { source });
   const ws = FakeWS.all.at(-1)!;
   ws.deliver({ t: 'relay', verifiedOrigin: HOST });
   const p = await pending;
@@ -274,7 +276,7 @@ describe('same phone: sign in with Connect, and go back', () => {
   test('the sign-in card names the account that will sign in (review 22 Nov, 5)', async () => {
     mem.set(`bwallet.name.${ROOT_ACCOUNT}`, 'b0asex');
     const c = await card(loginFields(), true, true);
-    expect(c.p.signInAs).toBe('$b0asex');
+    expect(c.p.signInAs).toBe('b0asex');
     mem.delete(`bwallet.name.${ROOT_ACCOUNT}`);
   });
 
@@ -395,5 +397,107 @@ describe('same phone: sign in with Connect, and go back', () => {
 
   afterAll(() => {
     for (const s of sessions.pairedSites()) sessions.forget(s.c, false);
+  });
+});
+
+describe('whose screen the code was on', () => {
+  test('a page here that opened the wallet by link is this phone; the same link read by the camera is not', async () => {
+    expect((await card(loginFields(), true, false, 'link')).p).toMatchObject({ from: 'thisDevice', signIn: true });
+    const c = await card(loginFields(), true, false, 'camera');
+    // It asked to be returned to and to sign in on the card: a scanned code gets neither.
+    expect(c.p).toMatchObject({ from: 'cameraOdd', signIn: false, returnPlan: null });
+    expect(c.p.takeReturn()).toBeNull();
+    // Another computer isn't asleep behind the wallet: when it goes, the card goes.
+    c.ws.deliver({ t: 'relay', peer: 'left', role: 'site' });
+    await until(() => c.gone() === 1);
+    expect(c.gone()).toBe(1);
+  });
+  test('scanned, opened from a link without a return, pasted; nothing said counts as a link', async () => {
+    for (const source of ['camera', 'link', 'paste'] as const)
+      expect((await card({}, false, false, source)).p.from).toBe(source);
+    expect((await card({}, true, false, 'paste')).p.from).toBe('paste');
+    expect((await card({}, false)).p.from).toBe('link');
+  });
+  test("the address shown is the relay's, and a code that names another site is refused without repeating its text", async () => {
+    const link = {
+      v: PAIR_VERSION,
+      r: 'relay.bwallet.space',
+      c: chan(),
+      k: PrivateKey.fromRandom().toPublicKey().toString(),
+    };
+    const pending = sessions.beginPairing(
+      pairUrl({ ...link, o: 'https://named.example', e: Math.floor(Date.now() / 1000) + 120 }),
+      { source: 'camera' },
+    );
+    FakeWS.all.at(-1)!.deliver({ t: 'relay', verifiedOrigin: HOST });
+    const m = await pending.then(
+      () => '',
+      (e: Error) => e.message,
+    );
+    expect(m).toContain(HOST);
+    expect(m).not.toContain('named.example');
+  });
+  test('every scan has its own new key, also of the same code; only a stored pairing uses its key again', async () => {
+    const fixed = { c: chan(), k: PrivateKey.fromRandom().toPublicKey().toString() };
+    const a = await card(fixed, false, false, 'camera');
+    const b = await card(fixed, false, false, 'camera');
+    expect(a.hello.k).not.toBe(b.hello.k);
+    expect(a.p.code === b.p.code && a.hello.k === b.hello.k).toBe(false);
+    await b.p.confirm();
+    const stored = JSON.parse(mem.get('bwallet.pair.sessions')!) as { c: string; phoneKey: string; from?: string }[];
+    const s = stored.find((x) => x.c === fixed.c)!;
+    expect(PrivateKey.fromHex(s.phoneKey).toPublicKey().toString()).toBe(b.hello.k);
+    expect(s.from).toBe('camera');
+    // Back from the background: the stored key, the same one, and no card.
+    const n0 = FakeWS.all.length;
+    b.ws.close();
+    sessions.onPairVisibility();
+    await until(() => FakeWS.all.length > n0);
+    const again = FakeWS.all.find((w, i) => i >= n0 && w.url.includes(fixed.c))!;
+    again.onopen?.();
+    again.deliver({ t: 'relay', verifiedOrigin: HOST });
+    again.deliver({ t: 'relay', peer: 'joined', role: 'site' });
+    await until(() => again.sent.some((x) => x.includes('"hello"')));
+    expect((JSON.parse(again.sent.find((x) => x.includes('"hello"'))!) as { k: string }).k).toBe(b.hello.k);
+    sessions.forget(fixed.c, false);
+  });
+});
+
+describe('Stop on the sign-in sheet', () => {
+  /** The site's sign-in request over the relay, as it comes after Connect. */
+  const ask = async (c: Awaited<ReturnType<typeof card>>) => {
+    const { ln, lx } = loginFields();
+    const params = {
+      protocolID: [2, LOGIN_PROTOCOL_NAME],
+      keyID: ln,
+      counterparty: 'anyone',
+      data: Utils.toArray(loginMessage(HOST, ln, lx), 'utf8'),
+    };
+    c.ws.deliver(await c.siteSealer.seal({ t: 'req', id: `login${n}`, action: 'createSignature', params }));
+    await until(() => !!currentLogin());
+    return currentLogin()!;
+  };
+  test('for another computer it says No to the site, ends the pairing and tells the site so', async () => {
+    const c = await card({}, false, false, 'camera');
+    await c.p.confirm();
+    expect(await ask(c)).toMatchObject({ from: 'camera', origin: HOST });
+    answerLogin(false);
+    const msgs = await sealedOnce(c, 'close');
+    expect(msgs.map((m) => m?.t)).toEqual(['ready', 'res', 'close']);
+    expect((msgs[1] as { error?: { code: string } }).error?.code).toBe('ERR_PERMISSION_DENIED');
+    await until(() => c.ws.readyState === 3);
+    expect(c.ws.readyState).toBe(3);
+    expect(sessions.pairedSites().some((s) => s.c === c.link.c)).toBe(false);
+  });
+  test('for a page on this phone it is only a No: the pairing stays', async () => {
+    const c = await card({}, true, false, 'link');
+    await c.p.confirm();
+    expect(await ask(c)).toMatchObject({ from: 'thisDevice' });
+    answerLogin(false);
+    const msgs = await sealedOnce(c, 'res');
+    await settle();
+    expect(msgs.some((m) => m?.t === 'close')).toBe(false);
+    expect(sessions.pairedSites().some((s) => s.c === c.link.c)).toBe(true);
+    sessions.forget(c.link.c, false);
   });
 });
