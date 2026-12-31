@@ -108,7 +108,7 @@ test('no payment to the message boxes is made because they ask for one', async (
       pay({ description: `Payment for request to ${o}/listMessages`, labels: ['brc105 x'] }),
     ).rejects.toThrow();
   expect(paid).toBe(0);
-  await pay({ description: 'Payment for request to https://api.example/x', labels: ['brc105 x'] });
+  await pay({ description: 'Payment for request to https://api.example/x' });
   expect(paid).toBe(1);
 });
 

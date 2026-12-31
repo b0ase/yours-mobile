@@ -56,6 +56,8 @@ const FORK_PINS: Record<string, string> = {
   '@1sat/utils@~0.0': '0.0.42',
   '@1sat/wallet-browser@~0.0': '0.0.106',
   '@1sat/wallet@~0.0': '0.0.120',
+  // Library update, step 1: SDK 4, also for packages that still ask for 2 (@mnee/ts-sdk keeps its own 2.1.4).
+  '@bsv/sdk@^2': '4.2.1',
   // Dependabot alerts, 17 Dec 2026 (PR #713).
   '@better-auth/core>zod@^4': '4.6.6',
   '@better-auth/oauth-provider>zod@^4': '4.6.6',

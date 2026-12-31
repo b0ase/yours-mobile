@@ -50,7 +50,7 @@ overrides:
   '@bopen-io/templates@^1': '1.2.3'
   '@bsv/authsocket-client@^2': '2.1.7'
   '@bsv/message-box-client@^2': '2.5.4'
-  '@bsv/sdk@^2': '2.8.11'
+  '@bsv/sdk@^2': '4.2.1'
   '@cto.af/wtf8@~0.0': '0.0.6'
   '@esbuild/aix-ppc64@~0.28': '0.28.2'
   '@esbuild/android-arm64@~0.28': '0.28.2'
