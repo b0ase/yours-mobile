@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test';
+import { describe, expect, it, jest } from 'bun:test';
 import {
   FETCH_TIMEOUT_MS,
   LOGO_MAX_BYTES,
@@ -159,14 +159,39 @@ describe('fetchConnectTheme', () => {
   });
 
   it('gives up after the timeout', async () => {
-    const hang = ((_u: string, init?: RequestInit) =>
-      new Promise((_r, reject) =>
-        init?.signal?.addEventListener('abort', () => reject(new Error('aborted'))),
-      )) as unknown as typeof fetch;
-    const t0 = Date.now();
-    expect(await fetchConnectTheme(O, hang)).toBeNull();
-    expect(Date.now() - t0).toBeGreaterThanOrEqual(FETCH_TIMEOUT_MS - 50);
-  }, 15000);
+    // Each file is asked in turn (theme, then bapp.json), and each gets the full timeout. The clock is moved by
+    // hand, so the test proves the exact limit without waiting for it.
+    const asked: string[] = [];
+    const hang = ((u: string, init?: RequestInit) => {
+      asked.push(u);
+      return new Promise((_r, reject) => init?.signal?.addEventListener('abort', () => reject(new Error('aborted'))));
+    }) as unknown as typeof fetch;
+    const settle = async () => {
+      for (let i = 0; i < 50; i++) await Promise.resolve();
+    };
+    jest.useFakeTimers();
+    try {
+      let done = false;
+      const got = fetchConnectTheme(O, hang).finally(() => (done = true));
+      await settle();
+      expect(asked).toEqual([`${O}/.well-known/bwalletx-theme.json`]);
+      jest.advanceTimersByTime(FETCH_TIMEOUT_MS - 1);
+      await settle();
+      expect(asked.length).toBe(1); // not given up yet
+      jest.advanceTimersByTime(1);
+      await settle();
+      expect(asked).toEqual([`${O}/.well-known/bwalletx-theme.json`, `${O}/.well-known/bapp.json`]);
+      jest.advanceTimersByTime(FETCH_TIMEOUT_MS - 1);
+      await settle();
+      expect(done).toBe(false);
+      jest.advanceTimersByTime(1);
+      await settle();
+      expect(done).toBe(true);
+      expect(await got).toBeNull();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });
 
 describe('connected origins, cache and switches', () => {
