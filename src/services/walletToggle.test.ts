@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, jest, test } from 'bun:test';
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
 import { attachOpenWallet } from '../openWalletPage';
@@ -17,6 +17,25 @@ import { CONNECTED_SITES_KEY, ConnectedSites, isConnectedNow, isIdentityGrant } 
 import { CLOSINGS_PER_MINUTE, STAYS_ANSWER_MS, WalletToggle, type ToggleWalletDeps } from './walletToggle';
 
 const nap = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// Chrome's and the wallet's own waits (a page's 0.9 s "still here", the 2 s slide, the 2.6 s answer) run on a fake clock,
+// moved on 1 ms at a time between real turns of the event loop: the same events in the same order, without the seconds
+// of real waiting (this file took over 30 s). Date.now and performance.now follow it. Put back after every test.
+let pump = 0;
+beforeEach(() => {
+  jest.useFakeTimers();
+  const mine = ++pump;
+  const tick = () => {
+    if (pump !== mine) return;
+    jest.advanceTimersByTime(1);
+    setImmediate(tick);
+  };
+  setImmediate(tick);
+});
+afterEach(() => {
+  pump++;
+  jest.useRealTimers();
+});
 const URL_ = 'chrome-extension://abc/index.html';
 
 /**
