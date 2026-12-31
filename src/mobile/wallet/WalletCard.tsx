@@ -974,7 +974,7 @@ class WalletCardBoundary extends Component<
         <div className="bw-wcard" role="group" aria-label="Wallet balance">
           <div className="bw-wcard-face bw-wcard-front">
             <div className="bw-wcard-centre">
-              <span className="bw-wcard-usd">{Number.isFinite(usd) ? `$${usd.toFixed(2)}` : '—'}</span>
+              <span className="bw-wcard-usd">{currencyLine(usd)}</span>
               <span className="bw-wcard-sats">{Number.isFinite(sats) ? cardBsvLine(sats) : ''}</span>
               <button
                 type="button"

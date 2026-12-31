@@ -36,8 +36,14 @@ describe('wallet card text', () => {
     expect(bsvPriceLine(0.0123)).toBe('0.000000000123 BSV');
     expect(bsvPriceLine(1234)).toBe('0.0000123 BSV');
     expect(bsvPriceLine(0)).toBe('0 BSV');
-    expect(currencyLine(0.004)).toBe('under $0.01');
-    expect(currencyLine(0.0000001)).toBe('under $0.01');
+    expect(currencyLine(0.004)).toBe('<$0.01');
+    expect(currencyLine(0.0000001)).toBe('<$0.01');
+    expect(currencyLine(0.007)).toBe('$0.007');
+    expect(currencyLine(NaN)).toBe('—');
+    expect(cardBsvLine(NaN)).toBe('—');
+    expect(cardBsvLine(Infinity)).toBe('—');
+    expect(signedBsvLine(NaN)).toBe('—');
+    expect(bsvPriceLine(NaN)).toBe('—');
     expect(currencyLine(0)).toBe('$0.00');
     expect(currencyLine(12.5)).toBe('$12.50');
   });
