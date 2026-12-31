@@ -45,6 +45,17 @@ export const protocolHash = (p: Protocol): number => {
 
 const RAW_HASH_REFUSED = new Set(NO_RAW_HASH.map(key));
 
+/**
+ * Reserved at its own level only. BRC-77 signs messages under this name at level 2, a public standard any app
+ * may ask for (on a sheet each time); the wallet's identity signatures use the same name at level 1.
+ */
+export const LEVEL_SPECIFIC = 'message signing';
+const LEVELS = [0, 1, 2] as const;
+/** One of the wallet's own names, whichever level it is asked at (the level is part of the key, not of whose it is). */
+const isReservedName = (p: Protocol): boolean =>
+  RESERVED_HASHES.has(protocolHash(p)) ||
+  (p[1].trim().toLowerCase() !== LEVEL_SPECIFIC && LEVELS.some((l) => RESERVED_HASHES.has(protocolHash([l, p[1]]))));
+
 const asProtocol = (p: unknown): Protocol | null =>
   Array.isArray(p) && p.length === 2 && typeof p[0] === 'number' && typeof p[1] === 'string' ? [p[0], p[1]] : null;
 
@@ -58,7 +69,7 @@ export const isAdminProtocolName = (name: string): boolean => name.trim().toLowe
 
 export const isReservedProtocol = (protocolID: unknown): boolean => {
   const p = asProtocol(protocolID);
-  return !!p && (isAdminProtocolName(p[1]) || RESERVED_HASHES.has(protocolHash(p)));
+  return !!p && (isAdminProtocolName(p[1]) || isReservedName(p));
 };
 
 export const RESERVED_REFUSAL = `This protocol is reserved for ${APP_NAME} itself`;

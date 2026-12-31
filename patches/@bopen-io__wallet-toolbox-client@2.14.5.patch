@@ -1,5 +1,5 @@
 diff --git a/out/index.client.cjs b/out/index.client.cjs
-index af2c513..5039cf8 100644
+index af2c513..10f1310 100644
 --- a/out/index.client.cjs
 +++ b/out/index.client.cjs
 @@ -1411,6 +1411,88 @@ var ScriptTemplateBRC29 = class {
@@ -237,7 +237,7 @@ index af2c513..5039cf8 100644
  			spendable: true,
  			...specOp?.managedChangeOnly ? managedChangeOutputFields : {}
  		},
-@@ -20029,6 +20157,38 @@ async function scanCursor(cursor, since, offset, limit, matches, accept, next) {
+@@ -20029,7 +20157,101 @@ async function scanCursor(cursor, since, offset, limit, matches, accept, next) {
  * This class implements the `StorageProvider` interface using IndexedDB,
  * via the promises wrapper package `idb`.
  */
@@ -249,43 +249,106 @@ index af2c513..5039cf8 100644
 +* is closed again with nothing changed, and the caller gets one plain message.
 +*/
 +const bwxNewerDatabaseMessage = "This wallet was last used by a newer version of the app. Update the app to open it. Nothing was changed.";
-+async function bwxOpenWalletDb(name, stores, upgrade) {
++/** Version 7, store by store: "name:keyPath:auto:index(keyPath unique multi),…". Version 6 is this without "height". */
++const bwxVersion7Layout = [
++	"action_batch_blobs:actionBatchId+digest::actionBatchId(actionBatchId)",
++	"action_batch_outputs:outputId::actionBatchId(actionBatchId)",
++	"action_batches:actionBatchId:auto:expiresAt(expiresAt),userId(userId),userId_batchId(userId+batchId unique)",
++	"certificate_fields:certificateId+fieldName::certificateId(certificateId),userId(userId)",
++	"certificates:certificateId:auto:userId(userId),userId_type_certifier_serialNumber(userId+type+certifier+serialNumber unique)",
++	"commissions:commissionId:auto:transactionId(transactionId unique),userId(userId)",
++	"monitor_events:id:auto:",
++	"output_baskets:basketId:auto:name_userId(name+userId unique),userId(userId)",
++	"output_tags:outputTagId:auto:tag_userId(tag+userId unique),userId(userId)",
++	"output_tags_map:outputTagId+outputId::outputId(outputId),outputTagId(outputTagId)",
++	"outputs:outputId:auto:basketId(basketId),spentBy(spentBy),transactionId(transactionId),transactionId_vout_userId(transactionId+vout+userId unique),txid_vout_userId(txid+vout+userId unique),userId(userId),userId_basketId(userId+basketId)",
++	"proven_tx_reqs:provenTxReqId:auto:batch(batch),provenTxId(provenTxId),status(status),txid(txid unique)",
++	"proven_txs:provenTxId:auto:height(height),txid(txid unique)",
++	"settings:storageIdentityKey::",
++	"sync_states:syncStateId:auto:refNum(refNum unique),status(status),userId(userId)",
++	"transactions:transactionId:auto:noSendExpiryReclaimTxid(noSendExpiryReclaimTxid),noSendExpiryState(noSendExpiryState),provenTxId(provenTxId),reference(reference unique),status(status),status_userId(status+userId),txid_userId(txid+userId),userId(userId)",
++	"tx_labels:txLabelId:auto:label_userId(label+userId unique),userId(userId)",
++	"tx_labels_map:txLabelId+transactionId::transactionId(transactionId),txLabelId(txLabelId)",
++	"users:userId:auto:identityKey(identityKey unique)"
++];
++function bwxLayout(db) {
++	const names = [...db.objectStoreNames].sort();
++	const transaction = db.transaction(names);
++	const path = (keyPath) => keyPath == null ? "" : Array.isArray(keyPath) ? keyPath.join("+") : keyPath;
++	return names.map((name) => {
++		const store = transaction.objectStore(name);
++		const indexes = [...store.indexNames].sort().map((index) => {
++			const { keyPath, unique, multiEntry } = store.index(index);
++			return `${index}(${path(keyPath)}${unique ? " unique" : ""}${multiEntry ? " multi" : ""})`;
++		});
++		return `${name}:${path(store.keyPath)}:${store.autoIncrement ? "auto" : ""}:${indexes.join(",")}`;
++	});
++}
++function bwxIsVersion7Layout(db) {
++	if (db.objectStoreNames.length === 0) return false;
++	const found = bwxLayout(db);
++	return found.length === bwxVersion7Layout.length && found.every((store, i) => store === bwxVersion7Layout[i]);
++}
++/** Lets a newer app raise the version while this one has the database open: this one lets go. A delete still waits. */
++const bwxLetGo = (_version, wanted, event) => {
++	if (wanted !== null) event.target.close();
++};
++/** Version 7 only: never makes one, never raises one. */
++const bwxOpenVersion7 = async (name) => await (0, idb.openDB)(name, 7, {
++	upgrade(_db, _oldVersion, _newVersion, transaction) {
++		transaction.done.catch(() => void 0);
++		transaction.abort();
++	},
++	blocking: bwxLetGo
++});
++/** Is there a database here that this app can't open? Looks only. Undefined when the browser can't say. */
++async function bwxDatabaseIsNewer(name) {
++	if (typeof indexedDB === "undefined" || typeof indexedDB.databases !== "function") return void 0;
++	const version = (await indexedDB.databases()).find((db) => db.name === name)?.version ?? 0;
++	if (version !== 7) return version > 7;
++	const db = await bwxOpenVersion7(name);
 +	try {
-+		return await (0, idb.openDB)(name, 6, { upgrade });
++		return !bwxIsVersion7Layout(db);
++	} finally {
++		db.close();
++	}
++}
++async function bwxOpenWalletDb(name, upgrade) {
++	try {
++		return await (0, idb.openDB)(name, 6, { upgrade, blocking: bwxLetGo });
 +	} catch (error) {
 +		if (error?.name !== "VersionError") throw error;
 +	}
 +	let db;
 +	try {
-+		db = await (0, idb.openDB)(name, 7, { upgrade(_db, _oldVersion, _newVersion, transaction) {
-+			transaction.done.catch(() => void 0);
-+			transaction.abort(); /* never make or raise a version 7 here */
-+		} });
++		db = await bwxOpenVersion7(name);
 +	} catch (error) {
 +		if (error?.name !== "VersionError") throw error;
 +		throw new WERR_INVALID_OPERATION(bwxNewerDatabaseMessage);
 +	}
-+	const expected = [...stores, "settings"].sort();
-+	const found = [...db.objectStoreNames].sort();
-+	const known = found.length === expected.length && found.every((store, i) => store === expected[i]) && db.transaction("proven_txs").store.indexNames.contains("height");
-+	if (known) return db;
++	if (bwxIsVersion7Layout(db)) return db;
 +	db.close();
 +	throw new WERR_INVALID_OPERATION(bwxNewerDatabaseMessage);
 +}
 +//#endregion
  var StorageIdb = class extends StorageProvider {
++	/** bWalletX: is there a wallet database here that this app can't open? See bwxDatabaseIsNewer. */
++	static async bwxDatabaseIsNewer(name) {
++		return await bwxDatabaseIsNewer(name);
++	}
  	dbName;
  	db;
-@@ -20107,7 +20267,7 @@ var StorageIdb = class extends StorageProvider {
+ 	managedChangeDefaultsMigrated = false;
+@@ -20107,7 +20329,7 @@ var StorageIdb = class extends StorageProvider {
  	async initDB(storageName, storageIdentityKey) {
  		const chain = this.chain;
  		const maxOutputScript = 1024;
 -		return await (0, idb.openDB)(this.dbName, 6, { upgrade(db, _oldVersion, _newVersion, transaction) {
-+		return await bwxOpenWalletDb(this.dbName, this.allStores, (db, _oldVersion, _newVersion, transaction) => {
++		return await bwxOpenWalletDb(this.dbName, (db, _oldVersion, _newVersion, transaction) => {
  			upgradeAllStoresV1(db);
  			upgradeActionBatchStoresV2(db);
  			const transactions = transaction.objectStore("transactions");
-@@ -20135,7 +20295,7 @@ var StorageIdb = class extends StorageProvider {
+@@ -20135,7 +20357,7 @@ var StorageIdb = class extends StorageProvider {
  				};
  				settings.put(s);
  			}
@@ -294,7 +357,7 @@ index af2c513..5039cf8 100644
  	}
  	async migrateManagedChangeDefaults(db) {
  		if (this.managedChangeDefaultsMigrated) return;
-@@ -20203,7 +20363,7 @@ var StorageIdb = class extends StorageProvider {
+@@ -20203,7 +20425,7 @@ var StorageIdb = class extends StorageProvider {
  			const reservationStore = dbTrx.objectStore("action_batch_outputs");
  			if (reservationStore.get == null) throw new WERR_INTERNAL("IndexedDB action_batch_outputs store does not support get");
  			const outputs = [];
@@ -303,7 +366,7 @@ index af2c513..5039cf8 100644
  			const output = selectCanonicalChange(outputs, targetSatoshis, exactSatoshis);
  			if (output != null) {
  				await this.updateOutput(output.outputId, {
-@@ -38451,10 +38611,19 @@ var Monitor = class Monitor {
+@@ -38451,10 +38673,19 @@ var Monitor = class Monitor {
  	async runOnce() {
  		await this.ensureEventSubscriptions();
  		await this.setupTasksOnce();
@@ -324,7 +387,7 @@ index af2c513..5039cf8 100644
  	* Best-effort attempt to (re)register the optional Chaintracks header/reorg
  	* push subscriptions ahead of this scheduler tick.
  	*
-@@ -38514,6 +38683,7 @@ var Monitor = class Monitor {
+@@ -38514,6 +38745,7 @@ var Monitor = class Monitor {
  		const tasks = [];
  		const now = Date.now();
  		for (const task of this._tasks) try {
@@ -332,7 +395,7 @@ index af2c513..5039cf8 100644
  			if (task.trigger(now).run) tasks.push(task);
  		} catch (error_) {
  			await this.logTaskError(task, "trigger", "error0", error_);
-@@ -38522,7 +38692,7 @@ var Monitor = class Monitor {
+@@ -38522,7 +38754,7 @@ var Monitor = class Monitor {
  	}
  	async runScheduledTask(task) {
  		try {
@@ -341,7 +404,7 @@ index af2c513..5039cf8 100644
  			const log = await task.runTask();
  			if (log.length === 0) return;
  			const details = task.name === "MonitorCallHistory" ? "..." : safeDiagnostic(log, 1024);
-@@ -38567,6 +38737,13 @@ var Monitor = class Monitor {
+@@ -38567,6 +38799,13 @@ var Monitor = class Monitor {
  	async logEvent(event, details) {
  		if (typeof event !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/.test(event)) throw new WERR_INVALID_PARAMETER("event", "a bounded control-free monitor event name");
  		const boundedDetails = details == null ? void 0 : safeDiagnostic(details, 8192);
@@ -356,7 +419,7 @@ index af2c513..5039cf8 100644
  			await sp.insertMonitorEvent({
  				created_at: /* @__PURE__ */ new Date(),
 diff --git a/out/index.client.mjs b/out/index.client.mjs
-index 5d9233e..9783210 100644
+index 5d9233e..2955567 100644
 --- a/out/index.client.mjs
 +++ b/out/index.client.mjs
 @@ -1,7 +1,7 @@
@@ -603,7 +666,7 @@ index 5d9233e..9783210 100644
  			spendable: true,
  			...specOp?.managedChangeOnly ? managedChangeOutputFields : {}
  		},
-@@ -19994,6 +20122,38 @@ async function scanCursor(cursor, since, offset, limit, matches, accept, next) {
+@@ -19994,7 +20122,101 @@ async function scanCursor(cursor, since, offset, limit, matches, accept, next) {
  * This class implements the `StorageProvider` interface using IndexedDB,
  * via the promises wrapper package `idb`.
  */
@@ -615,43 +678,106 @@ index 5d9233e..9783210 100644
 +* is closed again with nothing changed, and the caller gets one plain message.
 +*/
 +const bwxNewerDatabaseMessage = "This wallet was last used by a newer version of the app. Update the app to open it. Nothing was changed.";
-+async function bwxOpenWalletDb(name, stores, upgrade) {
++/** Version 7, store by store: "name:keyPath:auto:index(keyPath unique multi),…". Version 6 is this without "height". */
++const bwxVersion7Layout = [
++	"action_batch_blobs:actionBatchId+digest::actionBatchId(actionBatchId)",
++	"action_batch_outputs:outputId::actionBatchId(actionBatchId)",
++	"action_batches:actionBatchId:auto:expiresAt(expiresAt),userId(userId),userId_batchId(userId+batchId unique)",
++	"certificate_fields:certificateId+fieldName::certificateId(certificateId),userId(userId)",
++	"certificates:certificateId:auto:userId(userId),userId_type_certifier_serialNumber(userId+type+certifier+serialNumber unique)",
++	"commissions:commissionId:auto:transactionId(transactionId unique),userId(userId)",
++	"monitor_events:id:auto:",
++	"output_baskets:basketId:auto:name_userId(name+userId unique),userId(userId)",
++	"output_tags:outputTagId:auto:tag_userId(tag+userId unique),userId(userId)",
++	"output_tags_map:outputTagId+outputId::outputId(outputId),outputTagId(outputTagId)",
++	"outputs:outputId:auto:basketId(basketId),spentBy(spentBy),transactionId(transactionId),transactionId_vout_userId(transactionId+vout+userId unique),txid_vout_userId(txid+vout+userId unique),userId(userId),userId_basketId(userId+basketId)",
++	"proven_tx_reqs:provenTxReqId:auto:batch(batch),provenTxId(provenTxId),status(status),txid(txid unique)",
++	"proven_txs:provenTxId:auto:height(height),txid(txid unique)",
++	"settings:storageIdentityKey::",
++	"sync_states:syncStateId:auto:refNum(refNum unique),status(status),userId(userId)",
++	"transactions:transactionId:auto:noSendExpiryReclaimTxid(noSendExpiryReclaimTxid),noSendExpiryState(noSendExpiryState),provenTxId(provenTxId),reference(reference unique),status(status),status_userId(status+userId),txid_userId(txid+userId),userId(userId)",
++	"tx_labels:txLabelId:auto:label_userId(label+userId unique),userId(userId)",
++	"tx_labels_map:txLabelId+transactionId::transactionId(transactionId),txLabelId(txLabelId)",
++	"users:userId:auto:identityKey(identityKey unique)"
++];
++function bwxLayout(db) {
++	const names = [...db.objectStoreNames].sort();
++	const transaction = db.transaction(names);
++	const path = (keyPath) => keyPath == null ? "" : Array.isArray(keyPath) ? keyPath.join("+") : keyPath;
++	return names.map((name) => {
++		const store = transaction.objectStore(name);
++		const indexes = [...store.indexNames].sort().map((index) => {
++			const { keyPath, unique, multiEntry } = store.index(index);
++			return `${index}(${path(keyPath)}${unique ? " unique" : ""}${multiEntry ? " multi" : ""})`;
++		});
++		return `${name}:${path(store.keyPath)}:${store.autoIncrement ? "auto" : ""}:${indexes.join(",")}`;
++	});
++}
++function bwxIsVersion7Layout(db) {
++	if (db.objectStoreNames.length === 0) return false;
++	const found = bwxLayout(db);
++	return found.length === bwxVersion7Layout.length && found.every((store, i) => store === bwxVersion7Layout[i]);
++}
++/** Lets a newer app raise the version while this one has the database open: this one lets go. A delete still waits. */
++const bwxLetGo = (_version, wanted, event) => {
++	if (wanted !== null) event.target.close();
++};
++/** Version 7 only: never makes one, never raises one. */
++const bwxOpenVersion7 = async (name) => await openDB(name, 7, {
++	upgrade(_db, _oldVersion, _newVersion, transaction) {
++		transaction.done.catch(() => void 0);
++		transaction.abort();
++	},
++	blocking: bwxLetGo
++});
++/** Is there a database here that this app can't open? Looks only. Undefined when the browser can't say. */
++async function bwxDatabaseIsNewer(name) {
++	if (typeof indexedDB === "undefined" || typeof indexedDB.databases !== "function") return void 0;
++	const version = (await indexedDB.databases()).find((db) => db.name === name)?.version ?? 0;
++	if (version !== 7) return version > 7;
++	const db = await bwxOpenVersion7(name);
 +	try {
-+		return await openDB(name, 6, { upgrade });
++		return !bwxIsVersion7Layout(db);
++	} finally {
++		db.close();
++	}
++}
++async function bwxOpenWalletDb(name, upgrade) {
++	try {
++		return await openDB(name, 6, { upgrade, blocking: bwxLetGo });
 +	} catch (error) {
 +		if (error?.name !== "VersionError") throw error;
 +	}
 +	let db;
 +	try {
-+		db = await openDB(name, 7, { upgrade(_db, _oldVersion, _newVersion, transaction) {
-+			transaction.done.catch(() => void 0);
-+			transaction.abort(); /* never make or raise a version 7 here */
-+		} });
++		db = await bwxOpenVersion7(name);
 +	} catch (error) {
 +		if (error?.name !== "VersionError") throw error;
 +		throw new WERR_INVALID_OPERATION(bwxNewerDatabaseMessage);
 +	}
-+	const expected = [...stores, "settings"].sort();
-+	const found = [...db.objectStoreNames].sort();
-+	const known = found.length === expected.length && found.every((store, i) => store === expected[i]) && db.transaction("proven_txs").store.indexNames.contains("height");
-+	if (known) return db;
++	if (bwxIsVersion7Layout(db)) return db;
 +	db.close();
 +	throw new WERR_INVALID_OPERATION(bwxNewerDatabaseMessage);
 +}
 +//#endregion
  var StorageIdb = class extends StorageProvider {
++	/** bWalletX: is there a wallet database here that this app can't open? See bwxDatabaseIsNewer. */
++	static async bwxDatabaseIsNewer(name) {
++		return await bwxDatabaseIsNewer(name);
++	}
  	dbName;
  	db;
-@@ -20072,7 +20232,7 @@ var StorageIdb = class extends StorageProvider {
+ 	managedChangeDefaultsMigrated = false;
+@@ -20072,7 +20294,7 @@ var StorageIdb = class extends StorageProvider {
  	async initDB(storageName, storageIdentityKey) {
  		const chain = this.chain;
  		const maxOutputScript = 1024;
 -		return await openDB(this.dbName, 6, { upgrade(db, _oldVersion, _newVersion, transaction) {
-+		return await bwxOpenWalletDb(this.dbName, this.allStores, (db, _oldVersion, _newVersion, transaction) => {
++		return await bwxOpenWalletDb(this.dbName, (db, _oldVersion, _newVersion, transaction) => {
  			upgradeAllStoresV1(db);
  			upgradeActionBatchStoresV2(db);
  			const transactions = transaction.objectStore("transactions");
-@@ -20100,7 +20260,7 @@ var StorageIdb = class extends StorageProvider {
+@@ -20100,7 +20322,7 @@ var StorageIdb = class extends StorageProvider {
  				};
  				settings.put(s);
  			}
@@ -660,7 +786,7 @@ index 5d9233e..9783210 100644
  	}
  	async migrateManagedChangeDefaults(db) {
  		if (this.managedChangeDefaultsMigrated) return;
-@@ -20168,7 +20328,7 @@ var StorageIdb = class extends StorageProvider {
+@@ -20168,7 +20390,7 @@ var StorageIdb = class extends StorageProvider {
  			const reservationStore = dbTrx.objectStore("action_batch_outputs");
  			if (reservationStore.get == null) throw new WERR_INTERNAL("IndexedDB action_batch_outputs store does not support get");
  			const outputs = [];
@@ -669,7 +795,7 @@ index 5d9233e..9783210 100644
  			const output = selectCanonicalChange(outputs, targetSatoshis, exactSatoshis);
  			if (output != null) {
  				await this.updateOutput(output.outputId, {
-@@ -38416,10 +38576,19 @@ var Monitor = class Monitor {
+@@ -38416,10 +38638,19 @@ var Monitor = class Monitor {
  	async runOnce() {
  		await this.ensureEventSubscriptions();
  		await this.setupTasksOnce();
@@ -690,7 +816,7 @@ index 5d9233e..9783210 100644
  	* Best-effort attempt to (re)register the optional Chaintracks header/reorg
  	* push subscriptions ahead of this scheduler tick.
  	*
-@@ -38479,6 +38648,7 @@ var Monitor = class Monitor {
+@@ -38479,6 +38710,7 @@ var Monitor = class Monitor {
  		const tasks = [];
  		const now = Date.now();
  		for (const task of this._tasks) try {
@@ -698,7 +824,7 @@ index 5d9233e..9783210 100644
  			if (task.trigger(now).run) tasks.push(task);
  		} catch (error_) {
  			await this.logTaskError(task, "trigger", "error0", error_);
-@@ -38487,7 +38657,7 @@ var Monitor = class Monitor {
+@@ -38487,7 +38719,7 @@ var Monitor = class Monitor {
  	}
  	async runScheduledTask(task) {
  		try {
@@ -707,7 +833,7 @@ index 5d9233e..9783210 100644
  			const log = await task.runTask();
  			if (log.length === 0) return;
  			const details = task.name === "MonitorCallHistory" ? "..." : safeDiagnostic(log, 1024);
-@@ -38532,6 +38702,13 @@ var Monitor = class Monitor {
+@@ -38532,6 +38764,13 @@ var Monitor = class Monitor {
  	async logEvent(event, details) {
  		if (typeof event !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/.test(event)) throw new WERR_INVALID_PARAMETER("event", "a bounded control-free monitor event name");
  		const boundedDetails = details == null ? void 0 : safeDiagnostic(details, 8192);

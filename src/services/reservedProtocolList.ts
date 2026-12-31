@@ -7,7 +7,10 @@
 
 type Protocol = readonly [number, string];
 
-/** Protocols only the wallet itself may use. Default for anything the wallet derives keys under. */
+/**
+ * Protocols only the wallet itself may use. Default for anything the wallet derives keys under. The level is the one the
+ * wallet uses; the name is refused to apps at every level, except 'message signing' (reservedProtocols.ts).
+ */
 export const RESERVED_PROTOCOLS: readonly Protocol[] = [
   // Funds, ordinals, Locks, vesting, NFT ownership, deposit keys (utils/onesatKeys.ts).
   [0, 'onesat'],

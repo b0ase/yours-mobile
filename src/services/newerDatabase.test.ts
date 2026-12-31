@@ -10,8 +10,8 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { PrivateKey } from '@bsv/sdk';
 import { StorageIdb, StorageProvider } from '@bsv/wallet-toolbox-client';
-import { openDB } from 'idb';
-import { isNewerDatabase, NEWER_DATABASE_MESSAGE } from './newerDatabase';
+import { openDB, type IDBPTransaction } from 'idb';
+import { databaseIsNewer, isNewerDatabase, NEWER_DATABASE_MESSAGE } from './newerDatabase';
 
 const DB = 'wallet-toolbox-mainnet';
 const ME = PrivateKey.fromHex('22'.repeat(32)).toPublicKey().toString();
@@ -86,12 +86,15 @@ const contents = async () => {
   db.close();
   return out;
 };
+type Tx = IDBPTransaction<unknown, string[], 'versionchange'>;
+type Odd = { index?: boolean; extraStore?: boolean; change?: (tx: Tx) => void };
 /** What the next library version does on its first open. */
-const raise = async (to: number, opts: { index?: boolean; extraStore?: boolean } = {}) => {
+const raise = async (to: number, opts: Odd = {}) => {
   const db = await openDB(DB, to, {
     upgrade(d, _from, _to, tx) {
       if (opts.index !== false) tx.objectStore('proven_txs').createIndex('height', 'height');
       if (opts.extraStore) d.createObjectStore('something new');
+      opts.change?.(tx);
     },
   });
   db.close();
@@ -106,7 +109,39 @@ const refusal = async () => {
   }
 };
 
+const isNewer = () =>
+  (StorageIdb as unknown as { bwxDatabaseIsNewer: (n: string) => Promise<boolean | undefined> }).bwxDatabaseIsNewer(DB);
+
 describe('the wallet database', () => {
+  test('the lock screen can ask whether it is newer than this app, and asking changes nothing', async () => {
+    expect(await isNewer()).toBe(false);
+    expect(await indexedDB.databases()).toEqual([]);
+    for (const [to, odd, newer] of [
+      [6, {}, false],
+      [7, {}, false],
+      [7, { extraStore: true }, true],
+      [8, {}, true],
+    ] as [number, Odd, boolean][]) {
+      globalThis.indexedDB = new IDBFactory();
+      await makeWallet();
+      if (to > 6) await raise(to, odd);
+      const was = await contents();
+      expect([to, await isNewer()]).toEqual([to, newer]);
+      expect(await contents()).toEqual(was);
+    }
+  });
+
+  test.each([6, 7])('held open at %i, it lets go when a newer app wants to raise it', async (at) => {
+    await makeWallet();
+    if (at === 7) await raise(7);
+    const s = await open();
+    let blocked = false;
+    const newer = await openDB(DB, 8, { blocked: () => void (blocked = true) });
+    expect([newer.version, blocked]).toEqual([8, false]);
+    newer.close();
+    await s.destroy();
+  });
+
   test('version 6, ours: made and opened as before', async () => {
     await makeWallet();
     const was = await contents();
@@ -164,7 +199,28 @@ describe('the wallet database', () => {
   });
 
   test('a version 7 that is not the one we know: refused, nothing changes', async () => {
-    for (const odd of [{ index: false }, { extraStore: true }]) {
+    const reindex = (store: string, name: string, path: string | string[], o?: IDBIndexParameters) => (tx: Tx) => {
+      tx.objectStore(store).deleteIndex(name);
+      tx.objectStore(store).createIndex(name, path, o);
+    };
+    const odds: Odd[] = [
+      { index: false },
+      { extraStore: true },
+      // The names all match in these; one index is not what it was.
+      { change: reindex('proven_txs', 'txid', 'txid', { unique: false }) },
+      { change: reindex('outputs', 'userId_basketId', ['basketId', 'userId']) },
+      { change: reindex('users', 'identityKey', 'identityKey', { unique: true, multiEntry: true }) },
+      { change: reindex('proven_txs', 'height', 'index') },
+      { change: (tx) => void tx.objectStore('outputs').createIndex('one more', 'userId') },
+      // Same store names, another way of keying the rows.
+      {
+        change: (tx) => {
+          tx.db.deleteObjectStore('monitor_events');
+          tx.db.createObjectStore('monitor_events', { keyPath: 'id' });
+        },
+      },
+    ];
+    for (const odd of odds) {
       globalThis.indexedDB = new IDBFactory();
       await makeWallet();
       await raise(7, odd);
@@ -182,6 +238,20 @@ describe('the wallet database', () => {
     expect(db.version).toBe(8);
     db.close();
   });
+});
+
+test('the lock screen offers no removal when the database is newer; otherwise it warns as usual', async () => {
+  const say = (r: unknown) => ({ sendMessage: async () => r });
+  expect(await databaseIsNewer(say({ success: true, data: { newer: true } }))).toBe(true);
+  for (const r of [{ data: { newer: false } }, { success: false }, undefined, { data: { newer: 'yes' } }])
+    expect(await databaseIsNewer(say(r))).toBe(false);
+  expect(await databaseIsNewer({ sendMessage: () => Promise.reject(new Error('gone')) })).toBe(false);
+  expect(await databaseIsNewer({ sendMessage: () => new Promise(() => undefined) }, 5)).toBe(false);
+  const screen = readFileSync(join(import.meta.dir, '../mobile/forgot/ForgotPassword.tsx'), 'utf8');
+  const asked = screen.indexOf('await databaseIsNewer(chrome.runtime)');
+  expect(asked).toBeGreaterThan(0);
+  expect(screen.indexOf("'Remove and restore'")).toBeGreaterThan(asked);
+  expect(screen.indexOf('wipeLocalWallet({')).toBeGreaterThan(asked);
 });
 
 test('only a newer database reads as one', () => {

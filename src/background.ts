@@ -578,7 +578,8 @@ import { ADMIN_ORIGINATOR, initWallet, lastCloseSteps, openAccountStorageForBack
 import { isExtensionSender, reservedOriginatorRefusal } from './services/adminOriginator';
 import { answerFeedAuthorRelay, FEED_AUTHOR_RELAY_ACTION } from './services/feedAuthorRelay';
 import { ROOM_PLAYING_ACTION, ROOM_QUERY_ACTION, ROOM_TAB_ACTION, parseRoomPlaying, roomTabOrigin } from './mobile/chat/gameRoomLive';
-import { isNewerDatabase } from './services/newerDatabase';
+import { isNewerDatabase, NEWER_DATABASE_ACTION } from './services/newerDatabase';
+import { StorageIdb } from '@bsv/wallet-toolbox-client';
 import { isReservedBasket, RESERVED_BASKET_REFUSAL, revokeBasketGrantsForOriginator } from './services/reservedBaskets';
 import {
   isReservedLabelProtocol,
@@ -5118,6 +5119,8 @@ if (!(
       'WALLET_UNLOCKED',
       // The page reloads into another account next (mobile/account/closeForReload.ts). Wallet pages only.
       CLOSE_FOR_RELOAD_ACTION,
+      // The lock screen, before it offers to remove the wallet (services/newerDatabase.ts): read only.
+      NEWER_DATABASE_ACTION,
       // Master backup/restore
       'MASTER_BACKUP',
       'MASTER_RESTORE',
@@ -5473,6 +5476,15 @@ if (!(
           });
           return true;
         }
+        case NEWER_DATABASE_ACTION:
+          (StorageIdb as unknown as { bwxDatabaseIsNewer: (name: string) => Promise<boolean | undefined> })
+            .bwxDatabaseIsNewer('wallet-toolbox-mainnet')
+            .then((newer) => sendResponse({ type: NEWER_DATABASE_ACTION, success: true, data: { newer: newer === true } }))
+            .catch((error: Error) => {
+              console.error('[background] could not look at the database version:', error);
+              sendResponse({ type: NEWER_DATABASE_ACTION, success: false, error: error.message });
+            });
+          return true;
         case 'WALLET_UNLOCKED':
           // If wallet context already exists and has pending requests, skip reinitialization
           // to preserve active CWI operations (e.g., createAction waiting for permission)
