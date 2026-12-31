@@ -1,5 +1,14 @@
 import { executeTrackedAction, inscribe, type OneSatContext } from '@1sat/actions';
-import { Hash, PublicKey, Script, Transaction, Utils, type CreateActionArgs, type WalletInterface } from '@bsv/sdk';
+import {
+  Hash,
+  PublicKey,
+  Script,
+  Transaction,
+  Utils,
+  type CreateActionArgs,
+  type SignActionArgs,
+  type WalletInterface,
+} from '@bsv/sdk';
 import { sdk as toolboxSdk } from '@bsv/wallet-toolbox-client';
 import { assertNameToPost, NameNeededError } from '../feed/authorBinding';
 import { publish } from '../feed/feedApi';
@@ -18,6 +27,7 @@ import {
   mediaHeadScript,
   mediaRevealInlineScript,
   mediaRevealInscriptionMap,
+  mediaRevealOf,
   mediaRevealRefScript,
   parseMediaHead,
   parseMediaScript,
@@ -268,12 +278,22 @@ export const revealTag = (outpoint: string) => `reveal:${outpoint}`;
 /** Whether a private item has a public copy. Null = that couldn't be found out, so nothing may be claimed. */
 export type Revealed = boolean | null;
 
+/** What the 1Sat inscription writes as its action's description. */
+const INSCRIBED = 'Create inscription';
+/** Transactions already looked into, and what each reveals. A transaction never changes. */
+const looked = new Map<string, string | null>();
+/** Reveals of this run whose mark can't be vouched for (revealInscription). */
+const unvouched = new Set<string>();
+
 /**
- * Which private items have been made public, by the wallet's own reveal records, every page of them. A record that is
- * still going out counts as public. Null for an item whose reveal is marked failed (it may still have got out), and
- * for every item not found when the records couldn't all be read. Searched twice, as nativeSeal.findSealAction does:
- * the ordinary list leaves out what is marked failed, so those are asked for by their own label (read only: never
- * 'unfail', which rewrites their status).
+ * Which private items have been made public, by the wallet's own records, every page of them:
+ *  - what is marked as a reveal (its label and tag);
+ *  - what this wallet inscribed in public: a copy made before the mark was part of the write names the item it reveals
+ *    in its own data, whether or not its post went out and whether or not the copy is still held.
+ * Still going out counts as public. Null for an item whose reveal is marked failed (it may still have got out), and
+ * for every item not found when the records couldn't all be read. Each is searched twice, as
+ * nativeSeal.findSealAction does: the ordinary list leaves out what is marked failed, so those are asked for by their
+ * own label (read only: never 'unfail', which rewrites their status).
  */
 export async function readReveals(
   wallet: Pick<WalletInterface, 'listActions'>,
@@ -281,29 +301,76 @@ export async function readReveals(
   const PAGE = 500;
   const open = new Set<string>();
   const unsure = new Set<string>();
-  const read = async (labels: string[], to: Set<string>) => {
+  const pages = async (labels: string[], includeOutputs: boolean, each: (a: MediaAction, index: number) => void) => {
     for (let offset = 0; ; ) {
-      const r = await wallet.listActions({ labels, includeOutputs: true, limit: PAGE, offset });
-      for (const a of r.actions) {
-        // Never handed to the network.
-        if (['nosend', 'unsigned', 'nonfinal'].includes(String(a.status))) continue;
-        for (const o of a.outputs ?? [])
-          for (const t of o.tags ?? []) if (t.startsWith('reveal:')) to.add(t.slice('reveal:'.length));
-      }
+      const r = await wallet.listActions({ labels, includeOutputs, limit: PAGE, offset });
+      // Never handed to the network: left out.
+      r.actions.forEach((a, i) => {
+        if (!['nosend', 'unsigned', 'nonfinal'].includes(String(a.status))) each(a, offset + i);
+      });
       offset += r.actions.length;
       if (offset >= r.totalActions) return;
       if (!r.actions.length) throw new Error('the list stopped short');
     }
   };
+  /** The item one of this wallet's public inscriptions reveals. One at a time: each brings its whole file. */
+  const revealedBy = async (labels: string[], index: number, txid: string) => {
+    const had = looked.get(txid);
+    if (had !== undefined) return had;
+    const { actions } = await wallet.listActions({
+      labels,
+      includeOutputs: true,
+      includeOutputLockingScripts: true,
+      limit: 1,
+      offset: index,
+    });
+    if (actions[0]?.txid !== txid) throw new Error('the list moved on');
+    const hex = actions[0].outputs?.find((o) => o.outputIndex === 0)?.lockingScript;
+    if (!hex) throw new Error('an inscription could not be read');
+    const of = mediaRevealOf(Script.fromHex(hex));
+    looked.set(txid, of);
+    return of;
+  };
   let all = false;
   try {
-    await read([REVEAL_LABEL], open);
-    await read([REVEAL_LABEL, toolboxSdk.specOpFailedActions], unsure);
+    for (const [failed, to] of [
+      [[], open],
+      [[toolboxSdk.specOpFailedActions], unsure],
+    ] as [string[], Set<string>][]) {
+      const marked = new Set<string>();
+      await pages([REVEAL_LABEL, ...failed], true, (a) => {
+        marked.add(a.txid);
+        for (const o of a.outputs ?? [])
+          for (const t of o.tags ?? []) if (t.startsWith('reveal:')) to.add(t.slice('reveal:'.length));
+      });
+      const inscribed: { txid: string; index: number }[] = [];
+      await pages(failed, false, (a, index) => {
+        if (a.isOutgoing && a.txid && a.description === INSCRIBED && !marked.has(a.txid))
+          inscribed.push({ txid: a.txid, index });
+      });
+      for (const i of inscribed) {
+        const of = await revealedBy(failed, i.index, i.txid);
+        if (of) to.add(of);
+      }
+    }
     all = true;
   } catch (e) {
     console.warn('[private] reveal records could not be read:', e);
   }
-  return (outpoint) => (open.has(outpoint) ? true : !all || unsure.has(outpoint) ? null : false);
+  return (outpoint) =>
+    open.has(outpoint) ? true : !all || unsure.has(outpoint) || unvouched.has(outpoint) ? null : false;
+}
+
+/** The items known, right now, not to have been made public, and how many couldn't be checked. */
+export async function stillPrivate<T extends PrivateItem>(
+  wallet: Pick<WalletInterface, 'listActions'>,
+  items: T[],
+): Promise<{ items: T[]; unchecked: number }> {
+  const revealed = await readReveals(wallet);
+  return {
+    items: items.filter((i) => revealed(i.outpoint) === false),
+    unchecked: items.filter((i) => revealed(i.outpoint) === null).length,
+  };
 }
 
 /** The public copy is on chain, but the bChat post about it didn't go out. */
@@ -316,24 +383,55 @@ export class PostAfterRevealError extends Error {
   }
 }
 
-/** Marks the next transaction as the reveal of `outpoint`, in the write itself: no later step can lose it. */
-function asReveal(ctx: OneSatContext, outpoint: string): OneSatContext {
-  let done = false;
+/** An inscription's envelope: OP_FALSE OP_IF "ord". */
+const ORD = '0063036f7264';
+
+/**
+ * Inscribes the public copy of a private item. The transaction that carries it is marked as the reveal (label and tag)
+ * in the write itself, so no later step can lose it. Anything else the inscription asked the wallet for would leave
+ * the copy unmarked, so it is refused before it is sent. If the marked transaction can't be shown to be the one that
+ * went out, the item counts as not known.
+ */
+export async function revealInscription(ctx: OneSatContext, item: PrivateItem): Promise<string> {
+  const { outpoint } = item;
+  let marked: { reference?: string; txid?: string } | null = null;
   const wallet = new Proxy(ctx.wallet as WalletInterface, {
     get(target, prop, receiver) {
-      if (prop === 'createAction' && !done)
-        return (args: CreateActionArgs, originator?: string) => {
-          done = true;
-          const outputs = (args.outputs ?? []).map((o, i) =>
-            i === 0 ? { ...o, tags: [...(o.tags ?? []), revealTag(outpoint)] } : o,
+      if (prop === 'createAction')
+        return async (args: CreateActionArgs, originator?: string) => {
+          const [first, ...rest] = args.outputs ?? [];
+          if (marked || !first?.lockingScript.startsWith(ORD))
+            throw new Error('This could not be marked as a reveal, so it was not sent.');
+          marked = {};
+          const r = await target.createAction(
+            {
+              ...args,
+              outputs: [{ ...first, tags: [...(first.tags ?? []), revealTag(outpoint)] }, ...rest],
+              labels: [...(args.labels ?? []), REVEAL_LABEL],
+            },
+            originator,
           );
-          return target.createAction({ ...args, outputs, labels: [...(args.labels ?? []), REVEAL_LABEL] }, originator);
+          marked = { reference: r.signableTransaction?.reference, txid: r.txid };
+          return r;
+        };
+      if (prop === 'signAction')
+        return async (args: SignActionArgs, originator?: string) => {
+          const r = await target.signAction(args, originator);
+          if (marked && args.reference === marked.reference) marked.txid = r.txid;
+          return r;
         };
       const v = Reflect.get(target, prop, receiver);
       return typeof v === 'function' ? v.bind(target) : v;
     },
   });
-  return { ...ctx, wallet } as OneSatContext;
+  const ins = await inscribe.execute({ ...ctx, wallet } as OneSatContext, {
+    base64Content: fileToBase64(item.file.buffer as ArrayBuffer),
+    contentType: item.header.mime,
+    map: mediaRevealInscriptionMap(outpoint),
+  });
+  if (ins.txid && (marked as { txid?: string } | null)?.txid !== ins.txid) unvouched.add(outpoint);
+  if (!ins.txid || ins.error) throw new Error(ins.error || 'Reveal failed');
+  return ins.txid;
 }
 
 /**
@@ -366,13 +464,7 @@ export async function revealMedia(
     );
     return { postTxid };
   }
-  const ins = await inscribe.execute(asReveal(ctx, item.outpoint), {
-    base64Content: fileToBase64(item.file.buffer as ArrayBuffer),
-    contentType: mime,
-    map: mediaRevealInscriptionMap(item.outpoint),
-  });
-  if (!ins.txid || ins.error) throw new Error(ins.error || 'Reveal failed');
-  const inscription = `${ins.txid}_0`;
+  const inscription = `${await revealInscription(ctx, item)}_0`;
   const postTxid = await publish(
     ctx,
     mediaRevealRefScript(inscription, mime, item.outpoint),

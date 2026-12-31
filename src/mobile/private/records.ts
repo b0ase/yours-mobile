@@ -424,6 +424,21 @@ export const mediaRevealInscriptionMap = (reveal: string): Record<string, string
   return { app: 'bmintx', type: 'media-reveal', reveal };
 };
 
+/** The private item a clear re-inscription says it reveals (mediaRevealInscriptionMap), or null for anything else. */
+export function mediaRevealOf(script: Script): string | null {
+  const c = script.chunks;
+  if (c[0]?.op !== OP.OP_FALSE || c[1]?.op !== OP.OP_IF) return null;
+  const end = c.findIndex((ch, i) => i > 1 && ch.op === OP.OP_ENDIF);
+  const ret = c.findIndex((ch, i) => end > 0 && i > end && ch.op === OP.OP_RETURN);
+  if (ret < 0) return null;
+  const tail = c[ret].data?.length ? Script.fromBinary(c[ret].data!).chunks : c.slice(ret + 1);
+  const pushes = tail.map((ch) => Utils.toUTF8(ch.data ?? []));
+  if (pushes[0] !== MAP_PREFIX || pushes[1] !== 'SET') return null;
+  const map: Record<string, string> = {};
+  for (let i = 2; i + 1 < pushes.length && pushes[i] !== '|'; i += 2) map[pushes[i]] = pushes[i + 1];
+  return map.app === 'bmintx' && map.type === 'media-reveal' && REVEAL_RE.test(map.reveal ?? '') ? map.reveal : null;
+}
+
 /** Large reveal's post: MAP SET app bChat type post media_0 <outpoint>|<mime> reveal <head outpoint>. */
 export function mediaRevealRefScript(inscription: string, mime: string, reveal: string): Script {
   if (!REVEAL_RE.test(reveal)) throw new Error('Bad record id');

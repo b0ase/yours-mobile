@@ -720,6 +720,7 @@ const Mine = ({ q, justMinted, onMint }: { q: string; justMinted: JustMinted[]; 
         </Masonry>
       ) : (
         !error &&
+        !sealed.error &&
         (q ? (
           <Empty title="Nothing found" text={`None of your pictures match “${q}”.`} />
         ) : (
@@ -733,6 +734,11 @@ const Mine = ({ q, justMinted, onMint }: { q: string; justMinted: JustMinted[]; 
       {error && (
         <p className="text-sm mt-4" style={{ color: '#ff6b6b' }}>
           {error}
+        </p>
+      )}
+      {sealed.error && (
+        <p className="text-sm mt-4" style={{ color: '#ff6b6b' }}>
+          {sealed.error}
         </p>
       )}
       {sealed.hasMore && (

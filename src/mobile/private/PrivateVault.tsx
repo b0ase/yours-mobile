@@ -8,6 +8,7 @@ import {
   revealMany,
   revealStoppedMessage,
   readReveals,
+  stillPrivate,
   type PrivateItem,
   type Revealed,
 } from './privateMint';
@@ -19,6 +20,7 @@ import { onMinted } from '../mint/mint';
 export type PrivatePiece = PrivateItem & { url: string; revealed: Revealed };
 
 const PAGE = 50;
+export const PRIVATE_LIST_ERROR = "Couldn't read your private items. They are still on chain. Try again later.";
 
 /**
  * Your private media (spec §9.5), decrypted on this device only, plus which of them already have a reveal post
@@ -28,6 +30,8 @@ const PAGE = 50;
 export function usePrivateMedia(ctx: OneSatContext): {
   items: PrivatePiece[];
   loading: boolean;
+  /** The list couldn't be read, so an empty one means nothing. */
+  error: string;
   reload: () => void;
   /** There are older ones than those shown; `loadMore` opens the next page of them. */
   hasMore: boolean;
@@ -35,6 +39,7 @@ export function usePrivateMedia(ctx: OneSatContext): {
 } {
   const [items, setItems] = useState<PrivatePiece[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const [tick, setTick] = useState(0);
   const [limit, setLimit] = useState(PAGE);
   const [hasMore, setHasMore] = useState(false);
@@ -46,12 +51,22 @@ export function usePrivateMedia(ctx: OneSatContext): {
     const wallet = ctx.wallet as WalletInterface;
     setLoading(true);
     (async () => {
-      const { items: list, more } = await listPrivateMedia(wallet, limit).catch(() => ({
-        items: [] as PrivateItem[],
-        more: false,
-      }));
-      const revealed = await readReveals(wallet);
+      const read = await listPrivateMedia(wallet, limit).catch((e) => {
+        console.warn('[private] the list could not be read:', e);
+        return null;
+      });
+      if (!read) {
+        // What was already open stays open.
+        if (live) {
+          setError(PRIVATE_LIST_ERROR);
+          setLoading(false);
+        }
+        return;
+      }
+      const { items: list, more } = read;
+      const revealed = list.length ? await readReveals(wallet) : () => null;
       if (!live) return;
+      setError('');
       setItems((old) => {
         old.forEach((o) => URL.revokeObjectURL(o.url));
         return list.map((i) => ({
@@ -68,8 +83,10 @@ export function usePrivateMedia(ctx: OneSatContext): {
     };
   }, [ctx, tick, limit]);
   useEffect(() => () => items.forEach((o) => URL.revokeObjectURL(o.url)), [items]);
-  return { items, loading, reload, hasMore, loadMore };
+  return { items, loading, error, reload, hasMore, loadMore };
 }
+
+const items1 = (n: number) => `${n} ${n === 1 ? 'item' : 'items'}`;
 
 const howRevealed = (i: PrivateItem) =>
   revealsInline(i.header.mime, i.header.bytes)
@@ -92,21 +109,29 @@ export const RevealSheet = ({
   onClose: () => void;
   onDone: () => void;
 }) => {
-  const { ok, blocked } = useMemo(() => planReveal(items.filter((i) => !i.revealed)), [items]);
+  const { ok, blocked } = useMemo(() => planReveal(items.filter((i) => i.revealed === false)), [items]);
   const total = ok.length + blocked.length;
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(0);
   const [error, setError] = useState('');
   const go = async () => {
+    let sending = ok.length;
     setBusy(true);
     setError('');
     try {
+      // Checked again at the press: one made public since (or that can't be checked) is never paid for twice.
+      const now = await stillPrivate(ctx.wallet as WalletInterface, ok);
+      sending = now.items.length;
       // revealMany re-checks every item and sends nothing for a blocked one.
-      await revealMany(ctx, ok, { onEach: (n) => setDone(n) });
+      await revealMany(ctx, now.items, { onEach: (n) => setDone(n) });
       onDone();
+      if (now.unchecked)
+        return setError(
+          `Couldn't check whether ${items1(now.unchecked)} had already been made public, so nothing was sent for ${now.unchecked === 1 ? 'it' : 'them'}.`,
+        );
       onClose();
     } catch (e) {
-      setError(revealStoppedMessage(e, ok.length));
+      setError(revealStoppedMessage(e, sending));
       onDone();
     } finally {
       setBusy(false);
@@ -115,7 +140,6 @@ export const RevealSheet = ({
   const single = total === 1;
   const one = single ? (ok[0] ?? blocked[0].item) : null;
   const oneBlocked = single ? (blocked[0] ?? null) : null;
-  const items1 = (n: number) => `${n} ${n === 1 ? 'item' : 'items'}`;
   return createPortal(
     <div className="fixed inset-0 z-[450] flex items-end justify-center" style={{ background: 'rgba(0,0,0,0.6)' }}>
       <div

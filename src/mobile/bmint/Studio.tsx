@@ -284,7 +284,9 @@ const PrivateTile = ({ item, onOpen, revealed }: { item: VaultPiece; onOpen: () 
     type="button"
     className="bm-vtile"
     onClick={onOpen}
-    aria-label={`${item.name}, ${revealed === null ? 'not checked' : revealed ? 'public' : 'private'}. Reveal`}
+    // Only one known to be private is offered: another could be paid for and posted twice.
+    disabled={revealed !== false}
+    aria-label={`${item.name}, ${revealed === null ? 'not checked' : revealed ? 'public' : 'private. Reveal'}`}
   >
     <span className="bm-vart">
       <PieceArt piece={item} />
@@ -387,11 +389,11 @@ export const Vault = ({ name }: { name: string }) => {
           it public for good.
           {priv.items.some((p) => p.revealed === null) &&
             " Couldn't check whether some of them have been made public."}{' '}
-          {priv.items.some((p) => !p.revealed) && (
+          {priv.items.some((p) => p.revealed === false) && (
             <button
               type="button"
               className="bm-btn"
-              onClick={() => setRevealing(priv.items.filter((p) => !p.revealed))}
+              onClick={() => setRevealing(priv.items.filter((p) => p.revealed === false))}
             >
               Reveal all
             </button>
@@ -403,6 +405,7 @@ export const Vault = ({ name }: { name: string }) => {
           )}
         </p>
       )}
+      {priv.error && pieces.length > 0 && <p className="bm-drop-err">{priv.error}</p>}
       {inside ? (
         <div className="bm-vgrid">
           {inside.items.map((i) => {
@@ -423,7 +426,7 @@ export const Vault = ({ name }: { name: string }) => {
             <VaultTile key={i.key} item={i} />
           ))}
         </div>
-      ) : loading ? (
+      ) : loading || priv.loading ? (
         <div className="bm-vgrid">
           {Array.from({ length: 5 }, (_, k) => (
             <span key={k} className="bm-vtile bm-vskel" />
@@ -432,8 +435,10 @@ export const Vault = ({ name }: { name: string }) => {
       ) : (
         <div className="bm-vempty">
           <Seal className="bm-vempty-seal" />
-          <b>{error ? "Couldn't open your vault" : 'Your vault is waiting'}</b>
-          <span>{error || 'Your first mint lands here, sealed with your name and the time it was made.'}</span>
+          <b>{error || priv.error ? "Couldn't open your vault" : 'Your vault is waiting'}</b>
+          <span>
+            {error || priv.error || 'Your first mint lands here, sealed with your name and the time it was made.'}
+          </span>
         </div>
       )}
       {revealing && (

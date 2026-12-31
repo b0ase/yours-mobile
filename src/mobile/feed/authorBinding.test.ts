@@ -1983,6 +1983,6 @@ describe('a batch reveal that stops on the name rule', () => {
   test('the reveal sheet uses it', async () => {
     const { readFileSync } = await import('node:fs');
     const src = readFileSync(new URL('../private/PrivateVault.tsx', import.meta.url), 'utf8');
-    expect(src).toContain('setError(revealStoppedMessage(e, ok.length));');
+    expect(src).toContain('setError(revealStoppedMessage(e, sending));');
   });
 });
