@@ -894,7 +894,7 @@ export const MintSheet = ({
                 </button>
                 <p className="text-xs" style={{ color: '#999' }}>
                   {isPrivate
-                    ? 'Only you can see it: it is encrypted on this device before it goes on chain. You can reveal it later.'
+                    ? 'Encrypted: only your wallet can open it. You can reveal it later.'
                     : "Public: anyone can see it on chain, for good. Don't mint anything you don't own or that's illegal."}
                 </p>
                 {picked && location && location !== 'none' && (
@@ -1227,7 +1227,7 @@ export const MintSheet = ({
         lineItems={[
           {
             address: isPrivate
-              ? `Mint "${title.trim()}" privately (only you can see it)`
+              ? `Mint "${title.trim()}" privately (encrypted: only your wallet can open it)`
               : runCost
                 ? `Inscribe "${title.trim()}" publicly: master + ${plan.editions.toLocaleString('en-GB')} numbered copies`
                 : `Inscribe "${title.trim()}" publicly`,

@@ -84,7 +84,7 @@ export const dateLabel = (at: number, now = Date.now()): string => {
 
 export const SUB = 'On chain from this wallet.';
 export const EMPTY_TITLE = 'Nothing minted yet';
-export const EMPTY_TEXT = 'Minting puts a file on chain, encrypted, so only you can open it.';
+export const EMPTY_TEXT = 'Minting puts a file on chain, encrypted, so only your wallet can open it.';
 
 export const failedText = (labels: string[]): string => {
   const list = labels.length > 1 ? `${labels.slice(0, -1).join(', ')} or ${labels[labels.length - 1]}` : labels[0];

@@ -1317,7 +1317,7 @@ const MintPicSheet = ({ onClose, onMinted }: { onClose: () => void; onMinted: (m
           {
             address: share
               ? `Mint "${title.trim()}" publicly`
-              : `Mint "${title.trim()}" encrypted (only your wallet can open it)`,
+              : `Mint "${title.trim()}" privately (encrypted: only your wallet can open it)`,
             amount: pic ? formatBytes(pic.bytes) : '',
           },
           ...(cost ? [{ address: 'Network fee (est.)', amount: money(cost.networkSats, rate) }] : []),

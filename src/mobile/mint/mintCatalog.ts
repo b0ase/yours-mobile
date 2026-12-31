@@ -92,7 +92,7 @@ export type MintCard = {
 
 const MB = 1024 * 1024;
 const PRIVATE_LIMIT = `${Math.round(MAX_PRIVATE_BYTES / MB)} MB`;
-const PRIV = 'Only you. Encrypted to your wallet before it goes on chain.';
+const PRIV = 'Encrypted: only your wallet can open it.';
 const SIZE = 'Priced by file size. You see the exact price before you pay.';
 const VAULT = 'bMint › Your vault, or your Media tab if you make it public.';
 const SOON: MintAction = { soon: true };
@@ -158,7 +158,7 @@ export const MINT_CARDS: MintCard[] = [
     cta: { upload: true },
     ctaLabel: 'Pick a file from your download',
     pitch:
-      'Download your data from any app, then pick a photo, video, chat or document from it. It’s encrypted to your wallet before it goes on chain, so only you can open it.',
+      'Download your data from any app, then pick a photo, video, chat or document from it. It’s encrypted to your wallet before it goes on chain, so only your wallet can open it.',
     uses: [
       {
         id: 'file',
@@ -176,7 +176,7 @@ export const MINT_CARDS: MintCard[] = [
     ],
     why: [
       'Yours even if the app disappears or locks you out',
-      'Only you can open it: it’s encrypted on this device first',
+      'Encrypted on this device first: only your wallet can open it',
       'Reveal it later, if you ever want to show it',
     ],
     later: MINT_PREVIEWS_ENABLED
@@ -418,7 +418,7 @@ export const MINT_CARDS: MintCard[] = [
     ],
     why: [
       'Proof you had it first, dated on chain',
-      'Only you can read it: it’s encrypted on this device',
+      'Encrypted on this device: only your wallet can open it',
       'Reveal it when you choose',
     ],
     later: MINT_PREVIEWS_ENABLED ? ['Your agent can learn how you think', 'Hand your ideas down to your heirs'] : [],
