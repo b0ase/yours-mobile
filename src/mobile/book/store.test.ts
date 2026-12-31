@@ -2,21 +2,25 @@ import { beforeEach, describe, expect, test } from 'bun:test';
 import { CallsClient } from '../calls/api';
 import type { Http } from '../chat/api';
 import type { Acct, Card, Rec } from './cards';
+import { stubGlobals } from '../../testing/stubGlobals';
 
 const store = new Map<string, string>();
 const net = { down: false, room: true };
-(globalThis as { localStorage?: unknown }).localStorage = {
-  getItem: (k: string) => store.get(k) ?? null,
-  setItem: (k: string, v: string) => {
-    if (!net.room && /book|friends/.test(k)) throw new Error('QuotaExceededError');
-    store.set(k, v);
+// Put back when this file ends: bun runs every file in one process.
+stubGlobals({
+  localStorage: {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      if (!net.room && /book|friends/.test(k)) throw new Error('QuotaExceededError');
+      store.set(k, v);
+    },
+    removeItem: (k: string) => void store.delete(k),
+    key: (n: number) => [...store.keys()][n] ?? null,
+    get length() {
+      return store.size;
+    },
   },
-  removeItem: (k: string) => void store.delete(k),
-  key: (n: number) => [...store.keys()][n] ?? null,
-  get length() {
-    return store.size;
-  },
-};
+});
 const K = (c: string) => `02${c.repeat(64)}`;
 const save = (k: string, v: unknown) => void store.set(k, JSON.stringify(v));
 

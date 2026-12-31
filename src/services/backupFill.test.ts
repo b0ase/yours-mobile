@@ -161,7 +161,14 @@ describe('first fill of a new backup', () => {
     const restorePoint = new Date();
     await new Promise((r) => setTimeout(r, 20));
     const fresh = await receive(x.wallet, x.kd, 4242);
-    const r = await fillBackup({ manager: x.manager, reader: x.dev, writer: x.backup, restorePoint, marginMs: 0 });
+    const r = await fillBackup({
+      manager: x.manager,
+      reader: x.dev,
+      writer: x.backup,
+      restorePoint,
+      marginMs: 0,
+      pageGapMs: 0,
+    });
     expect(r.how).toBe('restore-point');
     expect(r.lockedMs).toHaveLength(1);
     expect((await x.backup.findTransactions({ partial: {} })).map((t) => t.txid)).toEqual([fresh]);
@@ -183,7 +190,7 @@ describe('first fill of a new backup', () => {
         return real(args as never, chunk);
       },
     });
-    const r = await fillBackup({ manager: x.manager, reader: x.dev, writer, restorePoint, marginMs: 0 });
+    const r = await fillBackup({ manager: x.manager, reader: x.dev, writer, restorePoint, marginMs: 0, pageGapMs: 0 });
     expect(r.how).toBe('restore-point');
     expect((await x.backup.findTransactions({ partial: {} })).map((t) => t.txid)).toEqual([fresh]);
   });
@@ -208,9 +215,14 @@ describe('first fill of a new backup', () => {
     // restore point then files under its transaction (the gates under load caught it without one, 22 Nov 2026).
     await new Promise((r) => setTimeout(r, 20));
     const unguard = installInboundSyncGuard(StorageIdb);
-    await fillBackup({ manager: x.manager, reader, writer: x.backup, restorePoint: new Date(), marginMs: 0 }).finally(
-      unguard,
-    );
+    await fillBackup({
+      manager: x.manager,
+      reader,
+      writer: x.backup,
+      restorePoint: new Date(),
+      marginMs: 0,
+      pageGapMs: 0,
+    }).finally(unguard);
     expect(asked.length).toBeGreaterThan(0);
     expect(asked.every((a) => a.push === true && !a.pastEnd)).toBe(true);
     // The baskets still reached the backup (the restore pass files rows under them).
@@ -225,6 +237,7 @@ describe('first fill of a new backup', () => {
       writer: x.backup,
       restorePoint: new Date(Date.now() + 60_000),
       marginMs: 0,
+      pageGapMs: 0,
     });
     expect(r.how).toBe('full');
     expect(await rows(x.backup)).toEqual(await rows(x.dev));
@@ -232,8 +245,10 @@ describe('first fill of a new backup', () => {
 
   test('a backup that already has a cursor for this device: not needed', async () => {
     const x = await setup(3);
-    await fillBackup({ manager: x.manager, reader: x.dev, writer: x.backup });
-    expect((await fillBackup({ manager: x.manager, reader: x.dev, writer: x.backup })).how).toBe('not-needed');
+    await fillBackup({ manager: x.manager, reader: x.dev, writer: x.backup, pageGapMs: 0 });
+    expect((await fillBackup({ manager: x.manager, reader: x.dev, writer: x.backup, pageGapMs: 0 })).how).toBe(
+      'not-needed',
+    );
   });
 });
 
@@ -545,9 +560,14 @@ describe('review of 30a4fbcd / bcd8129b: a resumed or retried fill never leaves 
       const w1 = writerWith(x.backup, (args) => {
         if (args.since != null) throw new FillIncompleteError('stalled', 'simulated stall in the restore pass');
       });
-      const e = await fillBackup({ manager: x.manager, reader: x.dev, writer: w1, restorePoint, marginMs: 0 }).catch(
-        (err) => err,
-      );
+      const e = await fillBackup({
+        manager: x.manager,
+        reader: x.dev,
+        writer: w1,
+        restorePoint,
+        marginMs: 0,
+        pageGapMs: 0,
+      }).catch((err) => err);
       expect((e as FillIncompleteError).kind).toBe('stalled');
       // The backup now has a cursor (the refs-only pass said done), but the fill is known unfinished.
       for (const resume of [null, { stage: 'restart', offsets: [] } as FillProgress]) {
@@ -557,6 +577,7 @@ describe('review of 30a4fbcd / bcd8129b: a resumed or retried fill never leaves 
           writer: x.backup,
           restorePoint,
           marginMs: 0,
+          pageGapMs: 0,
           resume,
         });
         expect(r.how).not.toBe('not-needed');

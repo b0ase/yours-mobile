@@ -26,6 +26,13 @@ setDefaultTimeout(Math.max(60_000, RUNS * 400));
 const DAY = 86_400_000;
 const NOW = Date.parse('2026-03-10T12:00:00Z');
 const at = new AsyncLocalStorage<Window>();
+/**
+ * A wait of `ms` "milliseconds", each five turns of the event loop: waits still end in the order real ones would, and the
+ * work between them (IndexedDB, the other window) still runs in between, but nothing sleeps on the real clock.
+ */
+const nap = async (ms: number) => {
+  for (let i = 0; i < Math.max(1, ms * 5); i++) await new Promise((r) => setImmediate(r));
+};
 let delay = () => 0;
 let all: Window[] = [];
 /** What is stored in the end: the last one written, whoever wrote it. */
@@ -48,7 +55,7 @@ class Window {
     on(this);
     on({ map: disk });
     // In the order they were written, as a browser does.
-    for (const w of all) if (w !== this) w.arriving = w.arriving.then(() => Bun.sleep(delay())).then(() => on(w));
+    for (const w of all) if (w !== this) w.arriving = w.arriving.then(() => nap(delay())).then(() => on(w));
   }
   arriving: Promise<unknown> = Promise.resolve();
   run = <T>(f: (c: Code) => T): T => at.run(this, () => f(this.code));
@@ -133,16 +140,16 @@ const world = async (seed: number, o: { list: boolean; lock: boolean; taps: bool
           bsvUsd: 50,
           bills: o.list ? c.openPaidBills(idb) : null,
           agreed: () => true,
-          resolve: async () => (await Bun.sleep(pick(2)), '1L'),
+          resolve: async () => (await nap(pick(2)), '1L'),
           sign: async (_p, outs) => {
             const from = c.getSub(id)!.periodIndex;
-            await Bun.sleep(pick(3));
+            await nap(pick(3));
             const tx = `tx${++txs}`;
             signed.set(tx, { from, n: outs.length });
             return { rawTx: tx, txid: tx };
           },
           broadcast: async (tx) => {
-            await Bun.sleep(pick(2));
+            await nap(pick(2));
             // For which bills: from the list, since localStorage can change under a payment that is being signed.
             const [row] = o.list ? (await c.openPaidBills(idb).signed(id)).filter((r) => r.p?.txid === tx) : [];
             const p = (row?.p && { from: row.p.periodIndex, n: row.p.count }) ??
@@ -159,10 +166,10 @@ const world = async (seed: number, o: { list: boolean; lock: boolean; taps: bool
   for (let day = 0; day < 4; day++) {
     await Promise.all(
       all.map(async (w) => {
-        await Bun.sleep(pick(8));
+        await nap(pick(8));
         await pay(w);
         if (o.taps && !pick(2)) {
-          await Bun.sleep(pick(3));
+          await nap(pick(3));
           w.run((c) => (c.pauseSub(id, now), c.resumeSub(id, now)));
         }
       }),

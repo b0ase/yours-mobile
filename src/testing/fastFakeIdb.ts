@@ -23,6 +23,12 @@
  * reader of the list only asks about transactions that are not finished, so nothing else changes. It takes effect for
  * databases opened after the patch is installed (each binds its scan when it is created).
  *
+ * And a fourth: a put over an existing row deletes the row's entries from every index by walking the whole index
+ * (RecordStore.deleteByValue: a filter that builds a key range and compares through valueToKey for each entry), so an
+ * update in a store of n rows costs n per index. The patch keeps the walk (an index can't be searched by its values)
+ * but, for a number or string primary key, compares with === (what the key comparison comes to for those), so each
+ * entry costs a compare instead of a key conversion. Any other key goes the original way.
+ *
  * Everything is taken from the global `indexedDB` in use, at run time, so it patches the copy the tests really run on.
  * A fake-indexeddb whose internals have other names is left alone (the patch reports false).
  */
@@ -32,6 +38,7 @@ type Range = { lower?: unknown; upper?: unknown; lowerOpen?: boolean; upperOpen?
 type RecordStore = {
   records: Rec[];
   values(range?: Range, direction?: 'next' | 'prev'): Iterable<Rec>;
+  deleteByValue(key: unknown): Rec[];
 };
 type CursorLike = {
   source: { _rawIndex?: { records: RecordStore }; _rawObjectStore?: { records: RecordStore } };
@@ -162,7 +169,13 @@ const request = <T>(r: IDBRequest<T>) =>
 
 type Proto = Record<string | symbol, unknown>;
 type Protos = { recordProto: Proto; cursorProto: Proto; databaseProto: Proto };
-type Originals = { values: unknown; add: unknown; iterate: unknown; processTransactions: unknown };
+type Originals = {
+  values: unknown;
+  add: unknown;
+  deleteByValue: unknown;
+  iterate: unknown;
+  processTransactions: unknown;
+};
 type RawDatabase = { transactions: { _state?: string; mode?: string }[] };
 
 /** The RecordStore and FDBCursor prototypes behind the global `indexedDB`, found on a throwaway database. */
@@ -191,6 +204,7 @@ async function protos(idb: IDBFactory): Promise<Protos | undefined> {
       !cursorProto ||
       typeof recordProto.values !== 'function' ||
       typeof recordProto.add !== 'function' ||
+      typeof recordProto.deleteByValue !== 'function' ||
       typeof cursorProto._iterate !== 'function' ||
       !Array.isArray(records.records) ||
       !databaseProto ||
@@ -219,14 +233,23 @@ export async function installFastFakeIdb(): Promise<boolean> {
   const cmp = (a: unknown, b: unknown) => idb.cmp(a as IDBValidKey, b as IDBValidKey);
   const iterate = cursorProto._iterate as (this: CursorLike, ...a: unknown[]) => unknown;
   const processTransactions = databaseProto.processTransactions as (this: RawDatabase) => void;
+  const deleteByValue = recordProto.deleteByValue as RecordStore['deleteByValue'];
   recordProto[PATCHED] = {
     values: recordProto.values,
     add: recordProto.add,
+    deleteByValue,
     iterate,
     processTransactions,
   } satisfies Originals;
   recordProto.add = function (this: RecordStore, rec: Rec) {
     fastAdd.call(this, cmp, rec);
+  };
+  recordProto.deleteByValue = function (this: RecordStore, key: unknown) {
+    if (typeof key !== 'number' && typeof key !== 'string') return deleteByValue.call(this, key);
+    const deleted: Rec[] = [];
+    // A new array, as the original makes (a walk under way keeps reading this.records).
+    this.records = this.records.filter((r) => (r.value === key ? (deleted.push(r), false) : true));
+    return deleted;
   };
   databaseProto.processTransactions = function (this: RawDatabase) {
     const list = this.transactions;
@@ -262,6 +285,7 @@ export async function uninstallFastFakeIdb(): Promise<boolean> {
   if (!p || !was) return false;
   p.recordProto.values = was.values;
   p.recordProto.add = was.add;
+  p.recordProto.deleteByValue = was.deleteByValue;
   p.cursorProto._iterate = was.iterate;
   p.databaseProto.processTransactions = was.processTransactions;
   delete p.recordProto[PATCHED];

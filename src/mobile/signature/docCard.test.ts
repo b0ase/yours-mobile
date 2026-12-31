@@ -3,9 +3,11 @@
  */
 import { beforeEach, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
+import { stubGlobals } from '../../testing/stubGlobals';
 
 const mem = new Map<string, string>();
-Object.assign(globalThis, {
+// Put back when this file ends: bun runs every file in one process.
+stubGlobals({
   localStorage: {
     getItem: (k: string) => mem.get(k) ?? null,
     setItem: (k: string, v: string) => void mem.set(k, v),

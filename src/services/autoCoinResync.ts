@@ -76,6 +76,8 @@ export interface AutoResyncDeps {
    * iPhone, 4 Nov 2026: three coins the extension spent still counted as ~$10.50 on the phone).
    */
   sats?: Record<string, number>;
+  /** The wait between retries after a 429 (withRetry's back-off: 0.8 s, 1.6 s, 3.2 s). Tests pass a fast one. */
+  sleep?: (ms: number) => Promise<void>;
 }
 
 export type AutoResyncMode = 'full' | 'light' | 'foreground';
@@ -195,13 +197,14 @@ export async function autoResyncCoins(d: AutoResyncDeps): Promise<AutoResyncRepo
   const orphans = later.filter((o) => d.cleared[o] === ORPHAN_MARK);
   const all = [...new Set([...coins, ...recheck])];
 
+  const retry = d.sleep ? { sleep: d.sleep } : {};
   // 1sat index, batched; a batch that fails is unknown (undefined in the map → no verdict).
   const index = new Map<string, string | null>();
   const batches: string[][] = [];
   for (let i = 0; i < all.length; i += AUTO_SPENDS_BATCH) batches.push(all.slice(i, i + AUTO_SPENDS_BATCH));
   await mapPool(batches, POOL, async (b) => {
     try {
-      const r = await withRetry(() => d.getSpends(b));
+      const r = await withRetry(() => d.getSpends(b), retry);
       // A short or malformed reply is unknown, never "unspent": only an explicit null counts as unspent.
       if (!Array.isArray(r) || r.length !== b.length) throw new Error('getSpends: reply does not match the batch');
       b.forEach((o, j) => {
@@ -216,7 +219,7 @@ export async function autoResyncCoins(d: AutoResyncDeps): Promise<AutoResyncRepo
   const askWoc = async (o: string): Promise<WocAnswer | undefined> => {
     if (!d.woc) return undefined;
     try {
-      return await withRetry(() => d.woc!(o));
+      return await withRetry(() => d.woc!(o), retry);
     } catch {
       return undefined;
     }

@@ -1,5 +1,14 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
-import { Beef, P2PKH, PrivateKey, Transaction, UnlockingScript, Utils, type WalletInterface } from '@bsv/sdk';
+import {
+  Beef,
+  P2PKH,
+  PrivateKey,
+  PublicKey,
+  Transaction,
+  UnlockingScript,
+  Utils,
+  type WalletInterface,
+} from '@bsv/sdk';
 import { MessageBoxClient } from '@bsv/message-box-client';
 import {
   RECHECK_EVERY_MS,
@@ -62,6 +71,19 @@ const ALICE = PrivateKey.fromRandom().toPublicKey().toString();
 const EVE = PrivateKey.fromRandom().toPublicKey().toString();
 /** The BRC-29 key every fake wallet derives for a stamp (one account: every device derives the same key). */
 const STAMP = PrivateKey.fromRandom();
+// Worked out once: each is a full key multiplication (about 1 ms), and stamps are made by the thousand below.
+const STAMP_PUB = STAMP.toPublicKey().toString();
+const STAMP_HASH = STAMP.toPublicKey().toHash();
+/**
+ * A new stranger's key, each one different: the last one plus the curve's base point. As real a key as a random one, at a
+ * fiftieth of the cost, for the tests that need a thousand senders.
+ */
+const BASE = new PrivateKey(1).toPublicKey();
+let lastStranger = PrivateKey.fromRandom().toPublicKey();
+const stranger = () => {
+  lastStranger = lastStranger.add(BASE) as PublicKey;
+  return lastStranger.encode(true, 'hex') as string;
+};
 
 /**
  * The network, as far as stamps go: which transactions it has, which it refuses, which outputs are spent, and whether
@@ -107,6 +129,9 @@ const net: StampNet = {
 // the 400-letter flood below took. Each stamp still spends its own parent (a different amount each time), so every
 // stamp is its own, properly signed transaction: the wallet does read the signatures of the stamps it rechecks.
 const FUNDER = PrivateKey.fromRandom();
+// P2PKH's unlock asks the key for its public key on every signature: give it the one worked out once.
+const FUNDER_PUB = FUNDER.toPublicKey();
+FUNDER.toPublicKey = () => FUNDER_PUB;
 const FUNDER_LOCK = new P2PKH().lock(FUNDER.toAddress());
 let stampSeq = 0;
 const stamp = async (sats: number, o: { sent?: boolean; to?: PrivateKey } = {}): Promise<Postage> => {
@@ -116,7 +141,7 @@ const stamp = async (sats: number, o: { sent?: boolean; to?: PrivateKey } = {}):
   parent.merklePath = tscToMerklePath(parent.id('hex'), 0, [], 900_000);
   const tx = new Transaction();
   tx.addInput({ sourceTransaction: parent, sourceOutputIndex: 0, unlockingScriptTemplate: new P2PKH().unlock(k) });
-  tx.addOutput({ lockingScript: new P2PKH().lock((o.to ?? STAMP).toPublicKey().toHash()), satoshis: sats });
+  tx.addOutput({ lockingScript: new P2PKH().lock(o.to ? o.to.toPublicKey().toHash() : STAMP_HASH), satoshis: sats });
   await tx.sign();
   if (o.sent !== false) chain.has.add(tx.id('hex'));
   return {
@@ -203,7 +228,7 @@ const device = (coins: Coins = new Coins(), repeat: Repeat = 'merge') => {
     getPublicKey: async (a: { identityKey?: boolean }) => {
       if (a.identityKey) return { publicKey: ME };
       calls.derive++;
-      return { publicKey: STAMP.toPublicKey().toString() };
+      return { publicKey: STAMP_PUB };
     },
     internalizeAction: async (a: { tx: number[]; labels?: string[] }) => {
       calls.internalize++;
@@ -1597,7 +1622,7 @@ describe('bMail: flood, clock and load', () => {
       return { id: env.id, from: ALICE, at: T0, verifiedSats: 0, read: true, stampRecorded: true, env };
     });
     saveMail(ME, { ...loadMail(ME), received: own });
-    const key = () => PrivateKey.fromRandom().toPublicKey().toString();
+    const key = stranger;
     // Signed, pays the right key, never sent, and the network refuses it: free to make, and past the wallet's own look.
     const madeUp = async () => {
       const p = await stamp(100, { sent: false });
@@ -1638,14 +1663,18 @@ describe('bMail: flood, clock and load', () => {
       return { id: env.id, from: ALICE, at: T0, verifiedSats: 0, read: true, stampRecorded: true, env };
     });
     saveMail(ME, { ...loadMail(ME), received: own });
-    const key = () => PrivateKey.fromRandom().toPublicKey().toString();
+    const key = stranger;
     const hp = await stamp(700);
     const honest = letter({ from: key(), postage: hp });
     r.post(honest);
-    // The lookups cannot tell (an outage, or rate-limited) for 50 refreshes; 20 made-up stamps arrive before each.
+    // The lookups cannot tell (an outage, or rate-limited) for 15 refreshes; 20 made-up stamps (a refresh's worth of
+    // checks) arrive before each. 300 in all, three times the line: it is full from the fifth refresh on, and stays so.
+    // (Each refresh reads the whole full store, and each stamp is a real signature: 15 is enough to show it holds.)
+    const OUTAGE = 15;
+    expect(OUTAGE * RECHECK_MAX).toBeGreaterThanOrEqual(3 * WAITING_MAX);
     chain.down = true;
     await sync(a, r.relay);
-    for (let i = 1; i <= 50; i++) {
+    for (let i = 1; i <= OUTAGE; i++) {
       for (let k = 0; k < 20; k++) r.post(letter({ from: key(), postage: await stamp(100, { sent: false }) }));
       await sync(a, r.relay, T0 + i * RECHECK_EVERY_MS);
     }
@@ -1655,7 +1684,7 @@ describe('bMail: flood, clock and load', () => {
     // Tried without an answer is still waiting: the line holds 100, the rest stay on the relay.
     expect(got.length).toBe(RECEIVED_MAX + WAITING_MAX);
     chain.down = false;
-    for (let i = 51; i < 60 && !mail(a).find((m) => m.id === honest.id)?.verifiedSats; i++)
+    for (let i = OUTAGE + 1; i < OUTAGE + 10 && !mail(a).find((m) => m.id === honest.id)?.verifiedSats; i++)
       await sync(a, r.relay, T0 + i * RECHECK_EVERY_MS);
     expect(mail(a).find((m) => m.id === honest.id)?.verifiedSats).toBe(700);
     expect(a.coins.has(hp.txid)).toBe(true);

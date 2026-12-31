@@ -1,6 +1,7 @@
 import { afterAll, expect, test } from 'bun:test';
 import { AccountSwitched, forSameAccount } from './accountHistory';
 import { loadHistoryRows } from './historyLoad';
+import { __setWocPaceForTests } from './txHistoryFetch';
 import type { HistoryRow } from './txHistory';
 
 /**
@@ -41,7 +42,10 @@ g.fetch = async (u: string, i: { body: string }) => {
     );
   return j([]);
 };
+// The fake service answers at once: no need to wait out the free API's pace between requests.
+__setWocPaceForTests(0);
 afterAll(() => {
+  __setWocPaceForTests();
   g.chrome = was.chrome;
   g.fetch = was.fetch;
 });
