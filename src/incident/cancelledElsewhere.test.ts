@@ -21,19 +21,24 @@ import {
   unsentOutcomeText,
 } from '../services/stuckSends';
 import { teardownSim, World, type Device } from '../testing/twoDeviceSim/world';
+import { installFastFakeIdb, uninstallFastFakeIdb } from '../testing/fastFakeIdb';
 
 let w: World;
 const realFetch = globalThis.fetch;
 const [warn, log] = [console.warn, console.log];
-beforeAll(() => {
+beforeAll(async () => {
+  // fake-indexeddb keeps every transaction a store ever ran and scans them all for each new one: over the hundred-odd
+  // syncs of a three-device week that scan was most of the time. Patched as on a real IndexedDB (testing/fastFakeIdb).
+  await installFastFakeIdb();
   globalThis.fetch = ((u: string, i?: RequestInit) => w.chain.fetch(u, i)) as typeof fetch;
   console.warn = console.log = () => undefined;
 });
 afterEach(() => w.close());
-afterAll(() => {
+afterAll(async () => {
   globalThis.fetch = realFetch;
   Object.assign(console, { warn, log });
   teardownSim();
+  await uninstallFastFakeIdb(); // the next file in this process gets fake-indexeddb as it ships
 });
 const HOUR = 3_600_000;
 const pull = async (...ds: Device[]) => {
