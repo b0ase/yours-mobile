@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { P2PKH, PrivateKey, Script, Utils } from '@bsv/sdk';
 import { storeWallet } from '../../testing/storeWallet';
 import { storeBannedWord } from '../storeBuild';
-import { MEDIA_LABEL, planPrivateMedia } from '../private/privateMint';
+import { MEDIA_LABEL, planPrivateMedia, REVEAL_LABEL } from '../private/privateMint';
 import { createActionLog } from './actionLog';
 import { fixtureWallet, newId } from './fixtures';
 import { Empty, PublicView, Row, VaultName } from './MintedParts';
@@ -83,6 +83,23 @@ describe('readers', () => {
     const other = fixtureWallet();
     await other.privateMedia({ name: 'b', mime: 'image/png', kind: 'picture', at: T });
     expect(seenLabel((await list(privateReader, other))[0])).toBe('Encrypted');
+  });
+
+  test('the reveals can’t be read: everything encrypted is still listed, as encrypted', async () => {
+    const w = fixtureWallet();
+    const txid = await w.privateMedia({ name: 'a', mime: 'image/png', kind: 'picture', at: T });
+    await w.privateMedia({ name: 'b', mime: 'image/png', kind: 'picture', at: T + 1 });
+    w.reveal(txid, T + 2);
+    const listActions = w.wallet.listActions.bind(w.wallet);
+    w.wallet.listActions = async (a, o) => {
+      if (a.labels.includes(REVEAL_LABEL)) throw new Error('storage said no');
+      return listActions(a, o);
+    };
+    const items = await list(privateReader, w);
+    expect(items.map((i) => [i.at, seenLabel(i)])).toEqual([
+      [T, 'Encrypted'],
+      [T + 1, 'Encrypted'],
+    ]);
   });
 
   test('public mints: only what this wallet made, one row for a run of copies', async () => {

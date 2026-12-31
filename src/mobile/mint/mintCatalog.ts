@@ -399,7 +399,7 @@ export const MINT_CARDS: MintCard[] = [
     sub: 'Books, ideas, PDFs',
     tint: '#25200c',
     pitch:
-      'Mint a book, an essay, an idea or a PDF. Your name and the date go on it, and it stays private until you choose.',
+      'Mint a book, an essay, an idea or a PDF. Your name and the date go on it, and it stays encrypted until you reveal it.',
     uses: [
       { id: 'document', title: 'A document', sub: 'PDF, ebook, text or markdown', action: { flow: 'books' } },
       // bwriterx.com, opened as a bApp: bWalletX only (no outbound links in a store build).
@@ -414,7 +414,12 @@ export const MINT_CARDS: MintCard[] = [
           ]
         : []),
       { id: 'idea', title: 'An idea or invention', sub: 'Timestamp it before you share it', action: { flow: 'books' } },
-      { id: 'journal', title: 'Journals & notes', sub: 'Private, just for you', action: { flow: 'books' } },
+      {
+        id: 'journal',
+        title: 'Journals & notes',
+        sub: 'Encrypted: only your wallet can open it',
+        action: { flow: 'books' },
+      },
     ],
     why: [
       'Proof you had it first, dated on chain',
