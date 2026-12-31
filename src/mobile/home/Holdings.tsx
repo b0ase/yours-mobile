@@ -6,6 +6,7 @@ import { useWalletFeed } from '../wide/walletFeed';
 import { PNEE_TOKEN_ID } from '../notes/pnee';
 import { getDisplayCurrency, onDisplayCurrencyChange, formatFiat, currentFx } from '../../utils/displayCurrency';
 import { BPulse } from '../../components/BPulse';
+import { CoinCheckNote } from '../../components/CoinCheckNote';
 
 const useCurrency = () => useSyncExternalStore(onDisplayCurrencyChange, getDisplayCurrency, getDisplayCurrency);
 
@@ -89,6 +90,7 @@ const Holdings = () => {
           ) : (
             <BPulse size={12} />
           )}
+          {feed && <CoinCheckNote before=" · " />}
         </span>
       </div>
       <table className="ww-table">

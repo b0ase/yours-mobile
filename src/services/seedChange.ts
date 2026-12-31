@@ -141,12 +141,12 @@ function wocPacing(o: WocOptions) {
     chain = mine.catch(() => undefined);
     return mine;
   };
-  const timed = async (url: string): Promise<Response> => {
+  const timed = async (url: string, init?: RequestInit): Promise<Response> => {
     const ctl = typeof AbortController === 'function' ? new AbortController() : undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
-        f(url, { credentials: 'omit', signal: ctl?.signal }),
+        f(url, { ...init, credentials: 'omit', signal: ctl?.signal }),
         new Promise<never>((_, no) => {
           timer = setTimeout(() => {
             ctl?.abort();
@@ -224,6 +224,69 @@ export function wocTxKnownLookup(o: WocOptions = {}): (txid: string) => Promise<
   };
 }
 
+/** WhatsOnChain takes at most this many coins in one request. */
+export const WOC_LOOK_MAX = 20;
+/**
+ * WhatsOnChain's word on up to WOC_LOOK_MAX coins in one request (POST /utxos/spent), paced and retried like
+ * wocSpentLookup. Each row names its coin: with a spender, spent; with none, unspent; and one whose transaction or output
+ * it has never seen comes back "spent" by its own txid with the status "Unknown UTXO" (checked against it, 30 Dec 2026).
+ * A coin with an error, or no row, is left out: no answer.
+ */
+export function wocLookMany(
+  o: WocOptions = {},
+): (outpoints: string[]) => Promise<Map<string, SpendState | { state: 'unknown' }>> {
+  const { slot, timed, sleep, net, attempts } = o.pacing ?? wocPacing(o);
+  return async (outpoints) => {
+    const out = new Map<string, SpendState | { state: 'unknown' }>();
+    const ask = [...new Set(outpoints)].filter((op) => OUTPOINT.test(op)).slice(0, WOC_LOOK_MAX);
+    if (!ask.length) return out;
+    const utxos = ask.map((op) => ({ txid: op.slice(0, 64), vout: Number(op.slice(65)) }));
+    for (let i = 0; i < attempts; i++) {
+      await slot();
+      try {
+        const r = await timed(`https://api.whatsonchain.com/v1/bsv/${net}/utxos/spent`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ utxos }),
+        });
+        if (r.status === 429 || r.status >= 500) {
+          await sleep(Math.min(8000, 1000 * 2 ** i));
+          continue;
+        }
+        if (!r.ok) return out;
+        const rows = (await r.json()) as {
+          utxo?: { txid?: unknown; vout?: unknown };
+          spentIn?: { txid?: unknown; status?: unknown } | null;
+          error?: unknown;
+        }[];
+        const twice = new Set<string>();
+        const say = (op: string, s: SpendState | { state: 'unknown' }) => {
+          const had = out.get(op);
+          if (had && JSON.stringify(had) !== JSON.stringify(s)) twice.add(op);
+          out.set(op, s);
+        };
+        for (const row of Array.isArray(rows) ? rows : []) {
+          const op = `${String(row?.utxo?.txid).toLowerCase()}.${String(row?.utxo?.vout)}`;
+          if (!ask.includes(op) || row.error) continue;
+          if (row.spentIn == null) {
+            say(op, { state: 'unspent' });
+            continue;
+          }
+          const by = String(row.spentIn.txid ?? '').toLowerCase();
+          if (/unknown/i.test(String(row.spentIn.status ?? '')) || by === op.slice(0, 64))
+            say(op, { state: 'unknown' });
+          else if (TXID.test(by)) say(op, { state: 'spent', by, confirmed: row.spentIn.status === 'confirmed' });
+        }
+        for (const op of twice) out.delete(op); // two answers for one coin are none
+        return out;
+      } catch {
+        await sleep(Math.min(8000, 1000 * 2 ** i));
+      }
+    }
+    return out;
+  };
+}
+
 /** A transaction as the chain has it: its raw bytes (which hash to the txid), not there, or no clear answer. */
 export type ChainTxAnswer = { state: 'found'; rawTx: number[] } | { state: 'unknown' } | { state: 'unclear' };
 
@@ -265,7 +328,12 @@ export function wocRawTxLookup(o: WocOptions = {}): (txid: string) => Promise<Ch
 export function wocChainLookups(o: WocOptions = {}) {
   const pacing = wocPacing(o);
   const shared = { ...o, pacing };
-  return { spent: wocSpentLookup(shared), txKnown: wocTxKnownLookup(shared), chainTx: wocRawTxLookup(shared) };
+  return {
+    spent: wocSpentLookup(shared),
+    txKnown: wocTxKnownLookup(shared),
+    chainTx: wocRawTxLookup(shared),
+    look: wocLookMany(shared),
+  };
 }
 
 /** WhatsOnChain's script hash for a locking script: sha256 of the script's bytes, byte-reversed, as hex. */

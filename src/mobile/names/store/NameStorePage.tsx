@@ -45,6 +45,7 @@ import {
   type StoreResult,
 } from './inventory';
 import { NAME_TIERS, nameTierUsd, offerHref } from './tiers';
+import { readCoinCheck } from '../../../utils/coinCheck';
 
 /**
  * The Name Store (/names, owner-approved 13 Oct 2026): "Get your name on Bitcoin. Yours forever."
@@ -247,11 +248,14 @@ export const NameStorePage = () => {
         if (!sats) throw new Error("Couldn't get the BSV price. Try again in a minute.");
         // Never start a claim the wallet can't pay for (RB, 13 Dec 2026: a claim started with no funds and failed late).
         const have = await balanceWithin(8000);
-        if (have !== null && have < sats + MINT_FEE_ROOM_SATS)
+        if (have !== null && have < sats + MINT_FEE_ROOM_SATS) {
+          if (await readCoinCheck())
+            throw new Error('Your wallet is still checking its coins. Try again in a minute. Nothing was charged.');
           throw new Error(
             `${n} costs ${fmtUsd(((sats + MINT_FEE_ROOM_SATS) / 1e8) * usdRate)} with fees and your wallet has ` +
               `${fmtUsd((have / 1e8) * usdRate)}. Add BSV, then try again. Nothing was charged.`,
           );
+        }
       }
       setPendingGet({ name: n, sats, giftTo: to });
     } catch (e) {

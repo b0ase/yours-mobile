@@ -143,6 +143,8 @@ const settle = (page: Page) =>
 
 const bundle = async (outDir: string) => {
   const input = resolve(root, 'src/testing/approval-cards/index.html');
+  // Every page build says whether account syncing is in it (scripts/lib/accountSyncFlag.ts): in, as people get it.
+  process.env.VITE_ACCOUNT_SYNC ??= '1';
   await build({
     root,
     configFile: resolve(root, 'vite.config.ts'),

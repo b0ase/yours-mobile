@@ -815,7 +815,7 @@ export async function runSnapshot(a: RunArgs): Promise<PageReport> {
         ...(report.queue ?? []),
         ...(report.holds ?? []).flatMap((h) => (h.txid ? [{ txid: h.txid, vout: h.vout ?? 0 }] : [])),
       ];
-      await queueForAdmission(a.device, a.identityKey, queue).catch(() => undefined);
+      await queueForAdmission(a.device, a.identityKey, queue, 'snapshot').catch(() => undefined);
     });
     const coins = new Set(report.coins);
     for (const o of chunk.outputs ?? []) {
@@ -849,6 +849,7 @@ export async function holdUnverified(device: SnapshotDevice, userId: number, ide
       device,
       identityKey,
       rows.map((r) => ({ txid: r.txid, vout: r.vout })),
+      'snapshot',
     ).catch(() => undefined);
   return rows.length;
 }

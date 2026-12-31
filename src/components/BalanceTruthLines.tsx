@@ -1,5 +1,6 @@
 import { useContext, useEffect, useRef, useState } from 'react';
 import { askDue, TRUTH_MIN_GAP_MS, truthLines, type BalanceTruth, type TruthLine } from '../services/balanceTruth';
+import { useCoinCheck } from '../utils/coinCheck';
 import { sendMessageAsync } from '../utils/chromeHelpers';
 import { TruthLinesOn } from './truthLinesContext';
 import { WalletCheckedLine } from './WalletCheckedLine';
@@ -119,6 +120,7 @@ export const BalanceTruthLines = ({
   send?: (m: object) => Promise<Answer>;
 }) => {
   const on = useContext(TruthLinesOn);
+  const checking = useCoinCheck();
   const [truth, setTruth] = useState<BalanceTruth | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const lastAsk = useRef(0);
@@ -192,7 +194,7 @@ export const BalanceTruthLines = ({
         announce={truth !== null}
       />
       {/* The wallet heal's one quiet line (services/walletHeal.ts): every edition shows these truth lines. */}
-      <WalletCheckedLine align={align} />
+      {!checking && <WalletCheckedLine align={align} />}
     </>
   );
 };

@@ -27,6 +27,7 @@
  * back; one another payment here has since used goes to it if that payment fails (spentByPayments.ts).
  */
 import { queueForAdmission } from './inboundSync';
+import { CONTRACT_PAID, DATA_PAID, TOKEN_PAID } from './paidWords';
 import { keepHeld, markInputs, type MarkStore } from './spentByPayments';
 import { decodePayment, type OwnsOutput } from './stuckSends';
 
@@ -50,8 +51,7 @@ const PER_RUN = 10;
 export const COINS_A_LOOK = 5;
 /** Block headers a run reads; the rest wait their turn. */
 export const HEADERS_A_RUN = 20;
-/** Payments read in one turn with the store, and those then looked into. */
-const PAGE = 200;
+/** Payments looked into in one turn with the store. */
 const A_TURN = 25;
 /** How long a payment is listed as not gone through. */
 export const LISTED_MS = 30 * 24 * 3_600_000;
@@ -61,6 +61,8 @@ export type Entry = {
   since?: number;
   looks: number;
   next: number;
+  /** Where in its coins the next look starts: others each time, round and round. */
+  from?: number;
   /** Set just before the payment is set failed: what it was, and what it pays, for the list. */
   failed?: { at: number; was: string } & Paid;
 };
@@ -69,6 +71,10 @@ export type Entry = {
  * can't be read.
  */
 type Paid = { made?: number; amountSats?: number; to?: string[] };
+/** An inscription's envelope (OP_FALSE OP_IF "ord"): tokens and collectibles. */
+const ORD = '0063036f7264';
+const kindOf = (script: string, sats: number) =>
+  script.includes(ORD) ? TOKEN_PAID : sats === 0 ? DATA_PAID : CONTRACT_PAID;
 /**
  * `sweptAt`: when the completed payments were last gone through (there can be thousands). `proofs`: payments whose proof
  * is still to be held against its block's header.
@@ -165,11 +171,16 @@ async function paidBy(store: UnheardStore, d: UnheardDeps, t: Held['t']): Promis
   if (!raw?.length)
     raw = (await store.findTransactions({ partial: { transactionId: t.transactionId } }))[0]?.rawTx as typeof raw;
   const rows = await store.findOutputs({ partial: { transactionId: t.transactionId } });
+  const theirs: string[] = []; // the scripts of paid.recipients, in the same order
   const paid = await decodePayment(raw, async (vout, script) => {
     const row = rows.find((o) => o.vout === vout);
-    return !!row && (await d.owns(row as never, script).catch(() => false));
+    const ours = !!row && (await d.owns(row as never, script).catch(() => false));
+    if (!ours) theirs.push(script);
+    return ours;
   });
-  return paid ? { ...when, amountSats: paid.amountSats, to: paid.recipients.map((r) => r.to) } : when;
+  if (!paid) return when;
+  const to = paid.recipients.map((r, i) => (r.to === 'a script' ? kindOf(theirs[i], r.sats) : r.to));
+  return { ...when, amountSats: paid.amountSats, to };
 }
 
 /**
@@ -252,6 +263,8 @@ async function askAboutCoins(store: UnheardStore, d: UnheardDeps, userId: number
     store as never,
     d.identityKey,
     coins.map((c) => ({ txid: c.op.slice(0, 64), vout: Number(c.op.slice(65)) })),
+    undefined,
+    txid,
   );
 }
 
@@ -291,35 +304,28 @@ export async function checkUnheard(d: UnheardDeps): Promise<UnheardReport> {
   const pause = d.pause ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
   const heldNow = (txid: string) => d.run((s) => heldBy(s as UnheardStore, userId, txid, d.madeHere(txid)));
   if (sweep) {
-    // In short turns, a payment made meanwhile going first. A page that shifts under this is made good next time.
-    for (let offset = 0; ; offset += PAGE) {
+    // The list in one read (a later page walks past every row before it, so pages only add up), then short turns to look
+    // into each, a payment made meanwhile going first.
+    const some = (
+      await d.run((s) =>
+        (s as UnheardStore).findTransactions({ partial: { userId, status: 'completed' }, noRawTx: true }),
+      )
+    ).filter(
+      (t) =>
+        t.txid &&
+        !all[String(t.txid).toLowerCase()] &&
+        (t.provenTxId == null || now() - new Date(t.created_at as Date).getTime() < WEEK_MS),
+    );
+    for (let i = 0; i < some.length; i += A_TURN) {
       if (d.stopped()) return report;
-      const rows = await d.run((s) =>
-        (s as UnheardStore).findTransactions({
-          partial: { userId, status: 'completed' },
-          noRawTx: true,
-          paged: { limit: PAGE, offset },
-        }),
-      );
-      const some = rows.filter(
-        (t) =>
-          t.txid &&
-          !all[String(t.txid).toLowerCase()] &&
-          (t.provenTxId == null || now() - new Date(t.created_at as Date).getTime() < WEEK_MS),
-      );
-      for (let i = 0; i < some.length; i += A_TURN) {
-        if (d.stopped()) return report;
-        await d.run(async (s) => {
-          for (const t of some.slice(i, i + A_TURN)) {
-            const txid = String(t.txid).toLowerCase();
-            const h = await heldBy(s as UnheardStore, userId, txid, d.madeHere(txid));
-            if (h && !h.proof) all[txid] = { looks: 0, next: now() };
-            else if (h && !kept.proofs?.includes(txid)) (kept.proofs ??= []).push(txid);
-          }
-        });
-        await pause(20);
-      }
-      if (rows.length < PAGE) break;
+      await d.run(async (s) => {
+        for (const t of some.slice(i, i + A_TURN)) {
+          const txid = String(t.txid).toLowerCase();
+          const h = await heldBy(s as UnheardStore, userId, txid, d.madeHere(txid));
+          if (h && !h.proof) all[txid] = { looks: 0, next: now() };
+          else if (h && !kept.proofs?.includes(txid)) (kept.proofs ??= []).push(txid);
+        }
+      });
       await pause(20);
     }
     kept.sweptAt = now();
@@ -389,14 +395,17 @@ export async function checkUnheard(d: UnheardDeps): Promise<UnheardReport> {
       continue;
     }
     const has = await ask(txid, d.has);
-    // Others each time, round and round.
-    const from = (e.looks * COINS_A_LOOK) % h.coins.length;
+    const from = (e.from ?? 0) % h.coins.length;
     const some = [...h.coins.slice(from), ...h.coins.slice(0, from)].slice(0, COINS_A_LOOK);
     const free = has === 'unknown' ? await unspentCoins(d, txid, some) : has;
     if (free === 'unclear' || free === 'unknown') again(SOON_MS);
-    else if (free === 'known' || !free) {
-      all[txid] = { looks: 0, next: now() + LOOK_EVERY_MS };
+    else if (free === 'known') all[txid] = { looks: 0, next: now() + LOOK_EVERY_MS };
+    else if (!free) {
+      // All spent by some other payment: that says nothing of the rest, so on to the next few; soon, until all were asked.
+      e.from = from + COINS_A_LOOK;
+      again(e.from < h.coins.length ? SOON_MS : LOOK_EVERY_MS);
     } else {
+      e.from = from + COINS_A_LOOK;
       e.since ??= now();
       e.looks++;
       again(LOOK_EVERY_MS);

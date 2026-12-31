@@ -1,4 +1,5 @@
 import type { QueuedSend } from '../services/stuckSends';
+import { CONTRACT_PAID, DATA_PAID, TOKEN_PAID } from '../services/paidWords';
 import type { NotSent } from '../services/unheardPayments';
 import type { SendLineItem } from './SendConfirmation';
 
@@ -21,11 +22,17 @@ export function notSentLine(p: NotSent, fmt: (sats: number) => string, hidden = 
     p.made === undefined
       ? ''
       : ` · ${new Date(p.made).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}`;
+  const label = `${NOT_SENT_LABEL}${day}`;
+  if (p.to && !p.to.length) return `${label} · to yourself`;
+  // The satoshi that carries a token isn't what it was for.
+  const what = [TOKEN_PAID, DATA_PAID].find((k) => p.to?.includes(k));
+  if (what && (p.amountSats ?? 0) <= p.to!.length) return `${label} · ${what}`;
   const amount = hidden || p.amountSats === undefined ? '' : ` · ${fmt(p.amountSats)}`;
   const to = !p.to?.length ? '' : ` to ${p.to.length === 1 ? shortPayee(p.to[0]) : `${p.to.length} recipients`}`;
-  return `${NOT_SENT_LABEL}${day}${amount}${to}`;
+  return `${label}${amount}${to}`;
 }
-const shortPayee = (to: string) => (to.length > 12 ? `${to.slice(0, 10)}…` : to);
+const WORDS = new Set([TOKEN_PAID, DATA_PAID, CONTRACT_PAID]);
+const shortPayee = (to: string) => (to.length > 12 && !WORDS.has(to) ? `${to.slice(0, 10)}…` : to);
 
 /**
  * The confirmation sheet's lines for a held payment: each recipient its own bytes pay (never a backup's description

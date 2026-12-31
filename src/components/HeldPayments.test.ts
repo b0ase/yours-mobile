@@ -108,6 +108,12 @@ describe('held payments under the balance (task 54 review, rounds 2 and 3)', () 
     expect(html).not.toContain('never sent from this device');
     expect(view([], { notSent: [p], hidden: true })).not.toContain('20000');
     expect(notSentLine({ ...p, to: [ADDR, ADDR] }, sats)).toContain('to 2 recipients');
+    // To yourself, or a token: said as what it is, never "0 sats" or the satoshi that carries it.
+    expect(notSentLine({ ...p, amountSats: 0, to: [] }, sats)).toEndWith(' · to yourself');
+    expect(notSentLine({ ...p, amountSats: 1, to: ['a token or collectible'] }, sats)).toEndWith(
+      ' · a token or collectible',
+    );
+    expect(notSentLine({ ...p, amountSats: 500, to: ['a contract'] }, sats)).toEndWith('500 sats to a contract');
     // Its bytes can't be read: no amount, never a guess.
     expect(notSentLine({ txid: p.txid, at: 0 }, sats)).toBe(NOT_SENT_LABEL);
   });

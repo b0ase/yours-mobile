@@ -128,7 +128,8 @@ describe('what the apps see', () => {
       },
     ]);
     // Nor is any of it lying where the background reads.
-    const text = kept.get(A.APP_BOOK)!;
+    // The salt and the ids are random hex, which can hold "1990" by chance: left out of what is searched.
+    const text = kept.get(A.APP_BOOK)!.replace(/"[0-9a-f]{24,}"/g, '""');
     for (const no of ['SECRET', 'Mimi', '1990', '1SecretAddress', 'trusted', 'writesFree', 'friend'])
       expect(text).not.toContain(no);
   });

@@ -51,6 +51,7 @@ runs:
       shell: bash
       env:
         NODE_OPTIONS: --max-old-space-size=6144
+        VITE_ACCOUNT_SYNC: '1'
       run: pnpm run build
 
     - name: Verify build output

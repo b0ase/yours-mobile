@@ -204,6 +204,7 @@ export class FakeChain {
     }
     if (f) return new Response('', { status: Number(f) });
     if (post) return this.arcPost(init?.body);
+    if (source === 'woc' && /\/utxos\/spent$/.test(url)) return this.spentMany(init?.body);
     return this.answer(source, url);
   }) as typeof fetch;
 
@@ -224,6 +225,20 @@ export class FakeChain {
       if (!r.ok) return json({ txid, txStatus: 'DOUBLE_SPEND_ATTEMPTED', extraInfo: `already spent by ${r.by}` });
     }
     return json({ txid, txStatus: 'SEEN_ON_NETWORK' });
+  }
+
+  /** WhatsOnChain's POST /utxos/spent, as it answers (an output it has never seen is "spent" by its own txid). */
+  private spentMany(body: unknown): Response {
+    const { utxos } = JSON.parse(String(body)) as { utxos: { txid: string; vout: number }[] };
+    const rows = utxos.slice(0, 20).map((utxo) => {
+      const t = this.txs.get(utxo.txid);
+      if (!t || utxo.vout >= t.tx.outputs.length)
+        return { utxo, spentIn: { txid: utxo.txid, vin: utxo.vout, status: 'Unknown UTXO' }, error: '' };
+      const by = this.spentBy.get(op(utxo.txid, utxo.vout));
+      if (!by) return { utxo, error: '' };
+      return { utxo, spentIn: { txid: by, vin: 0, status: this.mined(by) ? 'confirmed' : 'unconfirmed' }, error: '' };
+    });
+    return new Response(JSON.stringify(rows), { status: 200 });
   }
 
   private answer(source: Source, url: string): Response {

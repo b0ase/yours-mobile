@@ -19,6 +19,7 @@ encrypted on your device and never leave it.
 
 ```bash
 pnpm install
+export VITE_ACCOUNT_SYNC=1   # every build says whether account syncing is in it (0 leaves it out)
 pnpm build            # bWalletX Chrome extension → build/
 pnpm build:mobile     # phone web bundle → build-mobile/
 bash scripts/channel-build.sh android-direct   # or ios-store | ios-private | android-play

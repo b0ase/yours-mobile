@@ -61,6 +61,8 @@ export const JustBIntro = () => {
         opacity: phase === 'fade' ? 0 : 1,
         transition: `opacity ${FADE_MS}ms ease`,
         cursor: 'pointer',
+        // While it fades the wallet shows through: a tap goes to what it is on.
+        pointerEvents: phase === 'fade' ? 'none' : undefined,
       }}
     >
       <video

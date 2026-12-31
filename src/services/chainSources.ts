@@ -15,6 +15,8 @@ export type ChainLookups = {
   txKnown(txid: string): Promise<'known' | 'unknown' | 'unclear'>;
   chainTx(txid: string): Promise<ChainTxAnswer>;
 };
+/** The 1Sat stack also answers for many coins in one request; one it has no clear answer for is left out. */
+export type OneSatLookups = ChainLookups & { spentMany(outpoints: string[]): Promise<Map<string, SpendState>> };
 
 const TXID = /^[0-9a-f]{64}$/;
 const OUTPOINT = /^[0-9a-f]{64}\.(?:0|[1-9]\d{0,9})$/;
@@ -27,7 +29,7 @@ type OneSatServices = {
 const status = (e: unknown) => (e as { status?: unknown } | null)?.status;
 
 /** The 1Sat stack's answers (the toolbox services the wallet factory returns: OneSatServices). */
-export function oneSatChainLookups(services: unknown): ChainLookups | undefined {
+export function oneSatChainLookups(services: unknown): OneSatLookups | undefined {
   const s = services as OneSatServices | null;
   const txo = s?.txo;
   const beef = s?.beef;
@@ -42,18 +44,26 @@ export function oneSatChainLookups(services: unknown): ChainLookups | undefined 
       return status(e) === 404 ? { state: 'unknown' } : { state: 'unclear' };
     }
   };
+  const spentMany: OneSatLookups['spentMany'] = async (outpoints) => {
+    const out = new Map<string, SpendState>();
+    const ops = outpoints.filter((op) => OUTPOINT.test(op));
+    if (!ops.length) return out;
+    try {
+      const said = await txo.getSpends!.call(txo, ops);
+      if (said.length !== ops.length) return out; // answers go by place
+      said.forEach((by, i) => {
+        if (by === null) out.set(ops[i], { state: 'unspent' });
+        else if (typeof by === 'string' && TXID.test(by.toLowerCase()))
+          out.set(ops[i], { state: 'spent', by: by.toLowerCase() });
+      });
+    } catch {
+      // no answer
+    }
+    return out;
+  };
   return {
-    spent: async (outpoint) => {
-      if (!OUTPOINT.test(outpoint)) return { state: 'unclear' };
-      try {
-        const [by] = await txo.getSpends!.call(txo, [outpoint]);
-        if (by === null) return { state: 'unspent' };
-        if (typeof by === 'string' && TXID.test(by.toLowerCase())) return { state: 'spent', by: by.toLowerCase() };
-      } catch {
-        // no answer
-      }
-      return { state: 'unclear' };
-    },
+    spentMany,
+    spent: async (outpoint) => (await spentMany([outpoint])).get(outpoint) ?? { state: 'unclear' },
     txKnown: async (txid) => {
       const r = await chainTx(txid);
       return r.state === 'found' ? 'known' : r.state;

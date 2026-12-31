@@ -459,7 +459,7 @@ describe('A3: rows from a remote store never become spendable unchecked', () => 
       const before = src.slice(Math.max(0, at - 2500), at);
       expect(before).toMatch(/checkBackupRows\(keys, account, storageIdentityKey\)/);
     }
-    const helper = src.slice(src.indexOf('const checkBackupRows'), src.indexOf('const checkBackupRows') + 900);
+    const helper = src.slice(src.indexOf('const checkBackupRows'), src.indexOf('const checkBackupRows') + 1200);
     expect(helper).toMatch(/installInboundSyncGuard\(StorageIdb\)/);
     expect(helper).toMatch(/registerInboundVerifier\(/);
   });

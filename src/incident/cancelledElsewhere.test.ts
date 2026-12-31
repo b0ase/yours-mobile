@@ -495,7 +495,9 @@ describe('the week after a cancel made here, when the device that made the payme
     w.advance(8 * DAY);
     // The payment is answered for; the coin isn't.
     const verifier = B.verifier.spent;
+    const look = B.verifier.look;
     B.verifier.spent = async () => ({ state: 'unclear' });
+    B.verifier.look = async () => new Map();
     expect((await w.releaseStuck(B)).queued).toBe(0);
     for (let i = 0; i < 3; i++) {
       await pull(B);
@@ -504,6 +506,7 @@ describe('the week after a cancel made here, when the device that made the payme
     }
     expect((await coin(w.backup)).spendable).toBe(false);
     B.verifier.spent = verifier;
+    B.verifier.look = look;
     w.advance(7 * HOUR);
     await open(B, N);
     expect(await all(B, N)).toEqual([107_000, 107_000]);

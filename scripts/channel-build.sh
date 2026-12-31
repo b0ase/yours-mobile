@@ -27,6 +27,12 @@ cd "$(dirname "$0")/.."
 
 CH=${1:-}
 
+# Said up front, not after minutes of building (scripts/lib/accountSyncFlag.ts stops every build that doesn't say).
+if [[ ${VITE_ACCOUNT_SYNC:-} != 1 && ${VITE_ACCOUNT_SYNC:-} != 0 ]]; then
+  echo "✗ set VITE_ACCOUNT_SYNC=1 (or 0 to leave account syncing out on purpose)" >&2
+  exit 1
+fi
+
 # bWalletX Desktop (macOS): no Capacitor; the web build is build-desktop/ (vite.config.desktop.ts).
 if [[ $CH == desktop-mac ]]; then
   VERSION=$(node -p "require('./package.json').version")

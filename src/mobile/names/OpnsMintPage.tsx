@@ -58,6 +58,7 @@ import { OpnsVaultCounts, OpnsVaultSection } from './OpnsVaultSection';
 import { isProtected, vaultCounts, vaultedInBatch } from './opnsVault';
 import { nameTierUsd } from './store/tiers';
 import { useMarketAllowed } from '../region/useRegion';
+import { CoinCheckNote } from '../../components/CoinCheckNote';
 
 /**
  * bMint › OpNS names (Desktop / web: desktop.bwalletx.com/bmint/opns; old /opns-mint links redirect here).
@@ -930,6 +931,7 @@ export const OpnsMintPage = () => {
                           <span className="text-[11px] font-normal ml-1" style={{ color: MUTED }}>
                             {balance == null ? '' : usd(balance)}
                           </span>
+                          <CoinCheckNote className="block text-[11px] font-normal" style={{ color: MUTED }} />
                         </div>
                       </div>
                     </div>
