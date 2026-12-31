@@ -97,7 +97,7 @@ import { refreshDelay } from './live/liveLogic';
 import { useCountUp } from './live/useCountUp';
 import { BALANCE_CARDS_ENABLED } from '../storeBuild';
 import { AddressBookPull } from './AddressBook';
-import { cardSats, memberSince, cardBsv, MAIN_CARD_UNIT } from './walletCardText';
+import { cardSats, cardBsvLine, memberSince, cardBsv, MAIN_CARD_UNIT } from './walletCardText';
 import { useCardUnit } from './cardValue';
 import { CardUnitSwitch } from './CardUnitSwitch';
 import { BPulse } from '../../components/BPulse';
@@ -670,7 +670,8 @@ const WalletCardInner = ({
                   )}
                 </span>
                 <span className={`bw-wcard-sats${upToDate ? ' is-uptodate' : ''}`}>
-                  {upToDate ? 'Up to date' : unit === 'usd' ? cardSats(animSats) : formatUSD(animUsd)}
+                  {/* Under a currency figure, the amount in BSV (never sats); under a BSV figure, the currency amount. */}
+                  {upToDate ? 'Up to date' : unit === 'usd' ? cardBsvLine(animSats) : formatUSD(animUsd)}
                 </span>
                 <CoinCheckNote short="line" className="bw-wcard-pending" />
                 <PendingLine sats={sats} pending={incoming} unit={unit} rate={rate} hidden={balanceHidden} />
@@ -918,7 +919,7 @@ const WalletCardInner = ({
                     isDefault={!savedLook && !cardImage && !design}
                     handle={t.tag || cardPaymail(names.paymail)}
                     balance={unit === 'usd' ? formatUSD(animUsd) : cardBsv(animSats, MAIN_CARD_UNIT)}
-                    sub={unit === 'usd' ? cardSats(animSats) : formatUSD(animUsd)}
+                    sub={unit === 'usd' ? cardBsvLine(animSats) : formatUSD(animUsd)}
                     onChange={setLook}
                     onReset={() => {
                       setLook(null);

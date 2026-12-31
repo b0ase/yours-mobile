@@ -1,5 +1,18 @@
 /** Pure text helpers for WalletCard. */
 
+/**
+ * The small line under the card's currency figure: "0.0012 BSV", "12,345.5 BSV", "0 BSV". Exact to the satoshi
+ * (8 places, trailing zeros dropped), so a balance above zero never reads as 0 BSV. Display only.
+ */
+export const cardBsvLine = (sats: number): string => {
+  const s = Math.max(0, Math.round(sats));
+  const whole = Math.floor(s / 1e8).toLocaleString('en-US');
+  const frac = String(s % 1e8)
+    .padStart(8, '0')
+    .replace(/0+$/, '');
+  return `${whole}${frac ? `.${frac}` : ''} BSV`;
+};
+
 /** "12,345 sats" (always shown under the dollar amount, never first). */
 export const cardSats = (sats: number): string => `${Math.max(0, Math.round(sats)).toLocaleString('en-US')} sats`;
 
