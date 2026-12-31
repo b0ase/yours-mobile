@@ -655,7 +655,7 @@ describe('delete (account deletion)', () => {
   /** What the wallet sends for "delete anyway", from a payments_waiting answer. */
   const agree = (r) => `${r.satoshis};${r.references.join(',')}`;
   /** A wallet named `ann` with these payment records. `net`: what the network says about a txid. */
-  const withPayments = async (rows, net = 'unclear', more = {}) => {
+  const withPayments = async (rows, net = 'unclear') => {
     const store = memStore();
     const told = [];
     const asked = [];
@@ -664,7 +664,6 @@ describe('delete (account deletion)', () => {
       env: ENV,
       network: async (txid) => (asked.push(txid), typeof net === 'function' ? net(txid) : net),
       notifyPaid: async (p) => void told.push(p),
-      ...more,
     });
     const u = user();
     await h.register({}, await u.sign('register', { alias: 'ann' }));
@@ -771,11 +770,10 @@ describe('delete (account deletion)', () => {
       throw new Error('offline');
     };
     expect((await unlisted.del())[0]).toBe(200);
-    // A look that never answers: the delete goes on once the budget is spent (3 s live; 100 ms here, not 3 s of waiting).
-    const slow = await withPayments([HELD], () => new Promise(() => undefined), { promoteBudgetMs: 100 });
+    const slow = await withPayments([HELD], () => new Promise(() => undefined));
     const before = Date.now();
     expect((await slow.del())[0]).toBe(200);
-    expect(Date.now() - before).toBeLessThan(1000);
+    expect(Date.now() - before).toBeLessThan(4000);
     const other = await withPayments([HELD, { ...HELD, txid: 'cc'.repeat(32), alias: 'ann-2' }]);
     await other.unlink();
     expect(other.asked).toEqual([HELD.txid]);

@@ -867,8 +867,6 @@ function makeHandlers({
   network = env.NODE_ENV === 'test' || process.env.NODE_ENV === 'test'
     ? async () => 'unclear'
     : require('./paymailStore').networkStatus(env),
-  // How long an inbox read or a delete waits on `network` (PROMOTE_BUDGET_MS). Tests pass a shorter one.
-  promoteBudgetMs = PROMOTE_BUDGET_MS,
 }) {
   const verifySignedOnce = makeReplayGuard();
   // Company paymails (PAYMAIL_COMPANIES): the alias row (identity key) is provisioned in the DB by the owner;
@@ -1088,7 +1086,7 @@ function makeHandlers({
       }),
     ).catch(() => undefined);
     let timer;
-    await Promise.race([work, new Promise((r) => (timer = setTimeout(r, promoteBudgetMs)))]);
+    await Promise.race([work, new Promise((r) => (timer = setTimeout(r, PROMOTE_BUDGET_MS)))]);
     clearTimeout(timer);
   };
 
@@ -1123,7 +1121,7 @@ function makeHandlers({
     const rows = await store.listHeld(key, alias).catch((e) => (failed(e), []));
     const all = Promise.all(rows.map((p) => look(p).catch(failed)));
     let timer;
-    await Promise.race([all, new Promise((r) => (timer = setTimeout(r, promoteBudgetMs)))]);
+    await Promise.race([all, new Promise((r) => (timer = setTimeout(r, PROMOTE_BUDGET_MS)))]);
     clearTimeout(timer);
   };
 
