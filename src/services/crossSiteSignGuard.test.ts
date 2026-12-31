@@ -793,33 +793,49 @@ describe('re-review 13 Nov: more spellings (N5)', () => {
 });
 
 describe('re-review 13 Nov: random binary is not read as naming a site (N4)', () => {
-  // xorshift32: reproducible, better spread than the LCG above.
+  // xorshift32: reproducible, better spread than the LCG above. A plain loop: Array.from with a callback per byte took
+  // three times as long.
   const xs = (seed: number) => {
     let x = seed >>> 0 || 1;
-    return (n: number) =>
-      Array.from({ length: n }, () => {
-        x ^= x << 13;
-        x >>>= 0;
-        x ^= x >>> 17;
-        x ^= x << 5;
-        x >>>= 0;
-        return x & 0xff;
-      });
+    const step = () => {
+      x ^= x << 13;
+      x >>>= 0;
+      x ^= x >>> 17;
+      x ^= x << 5;
+      x >>>= 0;
+      return x & 0xff;
+    };
+    const next = (n: number) => {
+      const out: number[] = [];
+      for (let i = 0; i < n; i++) out.push(step());
+      return out;
+    };
+    const skip = (n: number) => {
+      for (let i = 0; i < n; i++) step();
+    };
+    return { next, skip };
   };
-  test('4,000 random 4 KB blobs and 300 random 64 KB blobs: none refused', () => {
+  // One stream of blobs, read in two tests (the scan is some 80 µs a KB, so all of it in one test ran over 3 s): the
+  // first 4,000 are 4 KB, the next 300 are 64 KB.
+  const SEED = 20261113;
+  const SMALL = 4000;
+  const noneRefused = (blobs: number, size: number, skip = 0) => {
+    const r = xs(SEED);
+    r.skip(skip * 4096);
     let refused = 0;
     const examples: string[] = [];
-    const r = xs(20261113);
-    for (let k = 0; k < 4300; k++) {
-      const data = r(k < 4000 ? 4096 : MAX_SIGN_DATA);
-      const why = crossSiteSignRefusal('https://app.example', { data });
+    for (let k = 0; k < blobs; k++) {
+      const why = crossSiteSignRefusal('https://app.example', { data: r.next(size) });
       if (why) {
         refused++;
         if (examples.length < 3) examples.push(why);
       }
     }
     expect({ refused, examples }).toEqual({ refused: 0, examples: [] });
-  }, 60_000);
+  };
+  test('4,000 random 4 KB blobs: none refused', () => noneRefused(SMALL, 4096));
+  test('300 random 64 KB blobs (the largest a site may send): none refused', () =>
+    noneRefused(300, MAX_SIGN_DATA, SMALL));
   test('a gzip bomb is refused; a gzip of 200 KB of legitimate text is read', () => {
     expect(
       crossSiteSignRefusal('https://app.example', { data: Array.from(gzipSync(new Uint8Array(10_000_000))) }),
