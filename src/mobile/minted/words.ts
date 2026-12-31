@@ -31,20 +31,15 @@ export const seenLabel = (i: MintedItem): string => SEEN_MEANS.find((s) => s.see
 export const SEEN_MEANS: { seen: Seen; label: string; means: string }[] = [
   {
     seen: 'private',
-    label: 'Private',
-    means: 'On chain, encrypted. Only you can open it, and nothing says whose it is.',
+    label: 'Encrypted',
+    means: 'On chain, encrypted. Only your wallet can open this copy, and nothing says whose it is.',
   },
   {
     seen: 'encrypted',
-    label: 'Encrypted',
-    means: "On chain, encrypted. Only you can open it, but your wallet's public ID shows next to it.",
+    label: 'Encrypted, ID shown',
+    means: "On chain, encrypted. Only your wallet can open this copy, but your wallet's public ID shows next to it.",
   },
   { seen: 'public', label: 'Public', means: 'On chain, and anyone can read it.' },
-  {
-    seen: 'unchecked',
-    label: 'Not checked',
-    means: "On chain, encrypted. Couldn't check whether you have made it public.",
-  },
 ];
 
 /** A new version of a document is a new thing to read. */

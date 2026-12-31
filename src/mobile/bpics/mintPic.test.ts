@@ -11,7 +11,7 @@ import type { OneSatContext } from '@1sat/actions';
 const { mintPic, picCost } = await import('./mintPic');
 const { mintMedia } = await import('../mint/mintMedia');
 const { myPics } = await import('./myPics');
-const { PrivateBadge, WhoCanOpen } = await import('./PicPrivacy');
+const { EncryptedBadge, WhoCanOpen } = await import('./PicPrivacy');
 const { listPrivateMedia, MEDIA_LABEL } = await import('../private/privateMint');
 const { RepeatGuard } = await import('../../services/repeatGuard');
 
@@ -178,10 +178,10 @@ describe('the private list', () => {
   });
 });
 
-describe('the Private badge', () => {
+describe('the Encrypted badge', () => {
   const tx = (c: string) => c.repeat(64);
-  const badge = (it: Parameters<typeof PrivateBadge>[0]['it']) =>
-    renderToStaticMarkup(createElement(PrivateBadge, { it })).includes('Private');
+  const badge = (it: Parameters<typeof EncryptedBadge>[0]['it']) =>
+    renderToStaticMarkup(createElement(EncryptedBadge, { it })).includes('Encrypted');
   const says = (it: Parameters<typeof WhoCanOpen>[0]['it']) => renderToStaticMarkup(createElement(WhoCanOpen, { it }));
   const held = (c: string) => ({
     origin: `${tx(c)}_0`,
@@ -190,36 +190,37 @@ describe('the Private badge', () => {
     url: 'https://x.example/y',
     output: { outpoint: `${tx(c)}.0` },
   });
-  const piece = (c: string, revealed: boolean | null = false, mime = 'image/jpeg') =>
+  const piece = (c: string, publicCopy?: string, mime = 'image/jpeg') =>
     ({
       outpoint: `${tx(c)}:0`,
       kid: 'k',
       header: { name: c, mime },
       file: new Uint8Array(FILE),
       url: 'blob:x',
-      revealed,
+      publicCopy,
     }) as never;
 
   test('a picture already added unticked is on chain as it is: no badge, and its page says anyone can open it', () => {
     const [old] = myPics([held('a')], [], []);
     expect(badge(old)).toBe(false);
     expect(says(old)).toContain('Anyone can open this picture');
-    expect(says(old)).not.toContain('Only you');
+    expect(says(old)).not.toContain('Only');
   });
-  test('an encrypted one has the badge; one made public since does not', () => {
-    const [mine, shown] = myPics([], [piece('b'), piece('c', true)], []);
-    expect([badge(mine), badge(shown)]).toEqual([true, false]);
-    expect(says(mine)).toContain('Only you can open this picture');
-    expect(says(shown)).toContain('Anyone can open this picture');
+  test('an encrypted one says so of this copy, and claims nothing about others', () => {
+    const [mine] = myPics([], [piece('b')], []);
+    expect(badge(mine)).toBe(true);
+    expect(says(mine)).toContain('This copy is encrypted. Only your wallet can open it.');
+    expect(says(mine)).not.toMatch(/[Pp]rivate|[Oo]nly you |public|check/);
     // Its on-chain bytes are no picture: opened from memory, never linked to.
     expect(mine.file?.type).toBe('image/jpeg');
     expect(mine.walletUrl).toBeUndefined();
   });
-  test('not known whether it was made public: no badge, no "Only you"', () => {
-    const [it] = myPics([], [piece('h', null)], []);
-    expect(badge(it)).toBe(false);
-    expect(says(it)).toContain('Couldn&#x27;t check who can open this picture');
-    expect(says(it)).not.toContain('Only you');
+  test('with a public copy known: still encrypted, and a link to the other', () => {
+    const [mine] = myPics([], [piece('c', tx('9'))], []);
+    expect(badge(mine)).toBe(true);
+    expect(says(mine)).toContain('This copy is encrypted.');
+    expect(says(mine)).toContain('also a public copy');
+    expect(says(mine)).toContain(`href="https://whatsonchain.com/tx/${tx('9')}"`);
   });
   test('just minted: the badge follows how it really went out, and it is listed once', () => {
     const now = [
@@ -237,14 +238,14 @@ describe('the Private badge', () => {
     ]);
   });
   test('other private files are not pictures', () => {
-    expect(myPics([], [piece('f', false, 'audio/mpeg'), piece('g', false, 'image/svg+xml')], [])).toEqual([]);
+    expect(myPics([], [piece('f', undefined, 'audio/mpeg'), piece('g', undefined, 'image/svg+xml')], [])).toEqual([]);
   });
   test('the page mints and marks pictures only through these', () => {
     const page = readFileSync(new URL('./BPicsPage.tsx', import.meta.url), 'utf8');
     expect(page).toContain('await mintPic(apiContext, {');
     expect(page).not.toContain('mintMedia');
     expect(page).not.toContain('> Private');
-    expect(page.match(/<PrivateBadge/g)?.length).toBe(2);
+    expect(page.match(/<EncryptedBadge/g)?.length).toBe(2);
     expect(page).toContain('<WhoCanOpen it={it} />');
   });
 });

@@ -50,7 +50,7 @@ import {
 } from './bpics';
 import { mintPic, picCost } from './mintPic';
 import { myPics, txidOf, type Item, type JustMinted } from './myPics';
-import { PrivateBadge, WhoCanOpen } from './PicPrivacy';
+import { EncryptedBadge, WhoCanOpen } from './PicPrivacy';
 import { Badge } from './Badge';
 import { usePrivateMedia } from '../private/PrivateVault';
 import { ALLOWED_COLLECTIONS, fetchCollectionPage, COLLECTION_PAGE, ordfsUrl, type ChainPic } from './collections';
@@ -202,7 +202,7 @@ const Grid = ({ items, onOpen }: { items: Item[]; onOpen: (i: number) => void })
         <PicImg urls={it.urls} alt={it.name} />
         <div className="absolute top-2 left-2 flex gap-1">
           {(it.pending || it.height === 0) && <Badge tone="gold">Pending</Badge>}
-          <PrivateBadge it={it} />
+          <EncryptedBadge it={it} />
         </div>
         <div
           className="absolute inset-x-0 bottom-0 px-3 pt-8 pb-2 flex items-center gap-2 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
@@ -743,7 +743,7 @@ const Mine = ({ q, justMinted, onMint }: { q: string; justMinted: JustMinted[]; 
       )}
       {sealed.hasMore && (
         <div className="my-4">
-          <GoldButton onClick={sealed.loadMore}>Show older private pictures</GoldButton>
+          <GoldButton onClick={sealed.loadMore}>Show older encrypted pictures</GoldButton>
         </div>
       )}
       <Sentinel active={hasMore && !loading && !error && items.length > 0} onMore={() => void loadMore()} />
@@ -951,7 +951,7 @@ const Lightbox = ({
               <Globe size={11} /> Shared in bPics
             </Badge>
           )}
-          <PrivateBadge it={it} size={11} />
+          <EncryptedBadge it={it} size={11} />
         </div>
         <WhoCanOpen it={it} />
         {it.description && (
@@ -1143,7 +1143,9 @@ const MintPicSheet = ({ onClose, onMinted }: { onClose: () => void; onMinted: (m
               <Badge tone="gold">Pending</Badge>
               <p>
                 “{title.trim()}” is sent to the network. It shows Pending until it's confirmed in a block.{' '}
-                {share ? 'It will appear in the public library shortly.' : 'It is encrypted: only you can open it.'}
+                {share
+                  ? 'It will appear in the public library shortly.'
+                  : 'It is encrypted: only your wallet can open it.'}
               </p>
               <a
                 href={wocTxUrl(done)}
@@ -1250,7 +1252,7 @@ const MintPicSheet = ({ onClose, onMinted }: { onClose: () => void; onMinted: (m
                     <span className="block text-xs mt-0.5" style={{ color: MUTED }}>
                       {share
                         ? 'Anyone can see it in the public library.'
-                        : 'Private: encrypted on this device before it goes on chain, so only you can open it.'}
+                        : "Encrypted: only your wallet can open it. It isn't listed in the library."}
                     </span>
                   </span>
                 </label>
@@ -1315,7 +1317,7 @@ const MintPicSheet = ({ onClose, onMinted }: { onClose: () => void; onMinted: (m
           {
             address: share
               ? `Mint "${title.trim()}" publicly`
-              : `Mint "${title.trim()}" privately (only you can open it)`,
+              : `Mint "${title.trim()}" encrypted (only your wallet can open it)`,
             amount: pic ? formatBytes(pic.bytes) : '',
           },
           ...(cost ? [{ address: 'Network fee (est.)', amount: money(cost.networkSats, rate) }] : []),

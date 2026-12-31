@@ -1176,8 +1176,8 @@ export const MintSheet = ({
               <div className="flex flex-col gap-3 text-sm">
                 {isPrivate ? (
                   <p>
-                    "{title.trim()}" is minted privately: only you can see it. It is in bMint › Your vault › Private,
-                    where you can reveal it later.
+                    "{title.trim()}" is minted encrypted: only your wallet can open it. It is in bMint › Your vault ›
+                    Encrypted, where you can reveal it later.
                   </p>
                 ) : numberedDone > 0 ? (
                   <p>

@@ -4,7 +4,7 @@ import {
   PRIVATE_BASKET,
   readMediaHead,
   readMediaAction,
-  readReveals,
+  readPublicCopies,
   type PrivateItem,
 } from '../../private/privateMint';
 import { isKid, type MediaKind } from '../../private/records';
@@ -64,13 +64,13 @@ export const privateReader: Reader = {
       if (outputs.length < PAGE) break;
     }
     if (!heads.length) return [];
-    const [actions, revealed] = await Promise.all([listAll(wallet, [MEDIA_LABEL]), readReveals(wallet)]);
+    const [actions, revealed] = await Promise.all([listAll(wallet, [MEDIA_LABEL]), readPublicCopies(wallet, false)]);
     const times = new Map(actions.map((a) => [a.txid, a]));
     return heads.flatMap((h): MintedItem[] => {
       const txid = txidOf(h.outpoint);
       const a = times.get(txid);
       if (offChain(a?.status)) return [];
-      const open = revealed(h.outpoint.replace(/[._]/, ':'));
+      const open = revealed.marked.has(h.outpoint.replace(/[._]/, ':'));
       return [
         {
           key: `private:${h.outpoint}`,
@@ -81,8 +81,8 @@ export const privateReader: Reader = {
           at: timeOf(a?.labels),
           versions: 1,
           copies: 1,
-          seen: open === null ? 'unchecked' : open ? 'public' : 'private',
-          revealed: open === true,
+          seen: open ? 'public' : 'private',
+          revealed: open,
           ...(stillGoing(a?.status) ? { pending: true } : {}),
           ref: { index: h.index, id: h.id },
         },

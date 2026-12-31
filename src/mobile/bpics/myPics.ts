@@ -16,9 +16,10 @@ export type Item = {
   who?: string;
   avatar?: string;
   shared?: boolean;
-  /** My pics only. 'you' = really encrypted, not revealed. The Private badge shows for nothing else.
-   *  'unknown' = encrypted, but whether it was revealed couldn't be found out. */
-  opens?: 'you' | 'anyone' | 'revealed' | 'unknown';
+  /** My pics only: this copy is encrypted, by its own record. False = it is on chain as it is. */
+  encrypted?: boolean;
+  /** The transaction of a public copy of an encrypted picture, when one is known. */
+  publicCopy?: string;
   pending?: boolean;
   pic?: Pic;
   walletUrl?: string;
@@ -59,7 +60,7 @@ export function myPics(held: Held[], sealed: PrivatePiece[], justMinted: JustMin
           contentType: 'image/jpeg',
           pending: true,
           shared: !m.sealed,
-          opens: m.sealed ? 'you' : 'anyone',
+          encrypted: m.sealed,
         }),
       ),
     ...opened.map(
@@ -70,7 +71,8 @@ export function myPics(held: Held[], sealed: PrivatePiece[], justMinted: JustMin
         name: p.header.name,
         description: '',
         contentType: p.header.mime,
-        opens: p.revealed === null ? 'unknown' : p.revealed ? 'revealed' : 'you',
+        encrypted: true,
+        publicCopy: p.publicCopy,
         file: new Blob([p.file], { type: p.header.mime }),
       }),
     ),
@@ -83,7 +85,7 @@ export function myPics(held: Held[], sealed: PrivatePiece[], justMinted: JustMin
         description: '',
         contentType: p.type ?? '',
         shared: shared.has(txidOf(p.origin)) || undefined,
-        opens: 'anyone',
+        encrypted: false,
         walletUrl: p.url,
       }),
     ),

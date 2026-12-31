@@ -1,7 +1,9 @@
 import 'fake-indexeddb/auto';
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { inscribe, type OneSatContext } from '@1sat/actions';
-import { Script, Transaction, Utils, type WalletInterface } from '@bsv/sdk';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { executeTrackedAction, inscribe, mintCollection, mintCollectionItem, type OneSatContext } from '@1sat/actions';
+import { buildInscriptionScript } from '@1sat/templates';
+import { P2PKH, PrivateKey, Transaction, Utils, type WalletInterface } from '@bsv/sdk';
+import type { PrivateItem } from '../mobile/private/privateMint';
 import { teardownSim, World } from '../testing/twoDeviceSim/world';
 
 /**
@@ -12,8 +14,8 @@ import { teardownSim, World } from '../testing/twoDeviceSim/world';
 (globalThis as Record<string, unknown>).__MARKET_BLOCKLIST_URL__ = '';
 (globalThis as Record<string, unknown>).__MARKET_REPORT_URL__ = '';
 const { mintPic } = await import('../mobile/bpics/mintPic');
+const { mintMedia } = await import('../mobile/mint/mintMedia');
 const P = await import('../mobile/private/privateMint');
-const { mediaRevealInscriptionMap, mediaRevealOf } = await import('../mobile/private/records');
 const { RepeatGuard } = await import('../services/repeatGuard');
 
 const TITLE = 'Garden on Sunday';
@@ -87,51 +89,110 @@ describe('a private picture in the real wallet', () => {
       }
     }, 90_000);
 
-  test('its public copy is always seen: marked or from before the mark, failed, and on another device', async () => {
+  const known = async (d: { wallet: unknown }, sizes: number[], items: PrivateItem[]) => {
+    const { of } = await P.readPublicCopies(d.wallet as never);
+    return sizes.map((n) => of(items.find((i) => i.file.length === n + 4)!));
+  };
+  const publicMint = (f: number[], map?: Record<string, string>) =>
+    inscribe.execute(ctx(w.A), { base64Content: Utils.toBase64(f), contentType: 'image/jpeg', map });
+
+  test('a public copy is known: marked as a reveal, made by a public mint, and on another device', async () => {
     w = await World.open({ seed: 12 });
     try {
       await w.receive('A', 5_000_000);
-      const [old, marked, untouched] = [bytes(900), bytes(1200), bytes(1500)];
-      for (const f of [old, marked, untouched]) await mint(f);
+      const sizes = [900, 1200, 1500];
+      for (const n of sizes) await mint(bytes(n));
       const { items } = await P.listPrivateMedia(w.A.wallet as never);
-      const at = (n: number) => items.find((i) => i.file.length === n + 4)!;
-      const states = async (d: { wallet: unknown } = w.A) => {
-        const revealed = await P.readReveals(d.wallet as never);
-        return [900, 1200, 1500].map((n) => revealed(at(n).outpoint));
-      };
-      expect(await states()).toEqual([false, false, false]);
+      expect(await known(w.A, sizes, items)).toEqual([undefined, undefined, undefined]);
 
-      // As it was done before: the copy went out, and the post that carried the mark never did.
-      const before = await inscribe.execute(ctx(w.A), {
-        base64Content: Utils.toBase64(old),
-        contentType: 'image/jpeg',
-        map: mediaRevealInscriptionMap(at(900).outpoint),
-      });
-      expect(before.error).toBeUndefined();
-      expect(await states()).toEqual([true, false, false]);
-
-      // As it is done now: the transaction with the mark is the one that went out, and output 0 is the copy.
-      const now = await P.revealInscription(ctx(w.A), at(1200));
+      const minted = (await publicMint(bytes(900))).txid!;
+      const revealed = await P.revealInscription(ctx(w.A), items.find((i) => i.file.length === 1204)!);
       const { actions } = await (w.A.wallet as unknown as WalletInterface).listActions({
         labels: [P.REVEAL_LABEL],
         includeOutputs: true,
       });
-      expect(actions.map((a) => a.txid)).toEqual([now]);
-      expect(actions[0].outputs?.find((o) => o.outputIndex === 0)?.tags).toContain(P.revealTag(at(1200).outpoint));
-      const out = Transaction.fromHex(rawOf(now)).outputs[0].lockingScript;
-      expect(mediaRevealOf(Script.fromHex(out.toHex()))).toBe(at(1200).outpoint);
-      expect(await states()).toEqual([true, true, false]);
+      expect(actions.map((a) => a.txid)).toEqual([revealed]);
+      expect(runs(rawOf(revealed), bytes(1200))).toBeGreaterThan(90);
+      expect(await known(w.A, sizes, items)).toEqual([minted, revealed, undefined]);
 
       await w.sync('A');
       await w.sync('B');
-      expect(await states(w.B)).toEqual([true, true, false]);
+      expect((await known(w.B, sizes, items))[1]).toBe(revealed);
 
-      for (const txid of [before.txid!, now]) await setStatus(txid, 'sending');
-      expect(await states()).toEqual([true, true, false]);
-      for (const txid of [before.txid!, now]) await setStatus(txid, 'failed');
-      expect(await states()).toEqual([null, null, false]);
-      expect((await P.stillPrivate(w.A.wallet as never, items)).items.map((i) => i.file.length)).toEqual([1504]);
+      // Failed: no longer known, and not paid for again.
+      await setStatus(revealed, 'failed');
+      expect((await known(w.A, sizes, items))[1]).toBeUndefined();
+      const plan = await P.planToReveal(w.A.wallet as never, items);
+      expect([plan.items.map((i) => i.file.length), plan.already, plan.unsure]).toEqual([[1504], 1, 1]);
     } finally {
+      await w.close();
+    }
+  }, 90_000);
+
+  test('a public picture that failed for good stops nothing for the others', async () => {
+    w = await World.open({ seed: 21 });
+    try {
+      await w.receive('A', 5_000_000);
+      await mint(bytes(900));
+      const { items } = await P.listPrivateMedia(w.A.wallet as never);
+      for (const req of ['unmined', 'invalid', 'doubleSpend']) {
+        const { txid } = await publicMint(bytes(5000));
+        await setStatus(txid!, 'failed');
+        const [q] = await w.A.s.findProvenTxReqs({ partial: { txid } });
+        await w.A.s.updateProvenTxReq(q.provenTxReqId, { status: req } as never);
+        expect([req, (await P.planToReveal(w.A.wallet as never, items)).items.length]).toEqual([req, 1]);
+      }
+    } finally {
+      await w.close();
+    }
+  }, 90_000);
+
+  test('a collection mint carries the hash of its file, so the same picture is known', async () => {
+    w = await World.open({ seed: 23 });
+    // 1Sat's collection mints need a published identity to sign with; this writes what they write, tags and all.
+    const asLibrary = async (c: OneSatContext, m: { base64Content: string; contentType: string; name: string }) =>
+      executeTrackedAction(c.wallet, {
+        description: `Create collection item: ${m.name}`,
+        outputs: [
+          {
+            lockingScript: buildInscriptionScript(
+              new P2PKH().lock(PrivateKey.fromRandom().toAddress()),
+              new Uint8Array(Utils.toArray(m.base64Content, 'base64')),
+              m.contentType,
+              { app: 'bWallet', type: 'ord', name: m.name },
+            ).toHex(),
+            satoshis: 1,
+            outputDescription: 'Collection item inscription',
+            basket: '1sat',
+            tags: [`type:${m.contentType}`, 'origin', 'subType:collectionItem'],
+          },
+        ],
+        options: { acceptDelayedBroadcast: false, randomizeOutputs: false },
+      });
+    const spies = [mintCollection, mintCollectionItem].map((m) =>
+      spyOn(m, 'execute').mockImplementation(asLibrary as never),
+    );
+    try {
+      await w.receive('A', 5_000_000);
+      await mint(bytes(900));
+      const { items } = await P.listPrivateMedia(w.A.wallet as never);
+      const r = await mintMedia(ctx(w.A), {
+        base64Content: Utils.toBase64(bytes(900)),
+        contentType: 'image/jpeg',
+        title: 'One',
+        description: '',
+        collection: { kind: 'new', name: 'Garden' },
+        feeSats: 0,
+      });
+      expect(await known(w.A, [900], items)).toEqual([r.txid]);
+      const { outputs } = await (w.A.wallet as unknown as WalletInterface).listOutputs({
+        basket: '1sat',
+        includeTags: true,
+      });
+      expect(outputs.length).toBe(2); // the collection and the item
+      expect(outputs.every((o) => o.tags?.includes(`sha256:${items[0].header.sha256}`))).toBe(true);
+    } finally {
+      spies.forEach((x) => x.mockRestore());
       await w.close();
     }
   }, 90_000);

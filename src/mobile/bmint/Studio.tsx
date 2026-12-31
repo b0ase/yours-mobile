@@ -13,7 +13,6 @@ import { useRelayxAccount } from '../sweep/useRelayxAccount';
 import { loadSavedRelayx } from '../sweep/relayxSaved';
 import type { Found } from '../../sweep/relayxRecover';
 import { coverOf, groupVault, PRIVATE_ID, runCollection, type SubVault, type VaultPiece } from './lib/vaultGroups';
-import type { Revealed } from '../private/privateMint';
 import { RevealSheet, usePrivateMedia, type PrivatePiece } from '../private/PrivateVault';
 import { DROP_ACCEPT, DROP_UNSUPPORTED, handOff, TILE_LABEL, tileForFile, whoCanSee, type DropTile } from './lib/drop';
 import { MARKET_ENABLED } from '../storeBuild';
@@ -279,25 +278,23 @@ const PieceArt = ({ piece }: { piece?: VaultPiece }) => {
   return <HubArt id={piece?.kind === 'music' ? 'music' : 'books'} />;
 };
 
-const PrivateTile = ({ item, onOpen, revealed }: { item: VaultPiece; onOpen: () => void; revealed: Revealed }) => (
+const PrivateTile = ({ item, onOpen, publicCopy }: { item: VaultPiece; onOpen: () => void; publicCopy: boolean }) => (
   <button
     type="button"
     className="bm-vtile"
     onClick={onOpen}
-    // Only one known to be private is offered: another could be paid for and posted twice.
-    disabled={revealed !== false}
-    aria-label={`${item.name}, ${revealed === null ? 'not checked' : revealed ? 'public' : 'private. Reveal'}`}
+    // One with a public copy isn't offered again: it would be paid for and posted twice.
+    disabled={publicCopy}
+    aria-label={`${item.name}, encrypted. ${publicCopy ? "There's also a public copy" : 'Reveal'}`}
   >
     <span className="bm-vart">
       <PieceArt piece={item} />
-      <span className="bm-chip bm-vpending">{revealed === null ? 'Not checked' : revealed ? 'Public' : 'Private'}</span>
+      <span className="bm-chip bm-vpending">Encrypted</span>
       <Seal className="bm-vseal" />
     </span>
     <span className="bm-vcap">
       <b>{item.name}</b>
-      <span>
-        {revealed === null ? "Couldn't check who can open this" : revealed ? 'Revealed' : 'Only you · tap to reveal'}
-      </span>
+      <span>{publicCopy ? "There's also a public copy" : 'Tap to reveal'}</span>
     </span>
   </button>
 );
@@ -385,15 +382,12 @@ export const Vault = ({ name }: { name: string }) => {
       </div>
       {inside?.id === PRIVATE_ID && (
         <p className="bm-fine">
-          These are encrypted with your keys, so only you can open them, except any marked Public. Revealing one makes
-          it public for good.
-          {priv.items.some((p) => p.revealed === null) &&
-            " Couldn't check whether some of them have been made public."}{' '}
-          {priv.items.some((p) => p.revealed === false) && (
+          These copies are encrypted: only your wallet can open them. Revealing one makes a public copy, for good.{' '}
+          {priv.items.some((p) => !p.publicCopy) && (
             <button
               type="button"
               className="bm-btn"
-              onClick={() => setRevealing(priv.items.filter((p) => p.revealed === false))}
+              onClick={() => setRevealing(priv.items.filter((p) => !p.publicCopy))}
             >
               Reveal all
             </button>
@@ -411,7 +405,7 @@ export const Vault = ({ name }: { name: string }) => {
           {inside.items.map((i) => {
             const p = privByKey.get(i.key);
             return p ? (
-              <PrivateTile key={i.key} item={i} revealed={p.revealed} onOpen={() => setRevealing([p])} />
+              <PrivateTile key={i.key} item={i} publicCopy={!!p.publicCopy} onOpen={() => setRevealing([p])} />
             ) : (
               <VaultTile key={i.key} item={i} />
             );

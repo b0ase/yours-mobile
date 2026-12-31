@@ -3,7 +3,6 @@ import { createPortal } from 'react-dom';
 import {
   Box,
   ChevronRight,
-  CircleHelp,
   FileText,
   Globe,
   Image as ImageIcon,
@@ -43,7 +42,7 @@ const ICON: Record<MintedKind, typeof Lock> = {
   sheet: SheetIcon,
   other: Box,
 };
-const SEEN: Record<Seen, typeof Lock> = { private: Lock, encrypted: KeyRound, public: Globe, unchecked: CircleHelp };
+const SEEN: Record<Seen, typeof Lock> = { private: Lock, encrypted: KeyRound, public: Globe };
 
 /** The app a document or a spreadsheet belongs to, by its own tile. */
 const tileFor = (i: MintedItem): string | undefined =>

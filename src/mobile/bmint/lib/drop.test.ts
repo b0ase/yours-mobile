@@ -25,7 +25,7 @@ describe('tileForFile', () => {
 });
 
 describe('who can see it', () => {
-  test('says private only for what the Mint sheet really encrypts', () => {
+  test('says encrypted only for what the Mint sheet really encrypts', () => {
     for (const [type, name] of [
       ['image/png', 'a.png'],
       ['audio/mpeg', 'a.mp3'],
@@ -35,7 +35,7 @@ describe('who can see it', () => {
       ['text/html', 'a.html'],
     ]) {
       const says = whoCanSee(tileForFile(type, name)!);
-      expect([type, says.startsWith('Only you')]).toEqual([type, mintIsPrivate(false, type)]);
+      expect([type, says.startsWith('Encrypted')]).toEqual([type, mintIsPrivate(false, type)]);
     }
   });
 });
