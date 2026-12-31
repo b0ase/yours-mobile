@@ -97,7 +97,7 @@ import { refreshDelay } from './live/liveLogic';
 import { useCountUp } from './live/useCountUp';
 import { BALANCE_CARDS_ENABLED } from '../storeBuild';
 import { AddressBookPull } from './AddressBook';
-import { cardSats, cardBsvLine, memberSince, cardBsv, MAIN_CARD_UNIT } from './walletCardText';
+import { cardBsvLine, currencyLine, memberSince, cardBsv, MAIN_CARD_UNIT } from './walletCardText';
 import { useCardUnit } from './cardValue';
 import { CardUnitSwitch } from './CardUnitSwitch';
 import { BPulse } from '../../components/BPulse';
@@ -671,7 +671,7 @@ const WalletCardInner = ({
                 </span>
                 <span className={`bw-wcard-sats${upToDate ? ' is-uptodate' : ''}`}>
                   {/* Under a currency figure, the amount in BSV (never sats); under a BSV figure, the currency amount. */}
-                  {upToDate ? 'Up to date' : unit === 'usd' ? cardBsvLine(animSats) : formatUSD(animUsd)}
+                  {upToDate ? 'Up to date' : unit === 'usd' ? cardBsvLine(animSats) : currencyLine(animUsd)}
                 </span>
                 <CoinCheckNote short="line" className="bw-wcard-pending" />
                 <PendingLine sats={sats} pending={incoming} unit={unit} rate={rate} hidden={balanceHidden} />
@@ -888,14 +888,14 @@ const WalletCardInner = ({
           last sync with the other devices (services/balanceTruth.ts, plan fix 5, 13 Nov 2026). */}
       {/* Not gated on `known`: while a restored wallet moves to this device the balance can't load, and the backup's total shows here. */}
       <BalanceTruthLines
-        fmt={(n) => (unit === 'usd' && rate > 0 ? formatUSD((n * rate) / 100_000_000) : cardSats(n))}
+        fmt={(n) => (unit === 'usd' && rate > 0 ? formatUSD((n * rate) / 100_000_000) : cardBsvLine(n))}
         hidden={balanceHidden}
         refreshKey={sats}
       />
       {/* Payments this device holds and never sends by itself (restored from a backup): Send now or Cancel. */}
       {known && (
         <HeldPayments
-          fmt={(n) => (unit === 'usd' && rate > 0 ? formatUSD((n * rate) / 100_000_000) : cardSats(n))}
+          fmt={(n) => (unit === 'usd' && rate > 0 ? formatUSD((n * rate) / 100_000_000) : cardBsvLine(n))}
           hidden={balanceHidden}
           refreshKey={sats}
         />
@@ -919,7 +919,7 @@ const WalletCardInner = ({
                     isDefault={!savedLook && !cardImage && !design}
                     handle={t.tag || cardPaymail(names.paymail)}
                     balance={unit === 'usd' ? formatUSD(animUsd) : cardBsv(animSats, MAIN_CARD_UNIT)}
-                    sub={unit === 'usd' ? cardBsvLine(animSats) : formatUSD(animUsd)}
+                    sub={unit === 'usd' ? cardBsvLine(animSats) : currencyLine(animUsd)}
                     onChange={setLook}
                     onReset={() => {
                       setLook(null);
@@ -974,10 +974,8 @@ class WalletCardBoundary extends Component<
         <div className="bw-wcard" role="group" aria-label="Wallet balance">
           <div className="bw-wcard-face bw-wcard-front">
             <div className="bw-wcard-centre">
-              <span className="bw-wcard-usd">{Number.isFinite(usd) ? `$${usd.toFixed(2)}` : '—'}</span>
-              <span className="bw-wcard-sats">
-                {Number.isFinite(sats) ? `${Math.round(sats).toLocaleString('en-US')} sats` : ''}
-              </span>
+              <span className="bw-wcard-usd">{currencyLine(usd)}</span>
+              <span className="bw-wcard-sats">{Number.isFinite(sats) ? cardBsvLine(sats) : ''}</span>
               <button
                 type="button"
                 className="bw-wcard-retry"

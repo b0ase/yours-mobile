@@ -1,15 +1,14 @@
 import { lazy, Suspense, useEffect, useState, type MouseEvent } from 'react';
 import { tickText } from './liveLogic';
+import { cardBsvLine } from '../walletCardText';
 import { useLive, visibleTicks } from './liveBus';
 
 const HistoryScreen = lazy(() => import('../HistoryScreen'));
 
-const fmt = (n: number) => Math.round(n).toLocaleString('en-US');
-
 /**
- * Under the card's balance: the last few payments as they happen ("−27 sats · TokenBlaster", "+500 sats ·
- * received"), each fading after a few seconds, and a meter per live dApp session ("TokenBlaster session: 1,240
- * sats left"). Tap → History. Styles: .bw-live* in mobile.css. Hidden while the balance is hidden.
+ * Under the card's balance: the last few payments as they happen ("−0.00000027 BSV · TokenBlaster", "+0.000005 BSV ·
+ * received"), each fading after a few seconds, and a meter per live dApp session ("TokenBlaster session: 0.0000124
+ * BSV left"). Tap → History. Styles: .bw-live* in mobile.css. Hidden while the balance is hidden.
  */
 export const LiveTicker = ({ hidden = false }: { hidden?: boolean }) => {
   const live = useLive();
@@ -47,10 +46,10 @@ export const LiveTicker = ({ hidden = false }: { hidden?: boolean }) => {
             type="button"
             className="bw-live-session"
             onClick={open}
-            title={`${fmt(s.spent)} of ${fmt(s.ceiling)} sats used`}
+            title={`${cardBsvLine(s.spent)} of ${cardBsvLine(s.ceiling)} used`}
           >
             <span className="bw-live-dot" aria-hidden="true" />
-            {s.label} session: <b>{fmt(s.left)}</b> sats left
+            {s.label} session: <b>{cardBsvLine(s.left)}</b> left
             <span className="bw-live-bar" aria-hidden="true">
               <span style={{ width: `${Math.max(2, Math.round((s.left / Math.max(1, s.ceiling)) * 100))}%` }} />
             </span>

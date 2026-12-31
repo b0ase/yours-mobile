@@ -11,10 +11,9 @@ import { useContacts } from '../../chat/useContacts';
 import { payTarget } from '../../chat/contacts';
 import { noteContacts, sendPayeeMeta } from './payee';
 import { PAYMENT_NOTE_MAX } from './paymentNote';
+import { cardBsvLine } from '../walletCardText';
 import {
   balanceLine,
-  fmtBsv,
-  fmtSats,
   fmtUsd,
   loadRecents,
   notePending,
@@ -373,8 +372,10 @@ export const SendCard = (p: Props) => {
               <p className="text-xs" style={{ color: gray }} aria-live="polite">
                 {sats > 0
                   ? isUsd
-                    ? `≈ ${fmtBsv(sats)} BSV · ${fmtSats(sats)}`
-                    : `${p.rate > 0 ? `≈ ${fmtUsd(usd)} · ` : ''}${fmtSats(sats)}`
+                    ? `≈ ${cardBsvLine(sats)}`
+                    : p.rate > 0
+                      ? `≈ ${fmtUsd(usd)}`
+                      : cardBsvLine(sats)
                   : isUsd
                     ? 'Type an amount or tap a chip'
                     : 'Type an amount in BSV'}

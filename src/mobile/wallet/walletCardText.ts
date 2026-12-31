@@ -1,16 +1,43 @@
 /** Pure text helpers for WalletCard. */
+import { formatFiat, fiatSymbol, usdToFiat } from '../../utils/displayCurrency';
 
 /**
  * The small line under the card's currency figure: "0.0012 BSV", "12,345.5 BSV", "0 BSV". Exact to the satoshi
  * (8 places, trailing zeros dropped), so a balance above zero never reads as 0 BSV. Display only.
  */
 export const cardBsvLine = (sats: number): string => {
+  // A balance that isn't a number yet (still loading, a bad read) shows a dash, never "NaN BSV".
+  if (!Number.isFinite(sats)) return '—';
   const s = Math.max(0, Math.round(sats));
   const whole = Math.floor(s / 1e8).toLocaleString('en-US');
   const frac = String(s % 1e8)
     .padStart(8, '0')
     .replace(/0+$/, '');
   return `${whole}${frac ? `.${frac}` : ''} BSV`;
+};
+
+/** cardBsvLine with a sign: "-0.00015 BSV" for money out (History). Display only. */
+export const signedBsvLine = (sats: number): string => (sats < 0 ? `-${cardBsvLine(-sats)}` : cardBsvLine(sats));
+
+/**
+ * A per-unit price in BSV from a (possibly fractional) sats figure, e.g. a token's price: 3 significant digits and
+ * never rounded to 0 ("0.000000000123 BSV"). Display only.
+ */
+export const bsvPriceLine = (sats: number): string => {
+  if (!Number.isFinite(sats)) return '—';
+  const v = Math.max(0, sats) / 1e8;
+  if (v === 0) return '0 BSV';
+  return `${v.toLocaleString('en-US', { maximumSignificantDigits: 3, maximumFractionDigits: 20 })} BSV`;
+};
+
+/**
+ * The currency amount as a small line under a BSV figure, and the fallback card's figure. An amount worth
+ * something but under half a cent (which would round to "$0.00") reads "<$0.01" (or "<£0.01"); from half a cent
+ * up it is the app's usual currency format ("$0.0072", "$12.50"). Not a number → a dash. Display only.
+ */
+export const currencyLine = (usd: number): string => {
+  if (!Number.isFinite(usd)) return '—';
+  return usd > 0 && usdToFiat(usd) < 0.005 ? `<${fiatSymbol()}0.01` : formatFiat(usd);
 };
 
 /** "12,345 sats" (always shown under the dollar amount, never first). */

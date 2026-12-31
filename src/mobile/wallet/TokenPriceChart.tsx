@@ -5,6 +5,7 @@ import { fetchExchangeRate } from '../../utils/wallet';
 import { tokenSales, type Sale } from '../market/indexer';
 import { Header, Ranges, Spark } from './ChartParts';
 import { MUTED, usd } from './chartFormat';
+import { bsvPriceLine } from './walletCardText';
 
 /**
  * Market chart on a token's page (owner, 4 Oct 2026, "like Phantom"): the last sales from GorillaPool,
@@ -57,7 +58,7 @@ const TokenPriceChartImpl = ({ tokenId }: { tokenId: string }) => {
   return (
     <div>
       <Header
-        price={usdPerBsv ? usd((last * usdPerBsv) / 1e8) : `${last.toPrecision(3)} sats`}
+        price={usdPerBsv ? usd((last * usdPerBsv) / 1e8) : bsvPriceLine(last)}
         unit="per token"
         change={change}
         note={`${ys.length} sales`}

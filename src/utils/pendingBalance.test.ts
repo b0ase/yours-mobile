@@ -32,17 +32,17 @@ describe('the pending split reaches the Wallet card', () => {
     off();
   });
 
-  test('the card shows "pending" from that store: hidden with the balance, never more than it, dollars or sats', async () => {
+  test('the card shows "pending" from that store: hidden with the balance, never more than it, dollars or BSV', async () => {
     const { renderToStaticMarkup } = await import('react-dom/server');
     const { createElement } = await import('react');
     const { PendingLine } = await import('../mobile/wallet/PendingLine');
     const html = (p: Parameters<typeof PendingLine>[0]) => renderToStaticMarkup(createElement(PendingLine, p));
     const base = { sats: 14_675_380, pending: 6_065_200, unit: 'bsv' as const, rate: 0, hidden: false };
-    expect(html(base)).toContain('6,065,200 sats pending');
+    expect(html(base)).toContain('0.060652 BSV pending');
     expect(html({ ...base, unit: 'usd', rate: 16.5 })).toMatch(/\$1\.00 pending/);
     expect(html({ ...base, hidden: true })).toBe('');
     expect(html({ ...base, pending: 0 })).toBe('');
-    expect(html({ ...base, sats: 1_000, pending: 6_065_200 })).toContain('1,000 sats pending'); // never more than shown
+    expect(html({ ...base, sats: 1_000, pending: 6_065_200 })).toContain('0.00001 BSV pending'); // never more than shown
     // The card renders it from the store getWalletBalance publishes (utils/pendingBalance.ts).
     const card = readFileSync(new URL('../mobile/wallet/WalletCard.tsx', import.meta.url), 'utf8');
     expect(card).toContain('useSyncExternalStore(subscribePendingSats, pendingSatsNow');

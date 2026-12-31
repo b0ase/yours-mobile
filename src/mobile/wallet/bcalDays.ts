@@ -1,6 +1,7 @@
 import type { HistoryRow } from './txHistory';
 import { assetText } from './historyEvents';
 import { MARKET_ENABLED } from '../storeBuild';
+import { cardBsvLine } from './walletCardText';
 import type { PodcastEpisode } from '../bradio/rssPodcasts';
 import type { Podcast } from '../bradio/podcasts';
 
@@ -62,7 +63,7 @@ export const tradeItems = (rows: HistoryRow[]): CalItem[] =>
       title:
         (r.type === 'buy' ? 'Bought ' : MARKET_ENABLED ? 'Sold ' : 'Listing ended: ') +
         (assetText(r.asset) || r.label || 'an item'),
-      sub: `${Math.abs(r.amountSats).toLocaleString('en-US')} sats`,
+      sub: cardBsvLine(Math.abs(r.amountSats)),
     }));
 
 /** RSS episodes → the podcast line-up (episodes without a published date are left out). */

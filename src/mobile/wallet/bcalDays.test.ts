@@ -55,7 +55,7 @@ describe('bCal sources', () => {
     ] as unknown as HistoryRow[];
     const t = tradeItems(rows);
     expect(t.map((x) => x.kind)).toEqual(['buy', 'sell']);
-    expect(t[0]?.sub).toBe('500 sats');
+    expect(t[0]?.sub).toBe('0.000005 BSV');
   });
   it('episodes without a date are left out; held podcasts are marked', () => {
     const eps = [

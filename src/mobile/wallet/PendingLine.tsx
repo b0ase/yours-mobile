@@ -1,5 +1,5 @@
 import { formatUSD } from '../../utils/format';
-import { cardSats, type CardUnit } from './walletCardText';
+import { cardBsvLine, type CardUnit } from './walletCardText';
 
 /**
  * "… pending" under the Wallet card's amount: money received and counted, not yet in a block (services/receiveWatch.ts,
@@ -25,7 +25,7 @@ export const PendingLine = ({
   if (hidden || !(p > 0)) return null;
   return (
     <span className="bw-wcard-pending" role="status">
-      {unit === 'usd' && rate > 0 ? formatUSD((p * rate) / 100_000_000) : cardSats(p)} pending
+      {unit === 'usd' && rate > 0 ? formatUSD((p * rate) / 100_000_000) : cardBsvLine(p)} pending
     </span>
   );
 };
