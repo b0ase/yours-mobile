@@ -171,6 +171,8 @@ export type WorldOptions = {
   log?: boolean;
   /** The push before a broadcast's deadline (changeWriteAhead budgetMs; the app's is WRITE_AHEAD_MS, 8 s). */
   writeAheadBudgetMs?: number;
+  /** The least time left to start the push's first data page (pushView FIRST_PAGE_MIN_MS, 2 s in the app). */
+  writeAheadFirstPageMinMs?: number;
 };
 
 export class World {
@@ -201,7 +203,10 @@ export class World {
   readonly backupPageDelays: number[] = [];
   /** Push pages the backup has merged, in order (their row counts). */
   readonly backupPages: number[] = [];
+  /** Push pages the backup is still waiting on or merging. */
+  private backupMerging = new Set<Promise<unknown>>();
   readonly writeAheadBudgetMs?: number;
+  readonly writeAheadFirstPageMinMs?: number;
   private storeKey: PrivateKey;
   /** The wallet's `owns`, made once as initWallet makes it (its key cache then lasts, and the keys aren't redone). */
   private readonly owns: ReturnType<typeof IS.walletOwnership>;
@@ -217,6 +222,7 @@ export class World {
     this.storeKey = new PrivateKey(this.rand.bytes(32));
     this.chain.external.add(new P2PKH().lock(this.storeKey.toAddress()).toHex());
     this.writeAheadBudgetMs = o.writeAheadBudgetMs;
+    this.writeAheadFirstPageMinMs = o.writeAheadFirstPageMinMs;
     if (o.log) this.log = (...a: unknown[]) => console.log('[sim]', ...a);
   }
   log: (...a: unknown[]) => void = (...a: unknown[]) =>
@@ -264,18 +270,31 @@ export class World {
   private slowBackupPages() {
     const b = this.backup as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
     const merge = b.processSyncChunk.bind(this.backup);
-    b.processSyncChunk = async (args: unknown, chunk: unknown) => {
+    b.processSyncChunk = (args: unknown, chunk: unknown) => {
       const ms = this.backupPageDelays.shift() ?? 0;
-      if (ms > 0) await new Promise((r) => setTimeout(r, ms));
-      const r = await merge(args, chunk);
-      this.backupPages.push(
-        Object.values((chunk ?? {}) as Record<string, unknown>).reduce<number>(
-          (n, v) => n + (Array.isArray(v) ? v.length : 0),
-          0,
-        ),
+      const page = (async () => {
+        if (ms > 0) await new Promise((r) => setTimeout(r, ms));
+        const r = await merge(args, chunk);
+        this.backupPages.push(
+          Object.values((chunk ?? {}) as Record<string, unknown>).reduce<number>(
+            (n, v) => n + (Array.isArray(v) ? v.length : 0),
+            0,
+          ),
+        );
+        return r;
+      })();
+      this.backupMerging.add(page);
+      void page.then(
+        () => this.backupMerging.delete(page),
+        () => this.backupMerging.delete(page),
       );
-      return r;
+      return page;
     };
+  }
+
+  /** Wait until the backup has merged every push page it was sent, including ones the device gave up waiting for. */
+  async backupMerged() {
+    while (this.backupMerging.size) await Promise.allSettled([...this.backupMerging]);
   }
 
   /** The backup's row for a coin (`txid.vout`): spendable, and what spent it. */
@@ -503,6 +522,7 @@ export class World {
         storage: sm as never,
         inFlightFor,
         ...(this.writeAheadBudgetMs !== undefined ? { budgetMs: this.writeAheadBudgetMs } : {}),
+        ...(this.writeAheadFirstPageMinMs !== undefined ? { firstPageMinMs: this.writeAheadFirstPageMinMs } : {}),
         pushNow: () => sync.pushNow({ busyWaitMs: [] }),
         // Tests run the urgent retry themselves (retryNow) or through a sync: no real timers.
         retryTimer: { set: () => null, clear: () => undefined },
@@ -1011,6 +1031,8 @@ export class World {
           woc: wocSpendStatus,
           markSpent: (o, by) => setSpendable(o, false, by),
           markUnspent: (o) => setSpendable(o, true),
+          // Tests drive time themselves: a 429's back-off is not waited out on the real clock.
+          sleep: noSleep,
         };
       },
       now,

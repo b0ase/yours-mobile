@@ -128,6 +128,8 @@ export type WriteAheadDeps = {
   /** How long the backlog check is waited for (default BACKLOG_CHECK_MS). */
   backlogCheckMs?: number;
   budgetMs?: number;
+  /** The least time left before the deadline to start the first data page (default pushView FIRST_PAGE_MIN_MS). */
+  firstPageMinMs?: number;
   retryMs?: number[];
   coolOffMs?: number;
   /** Called with the number of payments whose change is not backed up yet, whenever it changes. */
@@ -330,7 +332,14 @@ export function createChangeWriteAhead(d: WriteAheadDeps) {
         const inFlight = d.inFlightFor(backup);
         // Never waited for while the caller holds the writer lock (it blocks reads too): fail at once.
         if (!(await inFlight.settled(0))) throw new Error('network: the backup is still answering an earlier request');
-        const view = pushView(backup, { inFlight, deadlineAt, now, setTimer, clearTimer });
+        const view = pushView(backup, {
+          inFlight,
+          deadlineAt,
+          now,
+          setTimer,
+          clearTimer,
+          ...(d.firstPageMinMs !== undefined ? { firstPageMinMs: d.firstPageMinMs } : {}),
+        });
         await inHurry(active as object, (auth as { identityKey?: string } | undefined)?.identityKey, () =>
           d.storage.syncToWriter(auth, asSendingView(view, new Set(mine), rawTxOf), activeSync),
         );
