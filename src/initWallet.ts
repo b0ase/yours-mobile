@@ -674,7 +674,7 @@ refuseBackupStorageAutoPay(StorageClient, (url) => backupFullNotice(storageNotic
 // …and no storage server is paid through HTTP 402: a StorageClient's AuthFetch can't create actions.
 refuseStorageClientPayments(StorageClient);
 // The check on every other 402 payment (refuseStorageAuthFetchPayments below) learns here who is really being paid.
-if (!noteWho402Pays()) console.error('[initWallet] 402 payments can not be told apart; all are refused');
+if (!noteWho402Pays()) console.error('[initWallet] 402 payments can not be told apart; none is made');
 type WalletConfigWithStorageHook = WebWalletConfig & { onStoragePaymentRequired: StoragePaymentHook };
 /** Every storage URL this wallet may talk to: a BRC-105 (402) payment to any of them is refused. */
 const storageUrls =

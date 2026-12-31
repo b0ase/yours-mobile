@@ -414,14 +414,19 @@ const NOTED = Symbol.for('bwx.authFetch.payeeNote');
 /**
  * Who does an automatic 402 payment pay? The payment's own words can't say: SDK 4 no longer names the site there, and
  * words can be written by anyone. The address being fetched can, and AuthFetch has it when it starts the payment. So
- * each payment it builds carries a random note that is good for that one payment and known only here. False when the
- * SDK has no such step: then no note is ever made, and every one of these payments is refused.
+ * each payment it builds carries a random note that is good for that one payment and known only here.
+ *
+ * False when the SDK has no such step (a later version may name it otherwise). Then no AuthFetch may pay at all: it gets
+ * a wallet that can't create or sign an action, so nothing depends on how that version words a payment.
  */
 export function noteWho402Pays(cls: { prototype: object } = AuthFetch): boolean {
   const proto = cls.prototype as Record<string | symbol, unknown>;
-  if (proto[NOTED]) return true;
+  if (Object.prototype.hasOwnProperty.call(proto, NOTED)) return true;
   const original = proto.createPaymentContext;
-  if (typeof original !== 'function') return false;
+  if (typeof original !== 'function') {
+    neverPay(proto);
+    return false;
+  }
   proto.createPaymentContext = async function (this: unknown, url: string, config: unknown, ...rest: unknown[]) {
     const note = PAYEE_NOTE + Utils.toHex(Random(16));
     const c = (config ?? {}) as { labels?: unknown };
@@ -439,6 +444,24 @@ export function noteWho402Pays(cls: { prototype: object } = AuthFetch): boolean 
   };
   proto[NOTED] = true;
   return true;
+}
+
+const NEVER_PAYS = Symbol.for('bwx.authFetch.neverPays');
+const NEVER_PAYS_HERE = Symbol.for('bwx.authFetch.neverPays.wallet');
+/** Every request of this class runs on a wallet that can't pay; one whose wallet can't be reached is not made. */
+function neverPay(proto: Record<string | symbol, unknown>): void {
+  if (Object.prototype.hasOwnProperty.call(proto, NEVER_PAYS)) return;
+  const original = proto.fetch;
+  proto.fetch = async function (this: Record<string | symbol, unknown>, ...args: unknown[]) {
+    if (!this[NEVER_PAYS_HERE]) {
+      if (!this.wallet || typeof this.wallet !== 'object' || typeof original !== 'function')
+        throw new StoragePaymentRefusedError();
+      this.wallet = noPayWallet(this.wallet);
+      this[NEVER_PAYS_HERE] = true;
+    }
+    return (original as (...a: unknown[]) => Promise<unknown>).apply(this, args);
+  };
+  proto[NEVER_PAYS] = true;
 }
 
 const isNote = (l: unknown): l is string => typeof l === 'string' && l.startsWith(PAYEE_NOTE);

@@ -529,9 +529,85 @@ describe('402 from a storage server', () => {
     expect(brc105Origin(seen[0])).toBeNull();
   });
 
-  test('an SDK without that step: nothing is noted, so nothing is paid', () => {
-    expect(noteWho402Pays(class {})).toBe(false);
-    expect(readFileSync('src/initWallet.ts', 'utf8')).toContain('if (!noteWho402Pays())');
+  describe('an SDK whose payment step can not be found: no AuthFetch pays anyone', () => {
+    const URLS = [`${REMOTE}/x`, 'https://paid-api.example/x'];
+    const askAll = async (Cls: typeof AuthFetch) => {
+      const r = recordingWallet();
+      expect(refuseStorageAuthFetchPayments(r.wallet, () => [REMOTE])).toBe(true);
+      const bare = recordingWallet();
+      const said: string[] = [];
+      // The wallet as initWallet guards it, and one without that guard: neither depends on it.
+      for (const w of [r.wallet, bare.wallet])
+        for (const url of URLS)
+          said.push(
+            await new Cls(w as never).fetch(url, { method: 'GET', headers: {} }).then(
+              () => 'paid',
+              (e: Error) => e.message,
+            ),
+          );
+      return { said, actions: [...r.actions, ...bare.actions] };
+    };
+
+    test('the real AuthFetch with createPaymentContext removed', async () => {
+      fake402(5, otherKey);
+      const proto = AuthFetch.prototype as unknown as Record<string | symbol, unknown>;
+      const before = Reflect.ownKeys(proto).map((k) => [k, Object.getOwnPropertyDescriptor(proto, k)!] as const);
+      try {
+        delete proto[Symbol.for('bwx.authFetch.payeeNote')];
+        delete proto.createPaymentContext;
+        expect(noteWho402Pays()).toBe(false);
+        const { said, actions } = await askAll(AuthFetch);
+        expect(actions).toEqual([]);
+        expect(said).not.toContain('paid');
+      } finally {
+        for (const k of Reflect.ownKeys(proto)) if (!before.some(([b]) => b === k)) delete proto[k];
+        for (const [k, d] of before) Object.defineProperty(proto, k, d);
+      }
+    });
+
+    test('…renamed, and the payment worded in a way nobody has seen', async () => {
+      fake402(5, otherKey);
+      const make = () => {
+        class Later extends AuthFetch {}
+        const p = Later.prototype as unknown as Record<string, unknown>;
+        p.createPaymentContext = undefined;
+        p.handlePaymentAndRetry = async function (this: { wallet: { createAction: (a: unknown) => unknown } }) {
+          return this.wallet.createAction({ description: 'new words', outputs: [{ satoshis: 5 }] });
+        };
+        return Later;
+      };
+      // Without the fallback this one does reach the wallet: the wording tells the other checks nothing.
+      expect((await askAll(make())).actions).toHaveLength(4);
+      const Later = make();
+      expect(noteWho402Pays(Later)).toBe(false);
+      const { said, actions } = await askAll(Later);
+      expect(actions).toEqual([]);
+      expect(said).toEqual(Array(4).fill(STORAGE_402_REFUSED));
+    });
+
+    test('a request whose wallet can not be reached is not made', async () => {
+      class Hidden {
+        fetch = undefined;
+      }
+      const p = Hidden.prototype as unknown as { fetch: () => Promise<unknown> };
+      p.fetch = async () => 'paid';
+      expect(noteWho402Pays(Hidden)).toBe(false);
+      await expect(p.fetch.call({} as never)).rejects.toThrow(STORAGE_402_REFUSED);
+    });
+
+    test('wiring: the wallet, and every page that makes such requests itself, sets this up when it loads', () => {
+      expect(readFileSync('src/initWallet.ts', 'utf8')).toContain('if (!noteWho402Pays())');
+      const makers = [...new Bun.Glob('src/**/*.{ts,tsx}').scanSync('.')]
+        .filter((f) => !/\.test\.tsx?$/.test(f))
+        .filter((f) => /new (?:AuthFetch|MessageBoxClient)\(/.test(readFileSync(f, 'utf8')))
+        .sort();
+      expect(makers).toEqual([
+        'src/mobile/bmail/client.ts',
+        'src/mobile/spaces/door.ts',
+        'src/services/storagePaymentGuard.ts', // statusAuthFetch: a wallet that can't pay
+      ]);
+      for (const f of makers.slice(0, 2)) expect(readFileSync(f, 'utf8')).toMatch(/^noteWho402Pays\(\);$/m);
+    });
   });
 
   test('status and liveness checks (Storage page, provider picker) never pay a 402', async () => {

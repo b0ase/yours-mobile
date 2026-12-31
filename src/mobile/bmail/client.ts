@@ -8,6 +8,7 @@
  */
 import { MessageBoxClient } from '@bsv/message-box-client';
 import { trackOwnAuthFetch } from '../../services/ownBackendKeys';
+import { noteWho402Pays } from '../../services/storagePaymentGuard';
 import { assertNotPaused } from '../config/killSwitch';
 import {
   refusedBeforeBroadcast,
@@ -86,6 +87,9 @@ export const bmailHost = (): string => {
   }
   return pick(stored) || pick((globalThis as { __BMAIL_HOST__?: unknown }).__BMAIL_HOST__) || BMAIL_DEFAULT_HOST;
 };
+
+// This page's requests too, not only the background's: a server that asks to be paid is never paid unnoticed.
+noteWho402Pays();
 
 const mbox = (wallet: WalletInterface) => {
   const host = bmailHost();
