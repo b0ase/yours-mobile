@@ -119,6 +119,12 @@ export const ONCE_DENIAL_MS = 3 * 60_000;
 /** The same for a team pass (services/teamPass.ts), which stands for hours: counted apart from one-signature requests. */
 export const TEAM_DENIAL_MS = 10 * 60_000;
 const TEAM = 'team:';
+/**
+ * Ending passes early is never held back by a No, but a site can't ask for ever: this many End cards that were not
+ * allowed, inside TEAM_DENIAL_MS, and its next is refused without one.
+ */
+export const TEAM_END_TRIES = 3;
+const TEAM_END = 'team-end:';
 /** chrome.storage.session key: survives the MV3 service worker restarting (about 30 s idle), not the browser session. */
 export const ONCE_DENIALS_KEY = 'bwx.onceDenials';
 /** Most one-signature sheets shown in any rolling minute, all sites together. More are refused without a sheet. */
@@ -291,6 +297,29 @@ export class OnceDenials {
     return this.now() < (this.until.get(TEAM + onceSiteKey(originator)) ?? 0);
   }
 
+  private endsOf(originator: string): string[] {
+    const p = `${TEAM_END}${onceSiteKey(originator)}:`;
+    return [...this.until.keys()].filter((k) => k.startsWith(p));
+  }
+
+  /** An End card came to nothing: Not now, closed, or left until it ran out. */
+  async noteTeamEnd(originator: string | undefined): Promise<void> {
+    if (!originator) return;
+    await this.ready();
+    const until = this.now() + TEAM_DENIAL_MS;
+    let n = 0;
+    const k = () => `${TEAM_END}${onceSiteKey(originator)}:${until}.${n}`;
+    while (this.until.has(k())) n++;
+    this.until.set(k(), until);
+    await this.save();
+  }
+
+  async teamEndsHeld(originator: string | undefined): Promise<boolean> {
+    if (!originator) return false;
+    await this.ready();
+    return this.endsOf(originator).filter((k) => this.now() < this.until.get(k)!).length >= TEAM_END_TRIES;
+  }
+
   /** A one-signature sheet is about to be shown: false when ONCE_SHEETS_PER_MINUTE showed in the last minute. */
   allowSheet(): boolean {
     const t = this.now();
@@ -304,6 +333,7 @@ export class OnceDenials {
     await this.ready();
     this.until.delete(onceSiteKey(originator));
     this.until.delete(TEAM + onceSiteKey(originator));
+    for (const k of this.endsOf(originator)) this.until.delete(k);
     await this.save();
   }
 

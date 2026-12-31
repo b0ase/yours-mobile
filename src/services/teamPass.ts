@@ -14,6 +14,7 @@
  *
  * Pure but for the guard at the end, which wraps the permissions manager.
  */
+import { Random, Utils } from '@bsv/sdk';
 import { isPairedHost } from './originKey';
 import { canonicalOrigin, originsForOriginator } from './signInBinding';
 
@@ -157,6 +158,7 @@ export const TEAM_PASS_ACCOUNT_REFUSAL =
   'The account was changed while this was open, so nothing was signed. Ask for it again.';
 export const TEAM_PASS_PAIRED_REFUSAL =
   "Team passes don't work over a phone link, because the wallet can't confirm which site is asking. Open the site where the wallet is.";
+export const TEAM_PASS_OPEN_REFUSAL = 'A team request from this site is already open';
 export const TEAM_PASS_FRAMED_REFUSAL = 'Open this site on its own page to sign team work. Nothing was signed.';
 
 /** services/reservedProtocols.ts PROTOCOL_REFUSED_CODE, said here too so this file stays free of the wallet's imports. */
@@ -164,6 +166,9 @@ export const TEAM_PASS_REFUSED_CODE = 'ERR_PROTOCOL_REFUSED';
 export const TEAM_PASS_CLOCK_CODE = 'ERR_CLOCK';
 /** services/refusalCodes.ts PROMPT_STALE_CODE. */
 export const TEAM_PASS_STALE_CODE = 'ERR_PROMPT_STALE';
+
+/** services/siteError.ts: nothing was done, and the site may ask again once the open card is answered. */
+export const TEAM_PASS_OPEN_CODE = 'ERR_PROMPT_BUSY';
 
 export type TeamPassRefusal = { error: string; code: string };
 const no = (why: string): TeamPassRefusal => ({ error: `${TEAM_PASS_REFUSAL}: ${why}`, code: TEAM_PASS_REFUSED_CODE });
@@ -268,14 +273,18 @@ const when = (ms: number, locale?: string, timeZone?: string) =>
 
 /** The card in words. Every one is the wallet's own, but for the site's address and the name it gives itself. */
 export const teamPassCard = (t: TeamWords, locale?: string, timeZone?: string) => {
-  const host = new URL(t.origin).host;
+  // A page on this computer may be plain http, and then it says so. Every other one is https.
+  const host = t.origin.startsWith('http:') ? t.origin : new URL(t.origin).host;
   if (t.kind === 'end')
     return {
       host,
       title: ['End your team sign-ins on ', '?'] as const,
       lines: [
         t.before === null ? "One browser's sign-in" : `All of them from before ${when(t.before, locale, timeZone)}`,
-        t.keep === KEEPS_NOTHING ? 'Keeps nothing from this sign-in' : 'Keeps only the work you chose',
+        'In one team only. Do the same in your other teams.',
+        t.keep !== KEEPS_NOTHING
+          ? 'Keeps only the work you chose'
+          : `None of the work signed with ${t.before === null ? 'it' : 'them'} will count`,
         "This can't be undone",
       ],
       button: 'End',
@@ -286,7 +295,7 @@ export const teamPassCard = (t: TeamWords, locale?: string, timeZone?: string) =
     host,
     title: ['Let ', ' sign your team work?'] as const,
     lines: [
-      `For ${lasts}, until ${when(t.until, locale, timeZone)}`,
+      `For ${lasts}, from ${when(t.from, locale, timeZone)} until ${when(t.until, locale, timeZone)}`,
       "One team on this site. It can't spend money or sign anything else",
       ...(app ? [`The site calls itself "${app}"`] : []),
       "Disconnecting won't end it. End it on the site",
@@ -295,6 +304,93 @@ export const teamPassCard = (t: TeamWords, locale?: string, timeZone?: string) =
     button: lasts.length <= 10 ? `Allow for ${lasts}` : 'Allow',
   };
 };
+
+/* ---------- the wallet's own question ---------- */
+
+/** What a team request says to the permissions manager. Only TeamAsks.make puts one together. */
+export type TeamAskRequest = {
+  type: 'protocol';
+  originator: string;
+  displayOriginator: string;
+  privileged: false;
+  protocolID: [number, string];
+  counterparty: 'anyone';
+  usageType: 'signing';
+  renewal: false;
+  oneUse: true;
+  oneUseCall: 'createSignature';
+  teamPass: TeamPassSheet;
+};
+type Ask = {
+  site: string;
+  /** Everything the request says, and the text and key that will be signed. */
+  exact: string;
+  /** The card is for this very object: a copy, however true, is not it. */
+  sheet: TeamPassSheet;
+  /** The request is void from here: its text is more than TEAM_PASS_SKEW_MS old. */
+  until: number;
+  shown: boolean;
+};
+
+const exactly = (r: Record<string, unknown>): string => {
+  const words = (r.teamPass as TeamPassSheet).words;
+  return JSON.stringify([
+    r.type,
+    r.originator,
+    r.displayOriginator,
+    r.privileged,
+    r.protocolID,
+    r.counterparty,
+    r.usageType,
+    r.oneUse,
+    r.oneUseCall,
+    (r.teamPass as TeamPassSheet).account,
+    teamKeyID(words),
+    teamWords(words),
+  ]);
+};
+
+/**
+ * The team requests the wallet itself is asking about now. The protocol is the wallet's own, so no card is ever drawn for
+ * it (background.ts showPermissionPrompt) but for one of these: its id is random, made here and given to nobody but the
+ * permissions manager; it is good for one card, for that one request, until the answer (yes, no, closed or failed) or
+ * until the text is too old, whichever is first. One at a time for each site, passes and ends together.
+ */
+export class TeamAsks {
+  private readonly asks = new Map<string, Ask>();
+
+  /** A new question for this site, or null while one of its own is open. `site` is what counts as one site. */
+  make(prefix: string, site: string, request: TeamAskRequest, now: number): string | null {
+    for (const [id, a] of this.asks) if (now > a.until) this.asks.delete(id);
+    if ([...this.asks.values()].some((a) => a.site === site)) return null;
+    const id = `${prefix}team:${Utils.toHex(Random(32))}`;
+    this.asks.set(id, {
+      site,
+      exact: exactly(request),
+      sheet: request.teamPass,
+      until: madeAt(request.teamPass.words) + TEAM_PASS_SKEW_MS,
+      shown: false,
+    });
+    return id;
+  }
+
+  /** May a card be drawn for this request? Once only, and only for the one that was made. */
+  show(request: object, now = Date.now()): boolean {
+    const r = request as Record<string, unknown>;
+    const a = this.asks.get(String(r.requestID));
+    if (!a || a.shown || now > a.until || r.teamPass !== a.sheet || exactly(r) !== a.exact) return false;
+    a.shown = true;
+    return true;
+  }
+
+  /** The question is over, whatever the answer. True when its card was drawn and it had not run out. */
+  end(id: string, now: number): boolean {
+    const a = this.asks.get(id);
+    this.asks.delete(id);
+    return !!a && a.shown && now <= a.until;
+  }
+}
+export const teamAsks = new TeamAsks();
 
 /* ---------- inside the wallet ---------- */
 
@@ -310,7 +406,7 @@ const thrown = (r: TeamPassRefusal) =>
   Object.assign(new Error(r.error), {
     code: r.code,
     name: r.code,
-    status: r.code === TEAM_PASS_CLOCK_CODE ? 409 : 403,
+    status: r.code === TEAM_PASS_CLOCK_CODE || r.code === TEAM_PASS_OPEN_CODE ? 409 : 403,
   });
 
 /**
@@ -328,6 +424,9 @@ export function guardTeamPass<T extends object>(
     account: string;
     /** Identity key of the account that is open now. */
     openAccount: () => string;
+    /** What counts as one site (sessionDenials.ts onceSiteKey): it may have one team request open at a time. */
+    siteKey?: (site: string) => string;
+    asks?: TeamAsks;
     now?: () => number;
   },
 ): T {
@@ -342,7 +441,7 @@ export function guardTeamPass<T extends object>(
       'guardTeamPass: the permissions manager is missing createSignature/enqueueAndFireEvent/prepareOriginator',
     );
   const now = deps.now ?? Date.now;
-  let seq = 0;
+  const asks = deps.asks ?? teamAsks;
   /** The manager knows a site by host and port, so a local site may be http or https; the transport checked which. */
   const read = (args: unknown, originator: string | undefined): TeamWords | TeamPassRefusal => {
     let last = parseTeamPassRequest(args, undefined, now());
@@ -366,30 +465,35 @@ export function guardTeamPass<T extends object>(
     if (!site) throw thrown(no('the calling site is not known'));
     const base = m.underlying?.createSignature;
     if (typeof base !== 'function') throw new Error('guardTeamPass: the underlying wallet has no createSignature');
-    seq = (seq + 1) % Number.MAX_SAFE_INTEGER;
-    const sheet: TeamPassSheet = { words, account: deps.account };
-    const granted = await m.enqueueAndFireEvent!.call(
-      manager,
-      {
-        type: 'protocol',
-        originator: site,
-        displayOriginator: originator,
-        privileged: false,
-        protocolID: [...TEAM_PASS_PROTOCOL],
-        counterparty: 'anyone',
-        usageType: 'signing',
-        renewal: false,
-        oneUse: true,
-        oneUseCall: 'createSignature',
-        teamPass: sheet,
-      },
-      `${deps.oncePrefix}${site}:team:${now().toString(36)}.${seq}`,
-    );
+    const request: TeamAskRequest = {
+      type: 'protocol',
+      originator: site,
+      displayOriginator: originator as string,
+      privileged: false,
+      protocolID: [...TEAM_PASS_PROTOCOL],
+      counterparty: 'anyone',
+      usageType: 'signing',
+      renewal: false,
+      oneUse: true,
+      oneUseCall: 'createSignature',
+      teamPass: { words, account: deps.account },
+    };
+    const id = asks.make(deps.oncePrefix, deps.siteKey?.(site) ?? site, request, now());
+    if (id === null) throw thrown({ error: TEAM_PASS_OPEN_REFUSAL, code: TEAM_PASS_OPEN_CODE });
+    let granted: boolean;
+    let asked = false;
+    try {
+      granted = await m.enqueueAndFireEvent!.call(manager, request, id);
+    } finally {
+      asked = asks.end(id, now());
+    }
     if (granted !== true)
       throw Object.assign(new Error('Permission denied.'), { code: 'ERR_PERMISSION_DENIED', status: 403 });
     if (deps.openAccount() !== deps.account)
       throw thrown({ error: TEAM_PASS_ACCOUNT_REFUSAL, code: TEAM_PASS_STALE_CODE });
-    if (!near(madeAt(words), now())) throw thrown({ error: TEAM_PASS_STALE_REFUSAL, code: TEAM_PASS_STALE_CODE });
+    // `asked`: a yes to a card nobody drew, or to one that has run out, is no yes.
+    if (!asked || !near(madeAt(words), now()))
+      throw thrown({ error: TEAM_PASS_STALE_REFUSAL, code: TEAM_PASS_STALE_CODE });
     return base.call(
       m.underlying,
       {

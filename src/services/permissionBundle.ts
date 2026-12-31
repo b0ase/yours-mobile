@@ -305,6 +305,11 @@ export interface BundlerOptions<R extends BundleRequest> {
  * (addedLive), so nothing is split into a second sheet.
  */
 export const DEFAULT_MERGE_WINDOW_MS = 60;
+/**
+ * A card that opens with a team pass waits a little longer: a new site asks who the person is in the same moment, and that
+ * request takes longer to get here (background.ts identityStatusFor). Too late, it would be a second card.
+ */
+export const TEAM_MERGE_WINDOW_MS = 250;
 
 let idCounter = 0;
 const defaultId = () => `bundle-${Date.now().toString(36)}-${(idCounter++).toString(36)}`;
@@ -384,7 +389,10 @@ export class PermissionBundler<R extends BundleRequest = BundleRequest> {
     this.bundles.set(bundle.id, bundle);
     this.timers.set(
       bundle.id,
-      this.setTimer(() => this.flush(bundle.id), this.windowMs),
+      this.setTimer(
+        () => this.flush(bundle.id),
+        items.some((i) => i.teamPass) ? Math.max(this.windowMs, TEAM_MERGE_WINDOW_MS) : this.windowMs,
+      ),
     );
     return bundle;
   }

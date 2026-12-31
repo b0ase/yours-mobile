@@ -115,6 +115,7 @@ import { withDefaultExpiry } from './services/grantExpiry';
 import { guardOutsiders, sweepOutsiderGrants } from './services/outsiderWarning';
 import { guardReservedProtocols, revokeReservedProtocolGrants } from './services/reservedProtocols';
 import { guardSharedKeySigning, ONE_USE_REQUEST_PREFIX, revokeSharedKeyGrantsOnce } from './services/sharedKeySigning';
+import { onceSiteKey } from './services/sessionDenials';
 import { guardTeamPass } from './services/teamPass';
 import { recordDisclosure, updateConnectionLog } from './mobile/wallet/connectionLog';
 import { recordProofs } from './mobile/bidx/proofLog';
@@ -1782,6 +1783,7 @@ export const initWallet = async (
     oncePrefix: ONE_USE_REQUEST_PREFIX,
     account: signsAs,
     openAccount: options?.accountAsks?.openKey ?? (() => signsAs),
+    siteKey: onceSiteKey,
   });
   // A site's own key (services/siteKeys.ts, docs/SITE-IDENTITY.md): keyID must be the caller's own host, counterparty
   // 'self', no linkage reveal. Refused before any sheet. Never a substitute for the identity key.

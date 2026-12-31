@@ -14,10 +14,11 @@ import { pairedOrigin } from './originKey';
 import { cutTo, plainText } from './plainText';
 import { guardReservedProtocols, isReservedProtocol, revokeReservedProtocolGrants } from './reservedProtocols';
 import { guardSharedKeySigning, isOneUseRequestID, ONE_USE_REQUEST_PREFIX } from './sharedKeySigning';
-import { OnceDenials } from './sessionDenials';
+import { OnceDenials, onceSiteKey } from './sessionDenials';
 import { siteFailure } from './siteError';
 import vectors from './teamPass.vectors.json';
 import {
+  TeamAsks,
   guardTeamPass,
   isTeamPassRefusal,
   KEEPS_NOTHING,
@@ -33,6 +34,7 @@ import {
   teamPassCard,
   teamPassRefusal,
   teamWords,
+  type TeamAskRequest,
   type TeamPass,
   type TeamPassEnd,
   type TeamPassSheet,
@@ -239,7 +241,7 @@ describe('the clock', () => {
 
 type Req = BundleRequest & { teamPass?: TeamPassSheet };
 type Wallet = Record<string, (a: unknown, o?: string) => Promise<Record<string, unknown>>>;
-const wallet = (o: { answer?: (r: Req) => boolean | Promise<boolean>; rows?: object[] } = {}) => {
+const wallet = (o: { answer?: (r: Req) => boolean | Promise<boolean>; rows?: object[]; draws?: boolean } = {}) => {
   const store = new InMemoryPermissionStore();
   const root = PrivateKey.fromRandom();
   const keys = new ProtoWallet(root);
@@ -256,7 +258,11 @@ const wallet = (o: { answer?: (r: Req) => boolean | Promise<boolean>; rows?: obj
   );
   const mgr = new LocalWalletPermissionsManager(underlying as never, ADMIN, {}, { store });
   const cards: Req[] = [];
+  const asks = new TeamAsks();
   mgr.bindCallback('onProtocolPermissionRequested', (async (r: Req) => {
+    // background.ts showPermissionPrompt: no card but for the wallet's own question.
+    if (o.draws === false || (r.teamPass && !asks.show(r, state.now)))
+      return void (await mgr.grantPermission(oneUseGrant(r.requestID)));
     cards.push(r);
     if (!(await (o.answer?.(r) ?? true))) return void (await mgr.denyPermission(r.requestID));
     await mgr.grantPermission(
@@ -269,9 +275,11 @@ const wallet = (o: { answer?: (r: Req) => boolean | Promise<boolean>; rows?: obj
     oncePrefix: ONE_USE_REQUEST_PREFIX,
     account: state.open,
     openAccount: () => state.open,
+    siteKey: onceSiteKey,
+    asks,
     now: () => state.now,
   }) as unknown as Wallet;
-  return { w, mgr, store, cards, signed, keys, state, identity: state.open };
+  return { w, mgr, asks, store, cards, signed, keys, state, identity: state.open };
 };
 const oldGrant = (name = 'sign team work', originator = HOST) => ({
   key: {
@@ -308,10 +316,109 @@ describe('inside the wallet', () => {
     expect(await x.store.listGrants({ type: 'protocol' })).toEqual([]);
   });
 
-  test('two at once are two cards', async () => {
-    const x = wallet();
-    await Promise.all([x.w.createSignature(askFor(pass()), HOST), x.w.createSignature(askFor(pass()), HOST)]);
-    expect(x.cards.length).toBe(2);
+  test('one question at a time for a site, its other addresses included; another site has its own', async () => {
+    let ask: (v: boolean) => void = () => undefined;
+    const x = wallet({ answer: () => new Promise((r) => (ask = r)) });
+    const first = x.w.createSignature(askFor(pass()), HOST);
+    await Bun.sleep(5);
+    const sub = 'https://two.example.com';
+    for (const [t, host] of [
+      [pass(), HOST],
+      [end(), HOST],
+      [pass({ origin: sub }), new URL(sub).host],
+    ] as const) {
+      const e = await x.w.createSignature(askFor(t), host).catch((err: unknown) => err);
+      expect(siteFailure('createSignature', e)).toMatchObject({
+        error: 'A team request from this site is already open',
+        code: 'ERR_PROMPT_BUSY',
+      });
+    }
+    expect(x.cards.length).toBe(1);
+    ask(false);
+    await expect(first).rejects.toThrow(/denied/i);
+    // Answered: the way is free again.
+    const next = x.w.createSignature(askFor(end()), HOST);
+    await Bun.sleep(5);
+    ask(true);
+    expect((await next).signature).toBeDefined();
+    expect(x.signed.length).toBe(1);
+  });
+
+  test('a yes to a question whose card was never drawn signs nothing', async () => {
+    const x = wallet({ draws: false });
+    await expect(x.w.createSignature(askFor(pass()), HOST)).rejects.toThrow(TEAM_PASS_STALE_REFUSAL);
+    expect(x.signed).toEqual([]);
+  });
+
+  test('the one-use id: this very request, one card, and not after the answer or the time', async () => {
+    const got: Req[] = [];
+    const seen: boolean[] = [];
+    const x = wallet({
+      answer: (r) => {
+        got.push(r);
+        // Drawn already (the harness did): a second card for the same id fails.
+        seen.push(x.asks.show(r, NOW));
+        return true;
+      },
+    });
+    await x.w.createSignature(askFor(pass()), HOST);
+    seen.push(x.asks.show(got[0], NOW)); // answered
+    expect(seen).toEqual([false, false]);
+    expect(got[0].requestID).toMatch(/^once:team:[0-9a-f]{64}$/);
+
+    const made = (t: TeamWords = pass()) => {
+      const asks = new TeamAsks();
+      const request = { ...got[0], teamPass: { words: t, account: '02' } } as unknown as TeamAskRequest;
+      return { asks, request, id: asks.make('once:', HOST, request, NOW)! };
+    };
+    const shows = (change: (r: Req, m: ReturnType<typeof made>) => object, now = NOW) => {
+      const m = made();
+      return m.asks.show(change({ ...m.request, requestID: m.id } as unknown as Req, m), now);
+    };
+    expect(shows((r) => r)).toBe(true);
+    // A copy that says the same is not it, nor is anything that says something else.
+    expect(shows((r) => ({ ...r, teamPass: structuredClone(r.teamPass) }))).toBe(false);
+    for (const change of [
+      { requestID: 'once:team:1' },
+      { requestID: undefined },
+      { originator: 'evil.example' },
+      { displayOriginator: 'evil.example' },
+      { protocolID: [2, 'sign other work'] },
+      { counterparty: 'self' },
+      { type: 'basket' },
+      { privileged: true },
+      { oneUseCall: 'createHmac' },
+      { teamPass: undefined },
+    ])
+      expect([change, shows((r) => ({ ...r, ...change }))]).toEqual([change, false]);
+    // The words changed under it, the text or the key.
+    expect(
+      shows((r) => {
+        (r.teamPass!.words as TeamPass).until += 1;
+        return r;
+      }),
+    ).toBe(false);
+    expect(
+      shows((r) => {
+        (r.teamPass!.words as TeamPass).browserKey = 'c'.repeat(64);
+        return r;
+      }),
+    ).toBe(false);
+    // Two at once for one id: the first only.
+    const m = made();
+    const r = { ...m.request, requestID: m.id };
+    expect([m.asks.show(r, NOW), m.asks.show(r, NOW), m.asks.show({ ...r }, NOW)]).toEqual([true, false, false]);
+    // Good until its text is too old, and never after it is over.
+    expect(shows((q) => q, NOW + 5 * MIN)).toBe(true);
+    expect(shows((q) => q, NOW + 5 * MIN + 1)).toBe(false);
+    expect([m.asks.end(m.id, NOW), m.asks.end(m.id, NOW), m.asks.show(r, NOW)]).toEqual([true, false, false]);
+    const late = made();
+    late.asks.show({ ...late.request, requestID: late.id }, NOW);
+    expect(late.asks.end(late.id, NOW + 5 * MIN + 1)).toBe(false);
+    // One that was never answered doesn't shut the site out once it has run out.
+    const left = made();
+    expect(left.asks.make('once:', HOST, left.request, NOW)).toBeNull();
+    expect(left.asks.make('once:', HOST, left.request, NOW + 5 * MIN + 1)).not.toBeNull();
   });
 
   test('a No signs nothing', async () => {
@@ -445,7 +552,7 @@ const pay: BundleRequest = { requestID: 'pay', type: 'spending', originator: HOS
 /** In one place's words; versions of the runtime differ on "at" or a comma before the time. */
 const said = (t: TeamWords) => {
   const c = teamPassCard(t, 'en-GB', 'UTC');
-  return { ...c, lines: c.lines.map((l) => l.replace(' at ', ', ')) };
+  return { ...c, lines: c.lines.map((l) => l.replaceAll(' at ', ', ')) };
 };
 
 describe('the card', () => {
@@ -454,7 +561,7 @@ describe('the card', () => {
       host: HOST,
       title: ['Let ', ' sign your team work?'],
       lines: [
-        'For 24 hours, until Fri 1 Jan, 09:00',
+        'For 24 hours, from Thu 31 Dec, 09:00 until Fri 1 Jan, 09:00',
         "One team on this site. It can't spend money or sign anything else",
         'The site calls itself "Example Editor"',
         "Disconnecting won't end it. End it on the site",
@@ -464,13 +571,24 @@ describe('the card', () => {
     expect(teamPassCard(pass({ until: NOW + 90 * MIN })).button).toBe('Allow');
     expect(teamPassCard(pass({ app: '   ' })).lines.join()).not.toContain('calls itself');
     expect(teamPassCard(pass({ origin: 'https://editor.example.com:8443' })).host).toBe('editor.example.com:8443');
+    // A page on this computer that isn't https says so.
+    expect(teamPassCard(pass({ origin: 'http://localhost:3000' })).host).toBe('http://localhost:3000');
+    expect(teamPassCard(pass({ origin: 'https://localhost:3000' })).host).toBe('localhost:3000');
   });
 
   test('an end, of one browser or all before a time, and what it keeps', () => {
     const says = (o: Partial<TeamPassEnd>) => said(end(o)).lines;
-    expect(says({})).toEqual(["One browser's sign-in", 'Keeps nothing from this sign-in', "This can't be undone"]);
+    const one = 'In one team only. Do the same in your other teams.';
+    expect(says({})).toEqual([
+      "One browser's sign-in",
+      one,
+      'None of the work signed with it will count',
+      "This can't be undone",
+    ]);
+    expect(says({ browserKey: null, before: NOW })[2]).toBe('None of the work signed with them will count');
     expect(says({ browserKey: null, before: NOW + 2 * MIN, keep: 'b'.repeat(64) })).toEqual([
       'All of them from before Thu 31 Dec, 09:02',
+      one,
       'Keeps only the work you chose',
       "This can't be undone",
     ]);
@@ -577,7 +695,27 @@ describe('the doors', () => {
     await d.noteTeam(HOST);
     await d.forget(HOST);
     expect(await d.teamActive(HOST)).toBe(false);
-    // Noting a No, looking one up, and the cap on cards a minute: each leaves an end alone.
-    expect(bg.match(/endsTeamPass\(/g)?.length).toBe(3);
+  });
+  test('an end may be tried again at once, but three that came to nothing in ten minutes are the most', async () => {
+    let t = NOW;
+    const kept: [string, number][][] = [];
+    const store = { load: async () => kept.at(-1) ?? [], save: async (e: [string, number][]) => void kept.push(e) };
+    const d = new OnceDenials(store, () => t);
+    for (const held of [false, false, true]) {
+      await d.noteTeamEnd(`two.${HOST}`);
+      expect(await d.teamEndsHeld(HOST)).toBe(held);
+    }
+    expect([await d.teamActive(HOST), await d.active(HOST), await d.teamEndsHeld('other.example')]).toEqual([
+      false,
+      false,
+      false,
+    ]);
+    // The background starting again forgets nothing.
+    expect(await new OnceDenials(store, () => t).teamEndsHeld(HOST)).toBe(true);
+    t += 10 * MIN;
+    expect(await d.teamEndsHeld(HOST)).toBe(false);
+    for (let i = 0; i < 3; i++) await d.noteTeamEnd(HOST);
+    await d.forget(HOST);
+    expect(await d.teamEndsHeld(HOST)).toBe(false);
   });
 });

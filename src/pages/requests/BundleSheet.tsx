@@ -1178,9 +1178,7 @@ export const BundleSheet = (props: {
         }
         primary={careful ? deny : allow}
         secondary={careful ? allow : deny}
-        tertiary={
-          careful || kind === 'signonce' || (kind === 'team' && teamAsk?.words.kind === 'pass') ? block : undefined
-        }
+        tertiary={careful || kind === 'signonce' || kind === 'team' ? block : undefined}
         error={
           usbError ||
           (mustRead && !inPane && (steps.scrolls || slow)

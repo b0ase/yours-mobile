@@ -387,6 +387,7 @@ import {
   PROMPT_EXPIRY_MS,
   PromptWatchdog,
   PAGE_GONE_CODE,
+  PROMPT_NOT_SHOWN_CODE,
   promptBusyError,
   pageGoneError,
   promptExpiredError,
@@ -596,7 +597,7 @@ import {
 } from './services/pinnedMint';
 import { oneUseGrant } from './services/oneShotGrant';
 import { signInBindingRefusal } from './services/signInBinding';
-import { isTeamPassCall, teamPassRefusal } from './services/teamPass';
+import { isTeamPassCall, teamAsks, teamPassRefusal } from './services/teamPass';
 import { answerWithoutSheet, type SheetlessRequest } from './services/sheetlessAnswer';
 import { isOneUseRequestID } from './services/sharedKeySigning';
 import {
@@ -2001,7 +2002,10 @@ type BundledRequest = PermissionRequest & { requestID: string };
  * the blocked and trusted checks and only for what is really shown, so a blocked site or a long queue can't use the
  * cap up for everyone (review of 276ee663). True when the sheet still has lines to show.
  */
-/** Ending a team pass early is never held back: not by an earlier Not now, nor by the cap (services/teamPass.ts). */
+/**
+ * Ending a team pass early is not held back by an earlier Not now, nor by the cap: only by its own limit on repeats
+ * (services/sessionDenials.ts TEAM_END_TRIES).
+ */
 const endsTeamPass = (r: object): boolean => (r as BundleRequest).teamPass?.words.kind === 'end';
 const onceSheetAllowed = (bundle: { id: string; items: { requestID: string }[] }): boolean => {
   const once = bundle.items.filter((i) => isOneUseRequestID(i.requestID) && !endsTeamPass(i));
@@ -2107,7 +2111,7 @@ const leftOut = new LeftOut({
 /** When each read-only line that had been left unticked was asked for again (account, site and key). */
 const leftAskedAt = new Map<string, number>();
 const leftAskKey = (originator: string, key: string) => [unlockedIdentityKey(), permissionSite(originator), key].join('\n');
-// A "Not now" to a one-signature request stands for that site for a few minutes (services/sessionDenials.ts OnceDenials):
+// A "Not now" to a one-signature request stands for that site for 3 minutes (services/sessionDenials.ts OnceDenials):
 // a site can't wear the user down with SIGN ONCE sheets one after another.
 const onceDenials = new OnceDenials({
   load: async () => {
@@ -3504,7 +3508,17 @@ const refuseRequest = (request: { requestID: string; type?: string; originator?:
 
 const showPermissionPrompt = (request: PermissionRequest & { requestID: string }): Promise<void> => {
   console.log('[background] showPermissionPrompt called, requestID:', request.requestID, 'type:', request.type);
-  if (request.type === 'protocol' && isReservedProtocol(request.protocolID) && request.originator !== ADMIN_ORIGINATOR) {
+  // The one card under a protocol of the wallet's own: a team request the wallet's guard is asking about now, by its
+  // one-use id, for that very request (services/teamPass.ts TeamAsks). Anything else that says it is one is refused.
+  const teamAsk = (request as BundleRequest).teamPass !== undefined;
+  const ownAsk = teamAsk && teamAsks.show(request);
+  if (
+    (teamAsk && !ownAsk) ||
+    (request.type === 'protocol' &&
+      isReservedProtocol(request.protocolID) &&
+      request.originator !== ADMIN_ORIGINATOR &&
+      !ownAsk)
+  ) {
     return refuseRequest(request, internalRefusal(RESERVED_REFUSAL));
   }
   // The wallet's own action labels (bMail's stamp record) are never offered to a site (services/reservedLabels.ts).
@@ -3569,10 +3583,9 @@ const showPermissionPrompt = (request: PermissionRequest & { requestID: string }
         // (onceSheetAllowed, the bundler's onReady), never for a blocked site or a queued request.
         request.originator &&
           request.originator !== ADMIN_ORIGINATOR &&
-          isOneUseRequestID(request.requestID) &&
-          !endsTeamPass(request)
-        ? (request as BundleRequest).teamPass
-          ? onceDenials.teamActive(normalizeOriginator(request.originator))
+          isOneUseRequestID(request.requestID)
+        ? teamAsk
+          ? onceDenials[endsTeamPass(request) ? 'teamEndsHeld' : 'teamActive'](normalizeOriginator(request.originator))
           : onceDenials.active(normalizeOriginator(request.originator))
         : Promise.resolve(false);
   return Promise.all([
@@ -3596,8 +3609,13 @@ const showPermissionPrompt = (request: PermissionRequest & { requestID: string }
           cardSettled();
           settleYes();
         };
+        let endCard = false;
         const reject = (error: unknown) => {
           cardSettled();
+          // Not a card nobody saw.
+          if (endCard && (error as { code?: unknown } | null)?.code !== PROMPT_NOT_SHOWN_CODE)
+            void onceDenials.noteTeamEnd(normalizeOriginator(site));
+          endCard = false;
           if (left === 'ask' && key)
             void leftOut.cameBack(site, key, askedAt, error, sheetOnScreen(request.requestID));
           settleNo(error);
@@ -3684,6 +3702,7 @@ const showPermissionPrompt = (request: PermissionRequest & { requestID: string }
           return;
         }
         pendingPermissionRequests.set(request.requestID, { request, resolve, reject });
+        endCard = endsTeamPass(request);
         // On a card with money: who asked is settled now, before another tab asks the same (mayJoin above).
         if (bundle?.items.some((i) => i.type === 'spending')) lineAskers(request.requestID, request.originator);
         cardSettled = leftOut.taps.cardOpen(site);
@@ -8620,7 +8639,7 @@ if (!(
             return pending.reject(err);
           }
           // A blocked sheet is handled by the block itself; a plain No to a basket read stands for the session, and
-          // to a one-signature request for 10 minutes.
+          // to a one-signature request for 3 minutes (services/sessionDenials.ts ONCE_DENIAL_MS).
           if (!response.block) {
             // Left unticked on an Allow: noted above, and it may be asked for again after a tap.
             if (response.approved !== true && response.leftUnticked !== true) noteBasketDenial(r as BundleRequest);
