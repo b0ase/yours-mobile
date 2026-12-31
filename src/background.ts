@@ -2003,12 +2003,18 @@ type BundledRequest = PermissionRequest & { requestID: string };
  * cap up for everyone (review of 276ee663). True when the sheet still has lines to show.
  */
 /**
- * Ending a team pass early is not held back by an earlier Not now, nor by the cap: only by its own limit on repeats
+ * Ending a team pass early is not held back by an earlier Not now, nor by a full cap: only by its own limit on repeats
  * (services/sessionDenials.ts TEAM_END_TRIES).
  */
 const endsTeamPass = (r: object): boolean => (r as BundleRequest).teamPass?.words.kind === 'end';
+/** End cards that took a slot of the cap and are not answered yet. */
+const endSlots = new Set<string>();
 const onceSheetAllowed = (bundle: { id: string; items: { requestID: string }[] }): boolean => {
   const once = bundle.items.filter((i) => isOneUseRequestID(i.requestID) && !endsTeamPass(i));
+  // An End card takes a slot too, and gives it back when it is allowed. It is never refused for want of one: somebody
+  // whose pass was taken may have to end it in many teams, one after another.
+  const ending = bundle.items.find(endsTeamPass);
+  if (ending && onceDenials.allowSheet()) endSlots.add(ending.requestID);
   if (once.length === 0 || onceDenials.allowSheet()) return true;
   for (const r of once) {
     const pending = pendingPermissionRequests.get(r.requestID);
@@ -3607,11 +3613,13 @@ const showPermissionPrompt = (request: PermissionRequest & { requestID: string }
         let cardSettled = () => {};
         const resolve = () => {
           cardSettled();
+          if (endSlots.delete(request.requestID)) onceDenials.returnSlot();
           settleYes();
         };
         let endCard = false;
         const reject = (error: unknown) => {
           cardSettled();
+          endSlots.delete(request.requestID);
           // Not a card nobody saw.
           if (endCard && (error as { code?: unknown } | null)?.code !== PROMPT_NOT_SHOWN_CODE)
             void onceDenials.noteTeamEnd(normalizeOriginator(site));

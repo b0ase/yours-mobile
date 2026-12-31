@@ -6,7 +6,7 @@
  */
 import 'fake-indexeddb/auto';
 import type { BundleRequest } from '../services/permissionBundle';
-import type { TeamPass, TeamPassEnd, TeamWords } from '../services/teamPass';
+import type { TeamWords } from '../services/teamPass';
 
 type Store = Record<string, unknown>;
 type Fn = (...a: never[]) => unknown;
@@ -98,47 +98,17 @@ Object.assign(globalThis, {
 });
 
 // Only now: @bsv/sdk keeps the fetch it finds when it is first loaded, and nothing here may reach the network.
-const { ProtoWallet, Random, Utils } = await import('@bsv/sdk');
-const { ACCOUNT_DATA_VERSION, CHROME_STORAGE_OBJECT_VERSION } = await import('../utils/constants');
-const { encrypt } = await import('../utils/crypto');
-const { getKeys } = await import('../utils/keys');
-const { approvalKindForSheet } = await import('../services/approvalKind');
-const { buildSheetModel, sheetAnswer, sheetHash, sheetView } = await import('../services/permissionBundle');
-const { KEEPS_NOTHING, TEAM_PASS_PROTOCOL, teamKeyID, teamWords } = await import('../services/teamPass');
+const { answerTo, argsFor, checksOut, end, pass, throwawayWallet } = await import('./teamPassKit');
+const { TEAM_PASS_PROTOCOL } = await import('../services/teamPass');
 
 const said = console.log;
 for (const k of ['log', 'info', 'warn', 'error', 'debug'] as const)
   console[k] = (...a: unknown[]) => void (process.env.LOUD && process.stderr.write(`${a.map(String).join(' ')}\n`));
 
-const keys = getKeys();
-const passKey = Utils.toHex(Random(32));
-Object.assign(local, {
-  version: CHROME_STORAGE_OBJECT_VERSION,
-  deviceId: 'test-device',
-  selectedAccount: keys.identityAddress,
-  isLocked: false,
-  lastActiveTime: Date.now(),
-  accounts: {
-    [keys.identityAddress]: {
-      name: 'Test',
-      icon: '',
-      network: 'mainnet',
-      encryptedKeys: await encrypt(JSON.stringify(keys), passKey),
-      derivationTags: [],
-      settings: {},
-      addresses: {
-        identityAddress: keys.identityAddress,
-        ordAddress: keys.ordAddress,
-        bsvAddress: keys.walletAddress,
-      },
-      balance: {},
-      mneeBalance: {},
-      pubKeys: { identityPubKey: keys.identityPubKey, ordPubKey: keys.ordPubKey, bsvPubKey: keys.walletPubKey },
-      dataVersion: ACCOUNT_DATA_VERSION,
-    },
-  },
-});
-session.passKey = passKey;
+const open = await throwawayWallet();
+const identityKey = open.identityKey;
+Object.assign(local, open.local);
+Object.assign(session, open.session);
 await import('../background');
 if (process.env.LOUD) process.stderr.write(`listeners ${onMessage.length}\n`);
 
@@ -161,42 +131,10 @@ const wallet = { id: ID, origin: `chrome-extension://${ID}`, url: `chrome-extens
 
 const SITE = 'https://editor.example.com';
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const hex = () => Utils.toHex(Random(32));
-const pass = (o: Partial<TeamPass> = {}): TeamPass => {
-  const from = Date.now();
-  return {
-    kind: 'pass',
-    origin: SITE,
-    app: 'Example Editor',
-    team: `t${'0'.repeat(31)}`,
-    browserKey: hex(),
-    from,
-    until: from + 3_600_000,
-    random: hex().slice(0, 32),
-    ...o,
-  };
-};
-const end = (o: Partial<TeamPassEnd> = {}): TeamPassEnd => ({
-  kind: 'end',
-  origin: SITE,
-  team: `t${'0'.repeat(31)}`,
-  browserKey: hex(),
-  before: null,
-  keep: KEEPS_NOTHING,
-  at: Date.now(),
-  random: hex().slice(0, 32),
-  ...o,
-});
 const callFor = (t: TeamWords, more: object = {}) => ({
   action: 'createSignature',
   originator: new URL(t.origin).host,
-  params: {
-    protocolID: [...TEAM_PASS_PROTOCOL],
-    keyID: teamKeyID(t),
-    counterparty: 'anyone',
-    data: Utils.toArray(teamWords(t), 'utf8'),
-    ...more,
-  },
+  params: { ...argsFor(t), ...more },
 });
 const page = (t: TeamWords, sender: Record<string, unknown> = {}, more: object = {}) =>
   send(callFor(t, more), tap(sender, t.origin));
@@ -218,36 +156,9 @@ const card = async (wait = 1500): Promise<Card | undefined> => {
   }
   return undefined;
 };
-/** As BundleSheet.tsx answers: the decisions of the sheet the person sees, bound to its lines. */
-const answer = (c: Card, choice: 'allow' | 'notNow' | 'block') => {
-  const model = buildSheetModel({ originator: c.items[0].originator, items: c.items });
-  const kind = approvalKindForSheet(model);
-  const view = sheetView(model, false, undefined, kind);
-  const { decisions } = sheetAnswer(model, choice === 'allow' ? 'allow' : 'notNow', {}, true, view);
-  return send(
-    {
-      action: 'BUNDLE_PERMISSION_RESPONSE',
-      bundleID: c.id,
-      decisions,
-      seenHash: sheetHash(c.items),
-      seenIDs: c.items.map((i) => i.requestID),
-      approved: choice === 'allow',
-      ...(choice === 'block' ? { block: true } : {}),
-    },
-    wallet,
-  );
-};
-const valid = async (t: TeamWords, r: Reply) =>
-  !!r.success &&
-  (
-    await new ProtoWallet('anyone').verifySignature({
-      protocolID: [...TEAM_PASS_PROTOCOL],
-      keyID: teamKeyID(t),
-      counterparty: keys.identityPubKey,
-      data: Utils.toArray(teamWords(t), 'utf8'),
-      signature: (r.data as { signature: number[] }).signature,
-    })
-  ).valid;
+const answer = (c: Card, choice: 'allow' | 'notNow' | 'block') => send(answerTo(c.id, c.items, choice), wallet);
+const valid = (t: TeamWords, r: Reply) =>
+  checksOut(t, identityKey, (r.data as { signature?: number[] } | undefined)?.signature);
 
 const out: Record<string, unknown> = {};
 const run = async (name: string, f: () => Promise<unknown>) => {
@@ -256,8 +167,8 @@ const run = async (name: string, f: () => Promise<unknown>) => {
 const kindsOf = (c?: Card) => c?.items.map((i) => i.teamPass?.words.kind ?? i.usageType);
 
 for (const [name, t] of [
-  ['pass', pass()],
-  ['end', end()],
+  ['pass', pass(SITE)],
+  ['end', end(SITE)],
 ] as const)
   await run(name, async () => {
     const asked = page(t);
@@ -267,21 +178,34 @@ for (const [name, t] of [
     return { card: kindsOf(c), once: c?.items[0].requestID.startsWith('once:team:'), signed: await valid(t, r) };
   });
 
+// A pass that was taken, ended in ten teams one after another: more than the cards a minute allowed otherwise.
+await run('tenEnds', async () => {
+  let signed = 0;
+  for (let i = 0; i < 10; i++) {
+    const t = end(SITE);
+    const asked = page(t);
+    const c = await card();
+    if (c) await answer(c, 'allow');
+    if (await valid(t, await asked)) signed++;
+  }
+  return signed;
+});
+
 // One question at a time for a site; the rest are refused without a card.
 await run('fourAtOnce', async () => {
-  const four = [pass(), pass(), end(), pass()].map((t) => page(t).then(short));
+  const four = [pass(SITE), pass(SITE), end(SITE), pass(SITE)].map((t) => page(t).then(short));
   const c = await card();
   const refused = await Promise.race([Promise.all(four.slice(1)), sleep(1000)]);
   if (c) await answer(c, 'notNow');
   return { card: kindsOf(c), first: await four[0], refused, another: kindsOf(await card(500)) };
 });
-await run('passAfterNotNow', async () => ({ r: short(await page(pass())), card: kindsOf(await card(300)) }));
+await run('passAfterNotNow', async () => ({ r: short(await page(pass(SITE))), card: kindsOf(await card(300)) }));
 // An end is not held back by that, may be tried again at once, and three that came to nothing are the most.
 await run('endsRefused', async () => {
   const cards: unknown[] = [];
   const replies: unknown[] = [];
   for (let i = 0; i < 5; i++) {
-    const asked = page(end());
+    const asked = page(end(SITE));
     const c = await card(600);
     cards.push(kindsOf(c) ?? null);
     if (c) await answer(c, 'notNow');
@@ -292,7 +216,7 @@ await run('endsRefused', async () => {
 
 const other = 'https://shop.example.org';
 await run('withIdentity', async () => {
-  const t = pass({ origin: other });
+  const t = pass(other);
   const asked = page(t);
   const who = send(
     { action: 'getPublicKey', originator: 'shop.example.org', params: { identityKey: true } },
@@ -303,7 +227,7 @@ await run('withIdentity', async () => {
   return {
     card: kindsOf(c),
     signed: await valid(t, await asked),
-    who: ((await who).data as { publicKey?: string })?.publicKey === keys.identityPubKey,
+    who: ((await who).data as { publicKey?: string })?.publicKey === identityKey,
     another: kindsOf(await card(500)),
   };
 });
@@ -316,15 +240,15 @@ await run('frames', async () => {
     { frameId: 3, tab: { id: 7, windowId: 1, url: 'http://editor.example.com/' } },
     { frameId: 3, tab: { id: 7, windowId: 1, url: 'https://elsewhere.example.net/' } },
   ])
-    replies.push(short(await page(pass({ origin: 'https://frame.example.net' }), s)));
+    replies.push(short(await page(pass('https://frame.example.net'), s)));
   return { replies, card: kindsOf(await card(300)) };
 });
 
 // What a page adds of its own is not looked at, and no other call gets a card under the protocol.
 await run('forged', async () => {
-  const t = pass({ origin: 'https://forger.example.net' });
-  const sheet = { words: t, account: keys.identityPubKey };
-  const p = { protocolID: [...TEAM_PASS_PROTOCOL], keyID: teamKeyID(t), counterparty: 'anyone' };
+  const t = pass('https://forger.example.net');
+  const sheet = { words: t, account: identityKey };
+  const p = { protocolID: [...TEAM_PASS_PROTOCOL], keyID: argsFor(t).keyID, counterparty: 'anyone' };
   const from = tap({}, t.origin);
   const at = { originator: 'forger.example.net' };
   const replies = [];
@@ -343,11 +267,11 @@ await run('forged', async () => {
 
 await run('blocked', async () => {
   const origin = 'https://pest.example.net';
-  const asked = page(end({ origin }));
+  const asked = page(end(origin));
   const c = await card();
   if (c) await answer(c, 'block');
   const first = short(await asked);
-  return { card: kindsOf(c), first: first.success, again: short(await page(end({ origin }))).code };
+  return { card: kindsOf(c), first: first.success, again: short(await page(end(origin))).code };
 });
 
 said(`RESULT ${JSON.stringify(out)}`);

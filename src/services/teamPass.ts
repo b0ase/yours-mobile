@@ -27,7 +27,10 @@ const PASS_LAST = "This can't spend money or sign anything else.";
 /** SHA-256 of nothing: an end that keeps none of the work. */
 export const KEEPS_NOTHING = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
 
-/** From (a pass) and At (an end) are this close to the wallet's clock, either way. */
+/**
+ * From (a pass) and At (an end) are this close to the wallet's clock, either way, when it is asked and again when it is
+ * allowed. So a card can be answered for up to 10 minutes: a text dated 5 minutes ahead is good until 5 minutes after.
+ */
 export const TEAM_PASS_SKEW_MS = 5 * 60 * 1000;
 /** The longest a pass lasts. */
 export const TEAM_PASS_MAX_MS = 7 * 24 * 60 * 60 * 1000;

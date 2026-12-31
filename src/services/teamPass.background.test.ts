@@ -23,6 +23,8 @@ test('from a site to the signature, through the real background', async () => {
   expect(r.pass).toEqual({ card: ['pass'], once: true, signed: true });
   expect(r.end).toEqual({ card: ['end'], once: true, signed: true });
 
+  expect(r.tenEnds).toBe(10);
+
   // Four at once: one card, the others refused without one, and Not now leaves nothing behind it.
   expect(r.fourAtOnce).toEqual({ card: ['pass'], first: denied, refused: [busy, busy, busy] });
   expect(r.passAfterNotNow).toEqual({ r: denied });

@@ -696,6 +696,17 @@ describe('the doors', () => {
     await d.forget(HOST);
     expect(await d.teamActive(HOST)).toBe(false);
   });
+  test('the cards-a-minute cap: an end allowed gives its slot back', () => {
+    const d = new OnceDenials(undefined, () => NOW);
+    for (let i = 0; i < 20; i++) {
+      expect(d.allowSheet()).toBe(true);
+      d.returnSlot();
+    }
+    for (let i = 0; i < 6; i++) expect(d.allowSheet()).toBe(true);
+    expect(d.allowSheet()).toBe(false);
+    // A full cap never stops an end: the background takes no notice of the answer.
+    expect(bg).toContain('if (ending && onceDenials.allowSheet()) endSlots.add(ending.requestID);');
+  });
   test('an end may be tried again at once, but three that came to nothing in ten minutes are the most', async () => {
     let t = NOW;
     const kept: [string, number][][] = [];

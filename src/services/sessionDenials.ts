@@ -329,6 +329,14 @@ export class OnceDenials {
     return true;
   }
 
+  /**
+   * The person allowed an End card: its slot is free again. Ending a taken pass in many teams, then making a new one,
+   * must not run into the cap.
+   */
+  returnSlot(): void {
+    this.shown.pop();
+  }
+
   async forget(originator: string): Promise<void> {
     await this.ready();
     this.until.delete(onceSiteKey(originator));
