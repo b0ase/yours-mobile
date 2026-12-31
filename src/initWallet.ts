@@ -1469,6 +1469,7 @@ export const initWallet = async (
     save: (r) => chrome.storage.local.set({ [releaseKey]: r }),
   });
   await releaseMarks.hydrate();
+  stopBackupCheck.verifier.madeHere = (txid) => releaseMarks.owner(txid) !== undefined;
   // The coin check's look at another device's completed payments with no standing proof (services/unheardPayments.ts): two sources for
   // the payment, two for its coins, over at least a day. One run at a time, never on a closed wallet.
   const unheardKv = {

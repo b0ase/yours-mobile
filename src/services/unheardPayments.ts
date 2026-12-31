@@ -263,6 +263,8 @@ async function askAboutCoins(store: UnheardStore, d: UnheardDeps, userId: number
     store as never,
     d.identityKey,
     coins.map((c) => ({ txid: c.op.slice(0, 64), vout: Number(c.op.slice(65)) })),
+    undefined,
+    txid,
   );
 }
 

@@ -8,7 +8,7 @@ import { getWalletBalance } from './wallet';
  * (services/inboundSync.ts coinCheckProgress). Until it is through, the balance is not the whole of it, and every screen
  * that shows a balance says so (components/CoinCheckNote.tsx). One asker for the page, whoever shows it.
  */
-export type CoinCheck = { done: number; total: number; waiting?: boolean; held?: boolean };
+export type CoinCheck = { done: number; total: number; waiting?: boolean; held?: boolean; second?: boolean };
 
 /** Asked this often while coins are being checked, and this often otherwise (while anything shows it). */
 export const COIN_CHECK_FAST_MS = 2_000;
@@ -24,6 +24,11 @@ export const coinCheckLine = (c: CoinCheck | undefined, short?: 'line' | 'word')
     const some = `${n} coin${n === 1 ? '' : 's'} held for up to a week`;
     return short === 'line' ? some : `${some}: another of your devices may still be using ${n === 1 ? 'it' : 'them'}`;
   }
+  const n = c.total - c.done;
+  if (c.second)
+    return short === 'line'
+      ? `Not all counted: ${n} waiting for a second check`
+      : `${n} of your coins ${n === 1 ? 'isn’t' : 'aren’t'} in this balance yet: waiting for a second check`;
   if (short === 'line')
     return c.waiting
       ? `Not all counted: ${c.total - c.done} waiting for the network`

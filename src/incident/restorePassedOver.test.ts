@@ -14,6 +14,7 @@ import {
 } from '../services/inboundSync';
 import { arrivingFromAdmissions } from '../services/balanceTruth';
 import { Beef } from '@bsv/sdk';
+import { coinCheckLine } from '../utils/coinCheck';
 import { teardownSim, World, type Device } from '../testing/twoDeviceSim/world';
 
 let w: World;
@@ -237,7 +238,7 @@ describe('coins a copy was still checking when it filled a backup', () => {
       test(`written down: a coin this device ${filed ? 'has on file' : 'has never seen'}, a payment it has no copy of`, async () => {
         const { report, op } = await page({ filed });
         expect(report.linksDropped).toBe(1);
-        expect(report.usedBy).toEqual([{ op, by: 'some copy:999' }]);
+        expect(report.usedBy).toEqual([{ op, by: 'some copy:999', payment: undefined }]);
         expect(report.admissions.some((a) => a.kind === 'coin' && `${a.txid}.${a.vout}` === op)).toBe(false);
       }, 60_000);
 
@@ -246,7 +247,10 @@ describe('coins a copy was still checking when it filled a backup', () => {
       w.close();
       const made = new Date(Date.now() - 2 * HOUR);
       const { report, op } = await page({ filed: true, spender: { status: 'failed', created_at: made } });
-      expect(report.usedBy).toEqual([{ op, by: 'ee'.repeat(32), made: made.getTime() }]);
+      expect(report.usedBy).toEqual([
+        { op, by: 'some copy:999', txid: 'ee'.repeat(32), payment: 'r999', made: made.getTime() },
+      ]);
+      expect(report.told).toContainEqual({ by: 'some copy:999', txid: 'ee'.repeat(32), failed: true });
       w.close();
       expect((await page({ filed: false, spender: { status: 'completed' } })).report.usedBy).toBeUndefined();
     }, 60_000);
@@ -254,7 +258,7 @@ describe('coins a copy was still checking when it filled a backup', () => {
     test('it then waits a week from that, whatever else says it is unspent', async () => {
       const { op, coin } = await page({ filed: true });
       const list = admissionListFor(w.B.s.getSettings().storageIdentityKey);
-      await list.setNote(w.identityKey, `linked|${op}|some copy:999`, Date.now());
+      await list.setNote(w.identityKey, `linked|${op}|some copy:999||`, Date.now());
       for (const e of await list.list(w.identityKey)) await list.put({ ...e, quiet: true } as never);
       const free = async () => (await outs(w.B.s)).find((o) => o.outputId === coin.outputId)!.spendable;
       await w.admit(w.B);
@@ -284,7 +288,10 @@ describe('coins a copy was still checking when it filled a backup', () => {
       await w.backup.updateOutput(b.outputId, { spendable: false, spentBy: by });
       await w.sync('B');
       const notes = await admissionListFor(w.B.s.getSettings().storageIdentityKey).notes(w.identityKey);
-      expect(notes.get(`linked|${coin.txid}.${coin.vout}|${'ee'.repeat(32)}`)).toBe(made.getTime());
+      const mine = [...notes].filter(([n]) => n.startsWith(`linked|${coin.txid}.${coin.vout}|`));
+      expect(mine.map(([n, at]) => [n.endsWith(`|${'ee'.repeat(32)}|made on a lost device`), at])).toEqual([
+        [true, made.getTime()],
+      ]);
       const free = async () => (await outs(w.B.s)).find((o) => o.txid === coin.txid && o.vout === coin.vout)!.spendable;
       await requeueHeldCoins(store(), w.identityKey);
       await w.admit(w.B);
@@ -538,6 +545,146 @@ describe('a payment another device has begun and not signed (review of #818)', (
       expect(await freed(uses)).toBe(uses.size);
     }, 60_000);
 
+  /** A gives its unsigned payment up, and the backup hears of it. */
+  const givenUp = async () => {
+    const [t] = await w.A.s.findTransactions({ partial: { status: 'unsigned' }, noRawTx: true });
+    await w.A.wallet.abortAction({ reference: t.reference });
+    w.advance(HOUR);
+    await w.sync('A');
+  };
+  const list = () => admissionListFor(w.B.s.getSettings().storageIdentityKey);
+  const coinOf = (k: string) => ({ kind: 'coin' as const, txid: k.slice(0, 64), vout: Number(k.slice(65)) });
+  const checkHeld = async () => {
+    await requeueHeldCoins(store(), w.identityKey);
+    await w.admit(w.B);
+  };
+
+  test('begun after the restore, before this device has checked its coins: held (Y1)', async () => {
+    await used(0);
+    await w.sync('B'); // restored, its coins still to be checked
+    const starts = [
+      () =>
+        w.A.wallet.createAction({
+          description: 'Unsigned',
+          outputs: [{ lockingScript: w.externalScript(), satoshis: 5_000, outputDescription: 'payment' }],
+          options: { signAndProcess: false, acceptDelayedBroadcast: false },
+        }),
+      () => w.storePay('A', 5_000),
+      () => w.sendDelayed('A', 5_000),
+    ];
+    for (const start of starts) await start();
+    const uses = new Set(
+      (await outs(w.A.s)).filter((o) => !o.spendable && o.spentBy != null).map((o) => `${o.txid}.${o.vout}`),
+    );
+    expect(uses.size).toBeGreaterThan(2);
+    w.advance(60_000);
+    await w.sync('A');
+    await w.sync('B');
+    await w.admit(w.B);
+    expect(await freed(uses)).toBe(0);
+  }, 60_000);
+
+  for (const when of ['look', 'second'] as const)
+    test(`a link that arrives while the coins are being checked (${when} source) is seen before any is freed`, async () => {
+      await used(0);
+      if (when === 'second') await filledByARestoredDevice();
+      await w.sync('B');
+      const v = w.B.verifier;
+      const real = v[when]!;
+      let uses = new Set<string>();
+      v[when] = (async (ops: string[]) => {
+        v[when] = real as never;
+        const said = await real(ops);
+        await w.A.wallet.createAction({
+          description: 'Unsigned',
+          outputs: [{ lockingScript: w.externalScript(), satoshis: 75_000, outputDescription: 'payment' }],
+          options: { signAndProcess: false, acceptDelayedBroadcast: false },
+        });
+        uses = new Set(
+          (await outs(w.A.s)).filter((o) => o.spentBy != null && !o.spendable).map((o) => `${o.txid}.${o.vout}`),
+        );
+        w.advance(60_000);
+        await w.sync('A');
+        await w.sync('B');
+        return said;
+      }) as never;
+      await w.admit(w.B);
+      expect(uses.size).toBeGreaterThan(0);
+      expect(await freed(uses)).toBe(0);
+    }, 60_000);
+
+  test('a third device that never knew of it frees the coin and writes it newer: still held (Y3)', async () => {
+    const uses = await begun('money');
+    await checkHeld();
+    w.advance(HOUR);
+    for (const k of uses) {
+      const { txid, vout } = coinOf(k);
+      const [b] = await w.backup.findOutputs({ partial: { txid, vout }, noScript: true });
+      const updated_at = new Date(Date.now());
+      await w.backup.updateOutput(b.outputId, { spendable: true, spentBy: undefined, updated_at });
+    }
+    for (let i = 0; i < 3; i++) {
+      await w.sync('B');
+      await checkHeld();
+      expect(await freed(uses)).toBe(0);
+      w.advance(6 * HOUR);
+    }
+  }, 60_000);
+
+  test('a copy that is behind, with no word of the payment, says spendable: still held, to the end of the week', async () => {
+    const uses = await begun('money');
+    await checkHeld();
+    await list().add(
+      w.identityKey,
+      [...uses].map((k) => ({ ...coinOf(k), from: ['a copy that is behind'] })),
+      Date.now(),
+    );
+    await w.admit(w.B);
+    expect(await freed(uses)).toBe(0);
+    expect(await progress()).toMatchObject({ held: true });
+  }, 60_000);
+
+  test('two copies link it, one has it as failed and the other still going: held', async () => {
+    const uses = await begun('money');
+    const [t] = await w.A.s.findTransactions({ partial: { status: 'unsigned' }, noRawTx: true });
+    for (const k of uses) await list().setNote(w.identityKey, `linked|${k}|another copy:7||${t.reference}`, Date.now());
+    await checkHeld();
+    await givenUp();
+    await w.sync('B');
+    await w.admit(w.B);
+    expect(await freed(uses)).toBe(0);
+  }, 60_000);
+
+  test('failed, then going again in the same copy: held again', async () => {
+    const uses = await begun('money');
+    await checkHeld();
+    await givenUp();
+    await w.sync('B');
+    const [t] = await w.backup.findTransactions({ partial: { status: 'failed' }, noRawTx: true });
+    w.advance(HOUR);
+    await w.backup.updateTransaction(t.transactionId, { status: 'sending', updated_at: new Date(Date.now()) });
+    await w.sync('B');
+    await w.admit(w.B);
+    expect(await freed(uses)).toBe(0);
+  }, 60_000);
+
+  for (const here of [true, false])
+    test(`a payment made ${here ? 'and cancelled on this device: its coin is not held' : 'elsewhere, failed in this device’s own row alone: held'}`, async () => {
+      await used(0);
+      await w.sync('B');
+      await w.admit(w.B);
+      const { txid, inputs } = await w.storePay('B', 5_000);
+      await w.abortTxid('B', txid);
+      expect((await w.statusOf('B', txid)).tx).toBe('failed');
+      if (!here) w.B.verifier.madeHere = () => false;
+      const k = inputs[0];
+      const row = (await outs(w.B.s)).find((o) => `${o.txid}.${o.vout}` === k)!;
+      await w.B.s.updateOutput(row.outputId, { spendable: false });
+      await list().setNote(w.identityKey, `linked|${k}|a copy:3|${txid}|`, Date.now());
+      await checkHeld();
+      expect(await freed(new Set([k]))).toBe(here ? 1 : 0);
+    }, 60_000);
+
   test('known to the copy by its reference alone, with no bytes at all: held for the week', async () => {
     const uses = await begun('money', async () => {
       const [t] = await w.backup.findTransactions({ partial: { status: 'unsigned' } });
@@ -616,6 +763,56 @@ describe('what "not spent" is worth (review of #818)', () => {
       if (said !== 'unspent') w.close();
     }
   }, 90_000);
+
+  test('one source wrong, the other says spent: a copy saying spendable later does not switch the second one off', async () => {
+    await used(0);
+    await w.sync('B');
+    await w.admit(w.B);
+    const c = (await outs(w.B.s)).find((o) => o.spendable && o.change)!;
+    const op = `${c.txid}.${c.vout}`;
+    await w.B.s.updateOutput(c.outputId, { spendable: false });
+    w.chain.spentBy.set(op, 'cd'.repeat(32));
+    const v = w.B.verifier;
+    const look = v.look!;
+    v.look = async (ops) => {
+      const said = await look(ops);
+      if (said.has(op)) said.set(op, { state: 'unspent' });
+      return said;
+    };
+    const free = async () => (await outs(w.B.s)).find((o) => o.outputId === c.outputId)!.spendable;
+    await requeueHeldCoins(store(), w.identityKey);
+    await w.admit(w.B);
+    expect(await free()).toBe(false);
+    w.advance(HOUR);
+    const [b] = await w.backup.findOutputs({ partial: { txid: c.txid, vout: c.vout }, noScript: true });
+    await w.backup.updateOutput(b.outputId, { spendable: true, updated_at: new Date(Date.now()) });
+    await w.sync('B');
+    expect((await pendingAdmissions(store(), w.identityKey)).length).toBeGreaterThan(0);
+    await w.admit(w.B);
+    expect(await free()).toBe(false);
+  }, 60_000);
+
+  test('only the second source is missing: said as a second check, not for ever, and freed when it answers', async () => {
+    await used(0);
+    await filledByARestoredDevice();
+    await w.sync('B');
+    const v = w.B.verifier;
+    const second = v.second!;
+    v.second = async () => new Map();
+    await w.admit(w.B);
+    expect(await progress()).toMatchObject({ second: true });
+    expect(coinCheckLine(await progress())).toContain('waiting for a second check');
+    for (let h = 0; h < 40; h += 4) {
+      w.advance(4 * HOUR);
+      await w.admit(w.B);
+    }
+    expect(await progress()).toBeUndefined();
+    expect(await shown()).toBe(0);
+    v.second = second;
+    w.advance(7 * HOUR);
+    await w.admit(w.B);
+    expect(await shown()).toBe(truth());
+  }, 60_000);
 
   test('a big coin with no proof does not go ahead of the money proven in a block', async () => {
     await used(0);

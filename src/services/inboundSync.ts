@@ -369,6 +369,8 @@ export type InboundVerifier = {
    * it aside, so it takes two. One it has no clear answer for is left out. Absent: such a coin waits.
    */
   second?(outpoints: string[]): Promise<Map<string, SpendState>>;
+  /** Did this device make this payment (releaseMarks.ts owner)? Then its own row says whether that failed. Absent: no. */
+  madeHere?(txid: string): boolean;
   /** Is this the root of the block at that height, by the header itself? Throws when it can't tell. */
   rootStands?(root: string, height: number): Promise<boolean>;
   /** A row's record (customInstructions) as JSON, decrypting what the permissions manager encrypted. */
@@ -422,6 +424,11 @@ export type Admission =
        * long spent. Not counted as arriving, and "spent" is taken at once.
        */
       quiet?: true;
+      /**
+       * The copies that call it spendable (their storage keys). One that is behind does too, so it never ends a hold or a
+       * second look by itself (admitOnce). Absent, and not quiet: this device asks.
+       */
+      from?: string[];
     }
   | {
       kind: 'tx';
@@ -429,6 +436,7 @@ export type Admission =
       claim: string;
       vout?: undefined;
       quiet?: undefined;
+      from?: undefined;
     };
 
 export type InboundReport = {
@@ -463,10 +471,15 @@ export type InboundReport = {
   /** For the admission list (the guard writes them before the merge). */
   admissions: Admission[];
   /**
-   * Coins ("txid.vout") that came as used by a payment not completed, whatever becomes of that link here. `by`: the
-   * payment (its txid, else the copy's own number for it); `made`: when it was made, if this device can tell.
+   * Coins ("txid.vout") that came as used by a payment not completed, whatever becomes of that link here. `by`: the copy
+   * and its own number for the payment ("copy:number"); `payment`: its reference, else its txid, when known; `made`: when
+   * it was made, if this device can tell.
    */
-  usedBy?: { op: string; by: string; made?: number }[];
+  usedBy?: { op: string; by: string; txid?: string; payment?: string; made?: number }[];
+  /** Coins on this page as the copy itself has them: spendable, or not. */
+  coins?: { op: string; free: boolean }[];
+  /** The payments on this page as the copy itself has them: failed (given up there), or not. */
+  told?: { by: string; txid?: string; failed: boolean }[];
   /**
    * The backup's ids of transactions on this page that this device doesn't hold yet (the merge inserts them): their
    * coins come in later pages, so they are checked for once the pass has caught up (services/pullIntegrity.ts).
@@ -903,8 +916,10 @@ export async function verifyInboundChunk(
     o.change = false;
     report.quarantined++;
   };
-  const admitLater = (txid: string, vout: number, quiet?: true) => {
-    report.admissions.push({ kind: 'coin', txid, vout, ...(quiet && { quiet }) });
+  /** Whose page this is. */
+  const copy = String(args.fromStorageIdentityKey ?? '');
+  const admitLater = (txid: string, vout: number, how: { quiet?: true; from?: string[] } = {}) => {
+    report.admissions.push({ kind: 'coin', txid, vout, ...how });
     report.queued++;
   };
 
@@ -915,6 +930,12 @@ export async function verifyInboundChunk(
   const keptTx = new Set<number>();
   for (const t of chunk.transactions ?? []) {
     if (!t) continue;
+    if (t.status !== undefined && !(time(t.created_at as Date | undefined) < Date.now() - HELD_REST_MS))
+      (report.told ??= []).push({
+        by: `${copy}:${t.transactionId}`,
+        ...(t.txid && { txid: t.txid.toLowerCase() }),
+        failed: t.status === 'failed',
+      });
     let d = t.txid ? (await store.findTransactions({ partial: { userId, txid: t.txid } }))[0] : undefined;
     if (!d && t.reference) d = (await store.findTransactions({ partial: { userId, reference: t.reference } }))[0];
     if (elsewhere('transaction', t.transactionId, d?.transactionId)) {
@@ -1085,18 +1106,25 @@ export async function verifyInboundChunk(
     // Written down before anything below can drop the link: a coin that has lost it is only asked about once that payment
     // is a week old (admitOnce), whether or not its bytes can be read here.
     const from = o.txid ?? tx.txid;
+    if (from)
+      (report.coins ??= []).push({
+        op: `${from.toLowerCase()}.${o.vout}`,
+        free: o.spendable === true && o.spentBy == null,
+      });
     if (o.spentBy != null && o.spendable !== true && from && (await spenderStatus(o.spentBy)) !== 'completed') {
       const by = await deviceTx(o.spentBy);
       const page = pageTx.get(o.spentBy);
-      const at =
-        page?.created_at ??
+      const known =
+        page ??
         (typeof by.id === 'number'
-          ? (await store.findTransactions({ partial: { userId, transactionId: by.id }, noRawTx: true }))[0]?.created_at
+          ? (await store.findTransactions({ partial: { userId, transactionId: by.id }, noRawTx: true }))[0]
           : undefined);
-      const made = time(at as Date | undefined);
+      const made = time(known?.created_at as Date | undefined);
       (report.usedBy ??= []).push({
         op: `${from.toLowerCase()}.${o.vout}`,
-        by: by.txid ?? page?.txid ?? `${args.fromStorageIdentityKey}:${o.spentBy}`,
+        by: `${copy}:${o.spentBy}`,
+        ...((page?.txid ?? by.txid) && { txid: String(page?.txid ?? by.txid).toLowerCase() }),
+        payment: known?.reference ?? known?.txid ?? by.txid,
         ...(Number.isNaN(made) ? {} : { made }),
       });
     }
@@ -1165,7 +1193,7 @@ export async function verifyInboundChunk(
           filed.spentBy == null
         ) {
           const txid = filed.txid ?? tx.txid;
-          if (txid) admitLater(txid, filed.vout);
+          if (txid) admitLater(txid, filed.vout, { from: [copy] });
         }
         continue;
       }
@@ -1200,7 +1228,7 @@ export async function verifyInboundChunk(
       if (o.spendable === true && (filed.spendable !== true || filed.spentBy != null)) {
         keep(o, filed);
         const txid = filed.txid ?? tx.txid; // a row that came without its txid (D1)
-        if (txid) admitLater(txid, filed.vout);
+        if (txid) admitLater(txid, filed.vout, { from: [copy] });
         continue;
       }
       // A spend link is kept, never removed or moved: the toolbox frees a coin when its linked transaction fails, so
@@ -1254,7 +1282,7 @@ export async function verifyInboundChunk(
       withheld(o, o);
       o.spendable = false;
       o.spentBy = undefined;
-      admitLater(o.txid, o.vout);
+      admitLater(o.txid, o.vout, { from: [copy] });
     } else if (
       !linked && // a payment has it, whether or not this device knows that payment: its own give-up asks again
       o.basketId != null &&
@@ -1264,7 +1292,7 @@ export async function verifyInboundChunk(
       // Not spendable there, and by no payment: often a coin the copy that sent it was still checking when it filled this
       // backup (a restored device's first push to a new one, 30 Dec 2026). Taken at its word it was set aside here for
       // good, with the other copy's row at the very same time, so nothing ever asked again. The chain is asked.
-      admitLater(o.txid, o.vout, true);
+      admitLater(o.txid, o.vout, { quiet: true });
   }
 
   // Token tags (amt:, bsv21:, sym:, dec:) are where a send falls back to when a record has no amount or id: one
@@ -1418,11 +1446,13 @@ export type PendingAdmission = Admission & {
   waitingFor?: 'row' | 'other';
   /** It waits on this device's own state (a payment here still using it), not on the chain. */
   ours?: true;
-  /** No copy calls it spendable, and a payment made within the week spends it: another device may still send that. */
+  /** A payment made within the week spends it, and nothing says that was given up: another device may still send it. */
   held?: true;
   /** When the chain first said it has never seen this coin's transaction. */
   unseenAt?: number;
-  /** …and it said so again an hour or more later: still asked about now and then, but no longer money on its way. */
+  /** Everything else agreed, and since when only the second source has given no answer. */
+  secondAt?: number;
+  /** …and it said so again an hour or more later (or the second source gave none for a day): still asked about now and then, but no longer money on its way. */
   unseen?: true;
 };
 
@@ -1498,18 +1528,31 @@ function idbAdmissionList(name: string): AdmissionList {
           const had = (await idbRequest(s.get(key))) as PendingAdmission | undefined;
           // Only an entry that waited for its row (or one from before the reason was kept) starts again: one waiting on
           // the chain keeps its back-off, so WhatsOnChain is not asked again early (review, 6 Nov 2026).
-          // Nor does one waiting out its week (`held`) that a copy now calls spendable: the payment was given up there.
-          const back = had?.held && a.kind === 'coin' && !a.quiet;
-          const fresh = had && (back || had.waitingFor === undefined || had.waitingFor === 'row');
+          // One held, or that no copy had called spendable, is looked at again when a copy newly does, or this device asks.
+          // Whether that is enough is weighed then (admitOnce), never here.
+          const asks = a.kind === 'coin' && !a.quiet && !a.from;
+          const more = a.from?.filter((c) => !had?.from?.includes(c)) ?? [];
+          const news = !!(had?.held || had?.quiet) && (asks || more.length > 0);
+          const fresh = had && (news || had.waitingFor === undefined || had.waitingFor === 'row');
           s.put(
             had
               ? {
                   ...had,
-                  ...(a.kind === 'tx' ? { claim: a.claim } : a.quiet ? {} : { quiet: undefined }),
+                  ...(a.kind === 'tx'
+                    ? { claim: a.claim }
+                    : more.length
+                      ? { from: [...(had.from ?? []), ...more] }
+                      : {}),
                   ...(fresh ? { tries: 0, nextAt: Math.min(had.nextAt, now) } : {}),
-                  ...(back ? { held: undefined } : {}),
                 }
-              : { ...a, key, identityKey, firstAt: now, nextAt: now + Math.max(0, opts?.delayMs ?? 0), tries: 0 },
+              : {
+                  ...a,
+                  key,
+                  identityKey,
+                  firstAt: now,
+                  nextAt: now + Math.max(0, opts?.delayMs ?? 0),
+                  tries: 0,
+                },
           );
         }
       }),
@@ -1623,11 +1666,14 @@ const SPENT_RECHECK_MS = 3_600_000;
  *  - that device was lost before the payment, or its link to the coin, reached any backup;
  *  - this device was restored by 5.2.83 or older, which dropped the link and kept no note of it;
  *  - the copy it was restored from was filled by such a device;
- *  - the payment's date is wrong, or a clock is more than a week ahead.
+ *  - the payment's date is wrong, or a clock is more than a week ahead;
+ *  - a copy wrongly says the coin is spendable, or the payment failed.
  * No money is lost in any of them: the network takes only one of the two payments, and the other fails.
  */
 const HELD_REST_MS = 7 * 24 * 3_600_000;
-const UNDATED_KEEP_MS = 30 * 24 * 3_600_000;
+/** How long the balance says a coin waits for a second check. */
+const SECOND_SHOWN_MS = 24 * 3_600_000;
+const NOTE_KEEP_MS = 30 * 24 * 3_600_000;
 const LOCAL_GIVE_UP_MS = 3 * 24 * 3_600_000;
 /**
  * Inside a prompt window (opts.prompt): an entry that arrived with that pull is asked again after this, not after the
@@ -1651,6 +1697,8 @@ const OWN_COIN_BASKETS: ReadonlySet<string> = new Set([
 const MONEY_BASKETS: ReadonlySet<string> = new Set([FUNDING_BASKET, DEPOSIT_BASKET]);
 
 const runs = new Map<string, Promise<unknown>>();
+/** How often a page's links and failures were noted, by store: a run already going reads them again (admitOnce). */
+const linkNews = new Map<string, number>();
 /** The last entry whose row each list's pre-pass looked up, by store and account: the next run goes on after it. */
 const lastLooked = new Map<string, string>();
 
@@ -1722,8 +1770,10 @@ export async function reservedByInFlight(
   }
   return { outpoints, txids };
 }
+/** A payment that uses a coin: its reference (else its txid), when it was made, and for a copy's link that copy's number for it. */
+type UsedBy = { payment: string; txid?: string; at: number; by?: string };
 /**
- * Every coin that a payment made since `since` spends, whatever has become of it: when the latest of them was made. By its
+ * Every coin that a payment made since `since` spends, whatever has become of it. By its
  * own bytes; with none that can be read, every output its input BEEF carries ("txid.*").
  */
 async function spentSince(
@@ -1733,16 +1783,20 @@ async function spentSince(
   now: number,
   /** When this device first saw a payment with no date, or one still to come, by its reference. */
   firstSeen: (reference: string) => Promise<number>,
-): Promise<Map<string, number>> {
-  const out = new Map<string, number>();
-  for (const { transactionId, txid, reference, created_at } of await store.findTransactions({
+  madeHere: (txid: string) => boolean,
+): Promise<Map<string, UsedBy[]>> {
+  const out = new Map<string, UsedBy[]>();
+  for (const { transactionId, txid, reference, status, created_at } of await store.findTransactions({
     partial: { userId },
     noRawTx: true,
   })) {
+    if (status === 'failed' && txid && madeHere(txid)) continue; // its own maker has given it up
     const made = time(created_at as Date | undefined);
     const at = Number.isNaN(made) || made > now ? await firstSeen(String(txid ?? reference ?? transactionId)) : made;
     if (at < since) continue;
-    const say = (coin: string) => out.set(coin, Math.max(at, out.get(coin) ?? 0));
+    const payment = String(reference ?? txid ?? transactionId);
+    const say = (coin: string) =>
+      out.set(coin, [...(out.get(coin) ?? []), { payment, at, ...(txid && { txid: txid.toLowerCase() }) }]);
     const [t] = await store.findTransactions({ partial: { userId, transactionId } });
     const got = txid ? await store.getProvenOrRawTx?.(txid).catch(() => undefined) : undefined;
     let read = false;
@@ -1870,7 +1924,8 @@ async function admitOnce(
   opts: AdmitOptions,
 ): Promise<AdmitReport> {
   const now = opts.now?.() ?? Date.now();
-  const list = admissionListFor(store.getSettings().storageIdentityKey);
+  const sik = store.getSettings().storageIdentityKey;
+  const list = admissionListFor(sik);
   const report: AdmitReport = {
     admitted: 0,
     applied: 0,
@@ -2000,8 +2055,12 @@ async function admitOnce(
     if (said) unclearInRow = 0;
     return said;
   };
-  /** The second source's word on a coin no copy calls spendable. */
-  const secondSays = many(opsOf(dueCoins.filter((e) => e.kind === 'coin' && e.quiet)), v.second?.bind(v));
+  /** Coins refused while no copy called them spendable: one that does later gets them no lighter check. */
+  const setAside = new Set([...(await list.notes(identityKey)).keys()].filter((n) => n.startsWith('setaside|')));
+  const careful = (e: PendingAdmission) =>
+    e.kind === 'coin' && (!!e.quiet || !!e.held || setAside.has(`setaside|${e.txid.toLowerCase()}.${e.vout}`));
+  /** The second source's word on such a coin. */
+  const secondSays = many(opsOf(dueCoins.filter(careful)), v.second?.bind(v));
   /** Transactions still to be settled: a coin of one of them waits as long as its transaction does. */
   const txQueued = new Set(all.filter((e) => e.kind === 'tx').map((e) => e.txid));
 
@@ -2197,6 +2256,8 @@ async function admitOnce(
           (await store.findTransactions({ partial: { transactionId: o.transactionId }, noRawTx: true }))[0]?.txid;
         if (txid) linked.push({ txid: txid.toLowerCase(), vout: o.vout });
       }
+    await list.setNote(identityKey, `absent|${e.txid.toLowerCase()}`, now);
+    linkNews.set(sik, (linkNews.get(sik) ?? 0) + 1);
     const listed = new Set<string>();
     await recheckInputs(
       store as unknown as InputStore,
@@ -2288,6 +2349,8 @@ async function admitOnce(
   const refuse = async (e: PendingAdmission, why: string) => {
     v.log?.(`[inbound-sync] ${e.txid}.${e.vout ?? 0} not admitted: ${why}`);
     await list.setNote(identityKey, `refused|${e.txid}.${e.vout ?? 0}`, now).catch(() => undefined);
+    if (careful(e))
+      await list.setNote(identityKey, `setaside|${e.txid.toLowerCase()}.${e.vout}`, now).catch(() => undefined);
     return finish(e, 'refused');
   };
   /**
@@ -2313,10 +2376,109 @@ async function admitOnce(
         if (typeof b.basketId === 'number' && b.name) m.set(b.basketId, b.name);
       return m;
     })());
-  let spentLately: Promise<Map<string, number>> | undefined;
-  /** When the latest payment a copy has linked each coin to was made (InboundReport usedBy). */
-  let linkedAt: Promise<Map<string, number>> | undefined;
+  let spentLately: Promise<Map<string, UsedBy[]>> | undefined;
+  /** The payments copies have linked each coin to (InboundReport usedBy), and those a copy has as failed: as noted now. */
+  type Links = {
+    to: Map<string, UsedBy[]>;
+    failed: { by: string; txid: string }[];
+    free: Set<string>;
+    never: Set<string>;
+    absent: Set<string>;
+  };
+  let linked: { at: number; to: Promise<Links> } | undefined;
+  const links = () => {
+    const at = linkNews.get(sik) ?? 0;
+    if (linked?.at !== at)
+      linked = {
+        at,
+        to: list.notes(identityKey).then((notes) => {
+          const out: Links = { to: new Map(), failed: [], free: new Set(), never: new Set(), absent: new Set() };
+          for (const [name, made] of notes) {
+            const [kind, a, b, txid, ...payment] = name.split('|');
+            if (kind === 'gaveup') out.failed.push({ by: a, txid: b });
+            if (kind === 'free') out.free.add(`${a}|${b}`);
+            if (kind === 'never') out.never.add(a);
+            if (kind === 'absent') out.absent.add(a);
+            if (kind === 'linked')
+              out.to.set(a, [...(out.to.get(a) ?? []), { by: b, txid, payment: payment.join('|'), at: made }]);
+          }
+          return out;
+        }),
+      };
+    return linked.to;
+  };
+  const copyOf = (by: string) => by.slice(0, by.lastIndexOf(':'));
+  /**
+   * When the latest payment made within the week that may still use this coin was made; undefined: none, so it needn't
+   * wait. Worked out afresh each time, never kept. A link a copy gave stands until that same copy has that same payment
+   * (by its txid, else the copy's own number for it) as failed, and either calls the coin spendable or every source
+   * says the network doesn't have that payment (giveUp); or until this device, if it
+   * made the payment itself, has it as failed, or has found over a day that the network doesn't have one another copy called
+   * completed (unheardPayments.ts). Every link has to be over. Another copy's word never ends one, nor does a
+   * date from another clock, nor this device's own row for a payment that came from a copy (it can be behind).
+   */
+  const usedUntil = async (e: PendingAdmission): Promise<number | undefined> => {
+    const coin = e.txid.toLowerCase();
+    const { to, failed, free, never, absent } = await links();
+    const named = to.get(`${coin}.${e.vout}`) ?? [];
+    const over: UsedBy[] = [];
+    for (const u of named) {
+      const by = u.by!;
+      const there = failed.some((f) =>
+        copyOf(f.by) !== copyOf(by) ? false : f.txid && u.txid ? f.txid === u.txid : f.by === by,
+      );
+      if (u.txid && never.has(u.txid)) over.push(u);
+      else if (there && (free.has(`${coin}.${e.vout}|${copyOf(by)}`) || (u.txid && absent.has(u.txid)))) over.push(u);
+      else if (u.txid && v.madeHere?.(u.txid)) {
+        const [mine] = await store.findTransactions({ partial: { userId, txid: u.txid }, noRawTx: true });
+        if (mine?.status === 'failed') over.push(u);
+      }
+    }
+    const lately = careful(e) ? await (spentLately ??= usedLately()) : undefined;
+    const open = [
+      ...named.filter((u) => !over.includes(u)),
+      ...[...(lately?.get(`${coin}.${e.vout}`) ?? []), ...(lately?.get(`${coin}.*`) ?? [])].filter(
+        (u) => !(u.txid && never.has(u.txid)) && !over.some((x) => x.payment === u.payment),
+      ),
+    ].filter((u) => u.at + HELD_REST_MS > now);
+    return open.length ? Math.min(now, Math.max(...open.map((u) => u.at))) : undefined;
+  };
+  const hold = async (e: PendingAdmission, at: number) => {
+    // As it is on the list now: a copy may have said something while this run asked, and then it is due again at once.
+    const cur = (await list.list(identityKey)).find((x) => x.key === e.key) ?? e;
+    const heard = (cur.from?.length ?? 0) !== (e.from?.length ?? 0);
+    const nextAt = heard ? now : at + HELD_REST_MS;
+    await list.put({ ...cur, quiet: true, held: true, secondAt: undefined, nextAt } as PendingAdmission);
+    report.waiting++;
+  };
   let reserved: Promise<{ outpoints: Set<string>; txids: Set<string> }> | undefined;
+  /** What the payments this device has from the last week spend (spentSince), and the notes that needs. */
+  const usedLately = async () => {
+    const notes = await list.notes(identityKey);
+    const used = new Set<string>();
+    const out = await spentSince(
+      store,
+      userId,
+      now - HELD_REST_MS,
+      now,
+      async (payment) => {
+        const name = `undated|${payment}`;
+        used.add(name);
+        const had = notes.get(name);
+        if (had === undefined) await list.setNote(identityKey, name, now);
+        return had ?? now;
+      },
+      (txid) => !!v.madeHere?.(txid),
+    );
+    // Notes on payments no longer here, or dated since. One still here keeps its note, or its week would start again.
+    for (const [name, at] of notes)
+      if (
+        now - at > NOTE_KEEP_MS &&
+        ((name.startsWith('undated|') && !used.has(name)) || /^(gaveup|free|never|absent)\|/.test(name))
+      )
+        await list.setNote(identityKey, name, undefined);
+    return out;
+  };
   const settleCoin = async (e: PendingAdmission) => {
     const vout = e.vout ?? 0;
     const row = await coinRow(e);
@@ -2370,48 +2532,21 @@ async function admitOnce(
       if (k !== 'known') return neverSeen(e);
     }
     if (e.unseenAt !== undefined) e = { ...e, unseenAt: undefined, unseen: undefined };
-    // No copy calls it spendable: a coin check may have set it aside, which this device has no list of. Both must say so.
-    if (e.quiet) {
-      spentLately ??= (async () => {
-        const notes = await list.notes(identityKey);
-        const used = new Set<string>();
-        const out = await spentSince(store, userId, now - HELD_REST_MS, now, async (payment) => {
-          const name = `undated|${payment}`;
-          used.add(name);
-          const had = notes.get(name);
-          if (had === undefined) await list.setNote(identityKey, name, now);
-          return had ?? now;
-        });
-        // Notes on payments no longer here, or dated since. One still here keeps its note, or its week would start again.
-        for (const [name, at] of notes)
-          if (name.startsWith('undated|') && !used.has(name) && now - at > UNDATED_KEEP_MS)
-            await list.setNote(identityKey, name, undefined);
-        return out;
-      })();
-      linkedAt ??= list.notes(identityKey).then((notes) => {
-        const m = new Map<string, number>();
-        for (const [name, at] of notes) {
-          const [kind, op] = name.split('|');
-          if (kind === 'linked') m.set(op, Math.max(at, m.get(op) ?? 0));
-        }
-        return m;
-      });
-      const lately = await spentLately;
-      const coin = e.txid.toLowerCase();
-      const used = Math.max(
-        lately.get(`${coin}.${vout}`) ?? 0,
-        lately.get(`${coin}.*`) ?? 0,
-        (await linkedAt).get(`${coin}.${vout}`) ?? 0,
-      );
-      if (used + HELD_REST_MS > now) {
-        await list.put({ ...e, held: true, nextAt: Math.min(used, now) + HELD_REST_MS });
-        report.waiting++;
-        return;
-      }
-      if (e.held) e = { ...e, held: undefined };
+    const used = await usedUntil(e);
+    if (used !== undefined) return hold(e, used);
+    // No copy called it spendable at first: a coin check may have set it aside, which this device has no list of, and a
+    // copy that is behind may say otherwise since. Both sources must call it unspent.
+    const twice = careful(e);
+    if (e.held) e = { ...e, held: undefined };
+    if (twice) {
       const also = await secondSays(`${e.txid}.${vout}`);
-      if (also?.state === 'spent') return refuse(e, 'the second source says spent');
-      if (also?.state !== 'unspent') return wait(e, 'chain');
+      if (also?.state === 'spent')
+        return refuse({ ...e, quiet: true } as PendingAdmission, 'the second source says spent');
+      if (also?.state !== 'unspent') {
+        const secondAt = e.secondAt ?? now;
+        // Said as waiting for a second check, for a day; still asked about after that, but not counted as on its way.
+        return wait({ ...e, secondAt, ...(now - secondAt >= SECOND_SHOWN_MS && { unseen: true as const }) }, 'chain');
+      }
     }
     // In one of the wallet's own baskets, a coin counts as the wallet's: only one its keys can spend may.
     if (row.basketId != null && !isWalletChange(row)) {
@@ -2426,6 +2561,9 @@ async function admitOnce(
       const said = await v.tokenState(token.id, `${e.txid}.${vout}`).catch(() => undefined);
       if (tokenOverlayVerdict(said) === 'spent') return wait(e, 'chain');
     }
+    // Again, last: a link can arrive while this run asks.
+    const since = await usedUntil(e);
+    if (since !== undefined) return hold(e, since);
     const ok = await store.transaction(async (trx) => {
       const [cur] = await store.findOutputs({ partial: { userId, outputId: row.outputId }, trx });
       if (
@@ -2443,6 +2581,8 @@ async function admitOnce(
       );
       return true;
     });
+    const mark = `setaside|${e.txid.toLowerCase()}.${vout}`;
+    if (ok && setAside.has(mark)) await list.setNote(identityKey, mark, undefined).catch(() => undefined);
     return finish(e, ok ? 'admitted' : 'refused');
   };
 
@@ -2567,7 +2707,12 @@ export async function requeueHeldTokenCoins(
     last = r.outputId;
     const t = statusOf.get(r.transactionId);
     if (!t || !SETTLED_TX.has(t)) continue;
-    held.push({ kind: 'coin', txid: r.txid, vout: r.vout, ...(opts.quiet && { quiet: opts.quiet }) });
+    held.push({
+      kind: 'coin',
+      txid: r.txid,
+      vout: r.vout,
+      ...(opts.quiet ? { quiet: opts.quiet } : { from: ['tokens'] }),
+    });
   }
   // Next run goes on after the last row looked at; a run that looked at every row starts from the beginning again.
   await list.setNote(identityKey, cursorName, held.length >= limit ? last : undefined).catch(() => undefined);
@@ -2608,12 +2753,12 @@ const checking = new Map<string, Set<string>>();
 /**
  * How far the check of the coins the balance counts has got; undefined when none is waiting, so the balance is final. A
  * coin the chain calls spent, one it has twice never seen, or one a payment here is still using, is not waited for. `waiting`: every one left has been
- * asked about and the network gave no answer. `held`: every one left is waiting out its week (PendingAdmission held).
+ * asked about and the network gave no answer. `second`: only the second source has given none. `held`: every one left is waiting out its week (PendingAdmission held).
  */
 export async function coinCheckProgress(
   store: AdmitStore,
   identityKey: string,
-): Promise<{ done: number; total: number; waiting?: true; held?: true } | undefined> {
+): Promise<{ done: number; total: number; waiting?: true; held?: true; second?: true } | undefined> {
   const sik = store.getSettings().storageIdentityKey;
   const at = `${sik}|${identityKey}`;
   const user = (await store.findUsers({ partial: { identityKey } }))[0];
@@ -2647,7 +2792,9 @@ export async function coinCheckProgress(
     total: seen.size,
     ...(left.every((e) => e.held)
       ? { held: true as const }
-      : left.every((e) => e.held || e.tries > 0) && { waiting: true as const }),
+      : left.every((e) => e.secondAt !== undefined)
+        ? { second: true as const }
+        : left.every((e) => e.held || e.tries > 0) && { waiting: true as const }),
   };
 }
 
@@ -2832,10 +2979,24 @@ export async function queueForAdmission(
   store: { getSettings(): { storageIdentityKey: string } },
   identityKey: string,
   coins: { txid: string; vout: number }[],
+  /** The copy whose word it is that they are spendable, if it isn't this device that asks (Admission from). */
+  from?: string,
+  /** The payment that used them, when the network was found not to have it (unheardPayments.ts): it holds none of them. */
+  never?: string,
 ): Promise<void> {
   if (!coins.length) return;
-  const items: Admission[] = coins.map((c) => ({ kind: 'coin', txid: c.txid.toLowerCase(), vout: c.vout }));
-  await admissionListFor(store.getSettings().storageIdentityKey).add(identityKey, items, Date.now());
+  const sik = store.getSettings().storageIdentityKey;
+  if (never) {
+    await admissionListFor(sik).setNote(identityKey, `never|${never.toLowerCase()}`, Date.now());
+    linkNews.set(sik, (linkNews.get(sik) ?? 0) + 1);
+  }
+  const items: Admission[] = coins.map((c) => ({
+    kind: 'coin',
+    txid: c.txid.toLowerCase(),
+    vout: c.vout,
+    ...(from !== undefined && { from: [from] }),
+  }));
+  await admissionListFor(sik).add(identityKey, items, Date.now());
   for (const v of verifiers.get(identityKey) ?? []) {
     try {
       v.onQueued?.();
@@ -3101,15 +3262,56 @@ export function installInboundSyncGuard(cls: { prototype: object }): () => void 
       return { done: false, inserts: 0, updates: 0 };
     }
     const report = await verifyInboundChunk(this, args, chunk, v, { requeueHeld: fromStart, syncMap: once });
-    if (report.usedBy?.length) {
-      // Kept as it was first written: seeing it again doesn't start its week again.
+    if (report.usedBy?.length || report.told?.length || report.coins?.length) {
+      // Kept as first written: seeing a payment again doesn't start its week again.
       try {
         const list = admissionListFor(this.getSettings!()!.storageIdentityKey!);
         const notes = await list.notes(identityKey);
-        for (const { op, by, made } of report.usedBy) {
-          const name = `linked|${op}|${by}`;
-          if (!notes.has(name)) await list.setNote(identityKey, name, Math.min(made ?? Infinity, Date.now()));
+        const now = Date.now();
+        const note = async (name: string, value: number) => {
+          if (notes.has(name)) return false;
+          notes.set(name, value);
+          await list.setNote(identityKey, name, value);
+          return true;
+        };
+        for (const { op, by, txid, payment, made } of report.usedBy ?? [])
+          await note(`linked|${op}|${by}|${txid ?? ''}|${payment ?? ''}`, Math.min(made ?? Infinity, now));
+        const copy = String(args?.fromStorageIdentityKey ?? '');
+        let news = false;
+        for (const { by, txid, failed } of report.told ?? []) {
+          if (failed) {
+            news = (await note(`gaveup|${by}|${txid ?? ''}`, now)) || news;
+            continue;
+          }
+          // The same copy has it going again: what it said before no longer counts.
+          for (const name of [...notes.keys()])
+            if (
+              name.startsWith(`gaveup|${by}|`) ||
+              (txid && name.startsWith(`gaveup|${copy}:`) && name.endsWith(`|${txid}`))
+            ) {
+              notes.delete(name);
+              await list.setNote(identityKey, name, undefined);
+            }
         }
+        // What it says of the coins it has linked, now: whatever the dates of its row and this device's.
+        const known = new Set([...notes.keys()].filter((n) => n.startsWith('linked|')).map((n) => n.split('|')[1]));
+        for (const { op, free } of report.coins ?? []) {
+          const name = `free|${op}|${copy}`;
+          if (free && known.has(op)) news = (await note(name, now)) || news;
+          else if (notes.delete(name)) await list.setNote(identityKey, name, undefined);
+        }
+        // What this copy said of those coins before it linked them is old news; and a hold may have been for one given up.
+        const used = new Set((report.usedBy ?? []).map((u) => u.op));
+        if (used.size || news)
+          for (const e of await list.list(identityKey)) {
+            const stale = e.from?.includes(copy) && used.has(`${e.txid.toLowerCase()}.${e.vout}`);
+            const due = news && e.held && e.nextAt > now;
+            if (!stale && !due) continue;
+            const from = stale ? e.from!.filter((c) => c !== copy) : e.from;
+            await list.put({ ...e, ...(from && { from }), ...(due && { nextAt: now }) } as PendingAdmission);
+          }
+        const sik = this.getSettings!()!.storageIdentityKey!;
+        linkNews.set(sik, (linkNews.get(sik) ?? 0) + 1);
       } catch (e) {
         v.log?.('[inbound-sync] coins the backup says a payment uses were not noted:', e);
         throw new Error(UNCHECKED_PAGE);

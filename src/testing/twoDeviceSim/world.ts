@@ -399,6 +399,7 @@ export class World {
       owns: IS.walletOwnership(this.root),
       ...eitherChainSource(woc, () => oneSatChainLookups(svc)),
       look: woc.look,
+      madeHere: (txid) => marks.owner(txid) !== undefined,
       second: async (ops) => (await oneSatChainLookups(svc)?.spentMany(ops)) ?? new Map(),
       rootStands: async (root, height) => this.chain.txs.get(root)?.block === height,
       readRecord: IS.walletRecords(this.root),
