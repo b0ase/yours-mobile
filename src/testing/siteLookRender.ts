@@ -57,7 +57,7 @@ export async function closeChrome(browser: Browser | null): Promise<void> {
 /** `store`: the store edition (bWallet: the yellow card, Apps in the dock), as VITE_STORE_BUILD=1 builds it. */
 /** `entry`: the page to draw, in src/mobile/theme. */
 export async function buildFixture(
-  opts: { store?: boolean; entry?: 'siteLookRender' | 'approvalOff' } = {},
+  opts: { store?: boolean; entry?: 'siteLookRender' | 'approvalOff' | 'pairCards' } = {},
 ): Promise<string> {
   const entry = opts.entry ?? 'siteLookRender';
   const dir = mkdtempSync(join(tmpdir(), 'bw-sitelook-'));
@@ -106,6 +106,8 @@ export type Fixture = {
   theme: Record<string, unknown> | null;
   identityPubKey: string;
   storage?: Record<string, string>;
+  /** pairCards.fixture.tsx: which pairing card. */
+  pair?: Record<string, unknown>;
   /** A bundled pack id painted instead of a site theme. */
   pack?: string;
 };
@@ -120,9 +122,14 @@ export function cardPictureUri(): string {
 }
 
 /** Opens the fixture at the side panel's size with the given theme; resolves once it has painted. */
-export async function openView(browser: Pick<Browser, 'newPage'>, dir: string, fx: Fixture): Promise<Page> {
+export async function openView(
+  browser: Pick<Browser, 'newPage'>,
+  dir: string,
+  fx: Fixture,
+  size: { width: number; height: number; deviceScaleFactor?: number } = { width: 400, height: 860 },
+): Promise<Page> {
   const page = await browser.newPage();
-  await page.setViewport({ width: 400, height: 860, deviceScaleFactor: 1 });
+  await page.setViewport({ deviceScaleFactor: 1, ...size });
   await page.evaluateOnNewDocument((f: Fixture) => {
     (window as unknown as { __SITE_THEME: Fixture }).__SITE_THEME = f;
     try {

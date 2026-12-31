@@ -243,6 +243,7 @@ test('a second phone gets "already used": while the card is up, after Stop, once
   const a = await show();
   const first = await phone.beginPairing(a.link, { source: 'camera' });
   await used(a.link);
+  await until(() => a.states.find((s) => s.k === 'code'));
   first.cancel();
   await until(() => a.states.find((s) => s.k === 'error'));
   expect(a.states.at(-1)).toMatchObject({ k: 'error', message: 'Cancelled on the phone.' });
@@ -250,9 +251,22 @@ test('a second phone gets "already used": while the card is up, after Stop, once
   await used(a.link);
   a.stop();
 
+  // A wrong number: ended on both sides, and the relay refuses the code to everyone from then on.
+  const w = await show();
+  const typed = await phone.beginPairing(`${w.link}&nm=1`, { source: 'camera' });
+  await until(() => w.states.find((s) => s.k === 'code'));
+  if (typed.enterNumber('00')) expect(typed.enterNumber('01')).toBe(false); // "00" is right 1 time in 100
+  await until(() => w.states.find((s) => s.k === 'error'));
+  expect(phone.pairedSites()).toEqual([]);
+  await used(w.link);
+  phone.__resetPairingForTests(); // the wallet's own memory of it gone: the relay still refuses
+  await used(w.link);
+  w.stop();
+
   // Yes: the code stays used, also once the first phone has dropped off and come back with its stored key.
   const b = await show();
   const second = await phone.beginPairing(b.link, { source: 'camera' });
+  await until(() => b.states.find((s) => s.k === 'code'));
   await second.confirm();
   await until(() => b.states.find((s) => s.k === 'ready'));
   await used(b.link);

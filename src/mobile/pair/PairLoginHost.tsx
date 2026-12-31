@@ -5,7 +5,7 @@ import { LogIn } from 'lucide-react';
 import { useBackClose } from '../backStack';
 import { Capacitor } from '@capacitor/core';
 import { answerLogin, currentLogin, onLoginAsk, type LoginAsk } from './pairLogin';
-import { isAnotherComputer, pairWords, shownHost } from './pairWords';
+import { pairWords, shownHost } from './pairWords';
 import { PairButtons, PairWarning } from './PairWarning';
 import { APP_NAME } from '../storeBuild';
 
@@ -14,10 +14,11 @@ const MUTED = '#98A2B3';
 const AMBER = '#F5A524';
 const PANEL = '#17191E';
 
-function Sheet({ host, origin, handle, proven, from }: LoginAsk) {
-  // On another computer the same words as its Connect card, and "Stop" ends the pairing (sessions.ts).
-  const words =
-    from && isAnotherComputer(from) ? pairWords(from, { phone: Capacitor.isNativePlatform(), signIn: true }) : null;
+function Sheet({ host, origin, handle, proven, from, number }: LoginAsk) {
+  // The same words as its Connect card, and "Stop" ends the pairing (sessions.ts).
+  const words = from
+    ? pairWords(from, { phone: Capacitor.isNativePlatform(), signIn: true, number, later: true })
+    : null;
   useBackClose(true, () => answerLogin(false));
   useKeepOpen(true);
   return createPortal(
@@ -45,7 +46,9 @@ function Sheet({ host, origin, handle, proven, from }: LoginAsk) {
         {/* The site the signature is bound to, from the pairing (services/signInBinding.ts), never from the page. */}
         <p id="pair-login-title" className="mt-4 break-all text-lg font-bold text-white" data-testid="pair-login-title">
           {proven ? 'Sign in to ' : 'A site that claims to be '}
-          <span style={{ color: GOLD }}>{shownHost(host)}</span>
+          <span className="block" style={{ color: GOLD }}>
+            {shownHost(host)}
+          </span>
           {proven ? '' : ' wants to sign you in'}
           {handle ? ` as ${handle}` : ''}
         </p>

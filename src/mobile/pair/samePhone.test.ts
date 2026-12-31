@@ -16,6 +16,7 @@ import { BSM, PrivateKey, ProtoWallet, PublicKey, Signature, Utils } from '@bsv/
 import {
   PAIR_VERSION,
   Sealer,
+  derivePairNumber,
   deriveSession,
   isSealed,
   pairUrl,
@@ -401,8 +402,8 @@ describe('same phone: sign in with Connect, and go back', () => {
 });
 
 describe('whose screen the code was on', () => {
-  test('a page here that opened the wallet by link is this phone; the same link read by the camera is not', async () => {
-    expect((await card(loginFields(), true, false, 'link')).p).toMatchObject({ from: 'thisDevice', signIn: true });
+  test('a link that asks for a return gets one; the same link read by the camera does not', async () => {
+    expect((await card(loginFields(), true, false, 'link')).p).toMatchObject({ from: 'returnLink', signIn: true });
     const c = await card(loginFields(), true, false, 'camera');
     // It asked to be returned to and to sign in on the card: a scanned code gets neither.
     expect(c.p).toMatchObject({ from: 'cameraOdd', signIn: false, returnPlan: null });
@@ -489,15 +490,125 @@ describe('Stop on the sign-in sheet', () => {
     expect(c.ws.readyState).toBe(3);
     expect(sessions.pairedSites().some((s) => s.c === c.link.c)).toBe(false);
   });
-  test('for a page on this phone it is only a No: the pairing stays', async () => {
+  test('the same for a link that asked for a return: Connect answers in the return, a later sign-in gets this sheet', async () => {
     const c = await card({}, true, false, 'link');
     await c.p.confirm();
-    expect(await ask(c)).toMatchObject({ from: 'thisDevice' });
+    expect(await ask(c)).toMatchObject({ from: 'returnLink' });
     answerLogin(false);
-    const msgs = await sealedOnce(c, 'res');
-    await settle();
-    expect(msgs.some((m) => m?.t === 'close')).toBe(false);
-    expect(sessions.pairedSites().some((s) => s.c === c.link.c)).toBe(true);
+    expect((await sealedOnce(c, 'close')).map((m) => m?.t)).toEqual(['ready', 'res', 'close']);
+    expect(sessions.pairedSites().some((s) => s.c === c.link.c)).toBe(false);
+  });
+});
+
+describe('the number on the page', () => {
+  const withNumber = async (extra: Partial<PairLink> = {}) => {
+    const c = await card({ nm: 1, ...extra }, false, false, 'camera');
+    return { ...c, number: await derivePairNumber(c.site, c.hello.k, c.link.c) };
+  };
+  const wrongOf = (s: string) => String((Number(s) + 1) % 100).padStart(2, '0');
+  const stored = (c: string) => sessions.pairedSites().find((s) => s.c === c);
+
+  test('both sides work out the same two digits (shared test value)', async () => {
+    const site = PrivateKey.fromHex('11'.repeat(32));
+    const phone = PrivateKey.fromHex('22'.repeat(32));
+    const channel = 'AAECAwQFBgcICQoLDA0ODw';
+    expect(await derivePairNumber(site, phone.toPublicKey().toString(), channel)).toBe('29');
+    expect(await derivePairNumber(phone, site.toPublicKey().toString(), channel)).toBe('29');
+    expect((await deriveSession(site, phone.toPublicKey().toString(), channel)).code).toBe('0182');
+  });
+  test('asked for only when the link says the page shows one', async () => {
+    const c = await withNumber();
+    expect(c.p.number).toBe(true);
+    expect(c.hello).toMatchObject({ nm: 1 });
+    c.p.cancel();
+    const plain = await card({}, false, false, 'camera');
+    expect(plain.p.number).toBe(false);
+    expect(plain.hello).not.toHaveProperty('nm');
+    plain.p.cancel();
+  });
+  test('the right number: every ready says so, also when the site rejoins; a reconnect asks nothing', async () => {
+    const c = await withNumber();
+    expect(c.p.enterNumber(c.number)).toBe(true);
+    await c.p.confirm();
+    expect(await sealedOnce(c, 'ready')).toMatchObject([{ t: 'ready', nm: 1 }]);
+    c.ws.deliver({ t: 'relay', peer: 'joined', role: 'site' });
+    const readies = async () => (await sealedFrom(c.ws, new Sealer(c.key, 'site'))).filter((m) => m?.t === 'ready');
+    await until(async () => (await readies()).length === 2);
+    expect(await readies()).toMatchObject([{ nm: 1 }, { nm: 1 }]);
+    const n0 = FakeWS.all.length;
+    c.ws.close();
+    sessions.onPairVisibility();
+    await until(() => FakeWS.all.length > n0);
+    const again = FakeWS.all.find((w, i) => i >= n0 && w.url.includes(c.link.c))!;
+    again.onopen?.();
+    await until(() => again.sent.length > 0);
+    expect(again.sent.some((s) => s.includes('"nm"'))).toBe(false); // sealed only
     sessions.forget(c.link.c, false);
+  });
+  test('Connect does nothing until it was typed', async () => {
+    const c = await withNumber();
+    expect(await c.p.confirm()).toBeNull();
+    expect(stored(c.link.c)).toBeUndefined();
+    c.p.cancel();
+  });
+  test('one wrong try: the site is told, nothing is stored, no second try, and the code is finished here', async () => {
+    const c = await withNumber();
+    expect(c.p.enterNumber(wrongOf(c.number))).toBe(false);
+    expect(c.p.enterNumber(c.number)).toBe(false);
+    expect(await c.p.confirm()).toBeNull();
+    expect(c.p.goneReason()).toBe(sessions.WRONG_NUMBER_MESSAGE);
+    expect(await sealedOnce(c, 'close')).toEqual([{ t: 'close', reason: 'wrong number' }]);
+    await until(() => c.ws.readyState === 3);
+    expect(stored(c.link.c)).toBeUndefined();
+    const n0 = FakeWS.all.length;
+    for (const nm of [1, undefined] as const)
+      await expect(sessions.beginPairing(pairUrl({ ...c.link, nm }), { source: 'camera' })).rejects.toThrow(
+        sessions.PAIR_CODE_USED_MESSAGE,
+      );
+    expect(FakeWS.all.length).toBe(n0);
+  });
+});
+
+describe('sites that always need the number', () => {
+  const at = async (origin: string, extra: Partial<PairLink>, source: PairSource) => {
+    const link: PairLink = {
+      v: PAIR_VERSION,
+      r: 'relay.bwallet.space',
+      c: chan(),
+      k: PrivateKey.fromRandom().toPublicKey().toString(),
+      o: origin,
+      e: Math.floor(Date.now() / 1000) + 120,
+      ...extra,
+    };
+    const pending = sessions.beginPairing(pairUrl(link), { source, allowCli: true });
+    const ws = FakeWS.all.at(-1)!;
+    ws.deliver({ t: 'relay', verifiedOrigin: origin });
+    const r = await pending.then(
+      (p) => ({ number: p.number, error: '', cancel: p.cancel }),
+      (e: Error) => ({ number: false, error: e.message, cancel: () => undefined }),
+    );
+    r.cancel();
+    return { ...r, hello: ws.sent.some((s) => s.includes('"hello"')) };
+  };
+  const ret = (o: string) => ({ ret: `${o}/`, rid: `rid${String(n).padStart(20, 'y')}` });
+  const LISTED = 'https://listed.example';
+
+  test('without the number a listed site is refused before the wallet says hello, however the code got here', async () => {
+    sessions.setNumberSites([LISTED]);
+    try {
+      for (const source of ['camera', 'link', 'paste'] as const)
+        for (const extra of [{}, ret(LISTED), { ...ret(LISTED), b: 'safari' as const, ...loginFields() }])
+          expect(await at(LISTED, extra, source)).toMatchObject({
+            error: sessions.NOT_THE_REAL_SITE_MESSAGE,
+            hello: false,
+          });
+      // With it: asked, also when the code adds a return.
+      for (const extra of [{}, ret(LISTED)])
+        for (const source of ['camera', 'link', 'paste'] as const)
+          expect(await at(LISTED, { nm: 1, ...extra }, source)).toMatchObject({ error: '', number: true });
+      expect(await at('https://other.example', {}, 'camera')).toMatchObject({ error: '', number: false });
+    } finally {
+      sessions.setNumberSites(null);
+    }
   });
 });

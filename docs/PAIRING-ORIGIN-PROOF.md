@@ -114,6 +114,26 @@ on iOS Chrome/Firefox the sign-in comes as the separate sheet.
 
 Security audit 19 Oct 2026, finding H1 (and C2/M4 on the seedless branches).
 
+## The number on the page (`nm`)
+
+A link with `nm=1` says: this page shows two digits when the wallet can ask for them. Both sides work them out from the
+secret they share, and they are never sent: HKDF-SHA256(ikm = the compressed ECDH point, salt = channel bytes, info =
+`bwallet pair number v1`, 32 bits) as a big-endian integer, mod 100, always two digits (`derivePairNumber`). Shared test
+value: site key `11` × 32, wallet key `22` × 32, channel `AAECAwQFBgcICQoLDA0ODw` → `29`.
+
+- The wallet says `nm: 1` in its hello only when its card really asks. The page then shows the digits instead of the code.
+- The person types them on the card. Right: every sealed `ready` of that pairing carries `nm: 1`. A page that showed the
+  number takes no `ready` without it.
+- Wrong: the wallet sends a sealed `{t:'close', reason:'wrong number'}`, stores nothing and is done with that code. There
+  is no second try, and the relay refuses the code to any other wallet.
+- A stored pairing that reconnects never asks.
+- Without `nm` the card shows the comparison code, as before, with a box to tick.
+
+`src/mobile/pair/numberSites.ts` lists sites that always need the number, checked against the origin the relay saw. A
+listed site's link without `nm` is refused before the wallet says hello, also when it has `ret` and `rid`. The list is
+empty until a site's page shows the number for every link it makes. A page on the wallet's own device has no second screen
+to read from, so a site that signs people in there can't be listed yet.
+
 ## The problem
 
 A paired site talks to the phone through relay.bwallet.space. The relay tells the phone which origin opened the

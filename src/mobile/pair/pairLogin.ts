@@ -142,6 +142,8 @@ export type LoginAsk = {
   proven: boolean;
   /** Where the pairing's code came from (pairWords.ts); unset for a pairing stored before that was kept. */
   from?: PairFrom;
+  /** The page's number was typed when this pairing was made. */
+  number?: boolean;
 };
 type Pending = { ask: LoginAsk; resolve: (ok: boolean) => void };
 let pending: Pending[] = [];
@@ -202,6 +204,7 @@ export type PairLoginDeps = {
   proven: boolean;
   /** Where the pairing's code came from: the sheet says so when the site is on another computer. */
   from?: PairFrom;
+  number?: boolean;
   ask?: (a: LoginAsk) => Promise<boolean>;
   /** A sign-in went through for this origin: close any other Connect card it left open. */
   onSignedIn?: (origin: string) => void;
@@ -236,6 +239,7 @@ export async function handlePairLoginCall(
       handle: plainName(deps.handle()),
       proven: deps.proven,
       ...(deps.from && { from: deps.from }),
+      ...(deps.number && { number: true }),
     });
     if (!ok) return { error: { code: USER_DENIED_CODE, message: USER_DENIED_MESSAGE } };
     const { signature } = await deps.wallet.createSignature({

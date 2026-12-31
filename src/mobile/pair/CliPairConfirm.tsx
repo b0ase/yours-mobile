@@ -1,9 +1,9 @@
 import { formatPairCode } from '../../pair/protocol';
-import { APP_NAME, MARKET_ENABLED } from '../storeBuild';
+import { MARKET_ENABLED } from '../storeBuild';
 import { useState } from 'react';
 import { IS_EXTENSION } from '../extension';
 import { PairButtons, PairWarning } from './PairWarning';
-import { cliHereWords, pairWords, shownHost, type PairFrom } from './pairWords';
+import { cliHereWords, pairWords, type PairFrom } from './pairWords';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { isPairableAgent } from '../agents/agentAccounts';
 import { makeGrant, type AgentGrant, type AgentScope } from './agentPairing';
@@ -14,28 +14,17 @@ const GOLD = 'var(--bw-accent)';
 const MUTED = '#98A2B3';
 const PANEL = '#17191E';
 
-const originHost = (origin: string): string => {
-  try {
-    return new URL(origin).host;
-  } catch {
-    return origin;
-  }
-};
-
 /**
  * Confirm a bWalletX CLI / MCP pairing: it's bound to the agent account open right now, with the scopes
  * and lifetime chosen here. Keys stay on the phone; the computer sends requests, the phone checks and signs.
  */
 export const CliPairConfirm = ({
   code,
-  origin,
   from,
   onCancel,
   onConnect,
 }: {
   code: string;
-  /** The origin that asked to pair; shown so a website can't pass itself off as the CLI. */
-  origin: string;
   /** Where the code came from (pairWords.ts). */
   from: PairFrom;
   onCancel: () => void;
@@ -99,7 +88,7 @@ export const CliPairConfirm = ({
     >
       <span
         className="grid h-5 w-5 place-items-center rounded text-xs font-bold"
-        style={{ background: on ? GOLD : '#2b2f36', color: '#000' }}
+        style={{ background: on ? GOLD : 'transparent', border: `2px solid ${on ? GOLD : MUTED}`, color: '#000' }}
       >
         {on ? '✓' : ''}
       </span>
@@ -117,9 +106,9 @@ export const CliPairConfirm = ({
       <div className="flex min-h-0 flex-1 flex-col items-center overflow-y-auto text-center sm:flex-initial">
         <PairWarning words={words} />
         <p className="mb-0 mt-2 text-[13px] leading-snug" style={{ color: MUTED }}>
-          A program that says it is <span className="break-all text-white">{shownHost(originHost(origin))}</span>. For{' '}
-          <b className="text-white">{account?.name || 'this account'}</b> only.{' '}
-          {agent ? 'Its balance is the budget.' : 'Not an agent account, so it may only mint.'}
+          For <b className="text-white">{account?.name || 'this account'}</b> only.{' '}
+          {agent ? 'Its balance is the budget. ' : 'Not an agent account, so it may only mint. '}
+          It always sees balances, prices and activity.
         </p>
         <p
           className="mb-0 mt-1.5 flex flex-wrap items-center justify-center gap-x-2 text-[13px]"
@@ -133,11 +122,9 @@ export const CliPairConfirm = ({
           >
             {formatPairCode(code)}
           </span>
+          ?
         </p>
         <div className="mt-2 flex w-full flex-col gap-1.5">
-          <p className="m-0 text-[13px]" style={{ color: MUTED }}>
-            It can always see balances, prices and activity.
-          </p>
           {agent &&
             MARKET_ENABLED &&
             market &&
@@ -186,9 +173,6 @@ export const CliPairConfirm = ({
             </button>
           ))}
         </div>
-        <p className="mb-0 mt-2 text-[12px] leading-snug" style={{ color: MUTED }}>
-          Your keys stay here. Keep {APP_NAME} open while it works. Disconnect any time in Settings › Paired websites.
-        </p>
       </div>
       <div className="pt-2" style={{ paddingBottom: 'max(env(safe-area-inset-bottom), 12px)' }}>
         <PairButtons
