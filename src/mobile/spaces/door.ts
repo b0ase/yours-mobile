@@ -22,6 +22,7 @@
 import type { WalletInterface } from '@bsv/sdk';
 import { MessageBoxClient } from '@bsv/message-box-client';
 import { trackOwnAuthFetch } from '../../services/ownBackendKeys';
+import { noteWho402Pays } from '../../services/storagePaymentGuard';
 import {
   bmailHost,
   noteStamp,
@@ -222,6 +223,8 @@ type DoorSeam = {
   newClient: (a: { walletClient: WalletInterface; host: string }) => MessageBoxClient;
   verifyPostage: typeof verifyPostage;
 };
+// This page's requests too, not only the background's (as in bmail/client.ts).
+noteWho402Pays();
 const realSeam: DoorSeam = { host: bmailHost, newClient: (a) => new MessageBoxClient(a), verifyPostage };
 let seam: DoorSeam = realSeam;
 export const setDoorSeam = (s: Partial<DoorSeam> | null) => {

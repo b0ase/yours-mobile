@@ -17,12 +17,13 @@
  *  - `refuseStorageClientPayments`: every StorageClient's AuthFetch gets a wallet that can't create actions.
  *  - `refuseStorageAuthFetchPayments`: the wallet refuses a BRC-105 payment to any storage origin (the factory's own
  *    /account/status and /account/payment calls use the wallet directly).
+ *  - `noteWho402Pays`: tells that check which address is really being fetched. A payment it can't tell is refused.
  *  - `statusAuthFetch`: the Storage page's status and liveness checks never pay.
  *
  * No storage price or store key is pinned today (pricing comes from the store itself), so every automatic top-up is
  * refused, the owner is told once per cool-down, and the Storage page shows a warning. Nothing here pays anything.
  */
-import { AuthFetch } from '@bsv/sdk';
+import { AuthFetch, Random, Utils } from '@bsv/sdk';
 import type { StoragePaymentHook, StoragePaymentRequiredInfo } from '@1sat/wallet';
 import { isPausedOrUnknown } from '../mobile/config/killSwitch';
 import { APP_NAME } from '../mobile/storeBuild';
@@ -404,22 +405,89 @@ export function refuseStorageClientPayments(cls: { prototype: object }): () => v
   };
 }
 
+/** Label prefix of the note `noteWho402Pays` puts on a payment. Taken off again before the wallet sees the action. */
+const PAYEE_NOTE = 'bwx 402 payee ';
+/** note → the origin this process is fetching from, only while that payment is being built. */
+const payees = new Map<string, string | null>();
+const NOTED = Symbol.for('bwx.authFetch.payeeNote');
+
+/**
+ * Who does an automatic 402 payment pay? The payment's own words can't say: SDK 4 no longer names the site there, and
+ * words can be written by anyone. The address being fetched can, and AuthFetch has it when it starts the payment. So
+ * each payment it builds carries a random note that is good for that one payment and known only here.
+ *
+ * False when the SDK has no such step (a later version may name it otherwise). Then no AuthFetch may pay at all: it gets
+ * a wallet that can't create or sign an action, so nothing depends on how that version words a payment.
+ */
+export function noteWho402Pays(cls: { prototype: object } = AuthFetch): boolean {
+  const proto = cls.prototype as Record<string | symbol, unknown>;
+  if (Object.prototype.hasOwnProperty.call(proto, NOTED)) return true;
+  const original = proto.createPaymentContext;
+  if (typeof original !== 'function') {
+    neverPay(proto);
+    return false;
+  }
+  proto.createPaymentContext = async function (this: unknown, url: string, config: unknown, ...rest: unknown[]) {
+    const note = PAYEE_NOTE + Utils.toHex(Random(16));
+    const c = (config ?? {}) as { labels?: unknown };
+    payees.set(note, originOf(url));
+    try {
+      return await (original as (...a: unknown[]) => Promise<unknown>).call(
+        this,
+        url,
+        { ...c, labels: [...(Array.isArray(c.labels) ? c.labels : []), note] },
+        ...rest,
+      );
+    } finally {
+      payees.delete(note);
+    }
+  };
+  proto[NOTED] = true;
+  return true;
+}
+
+const NEVER_PAYS = Symbol.for('bwx.authFetch.neverPays');
+const NEVER_PAYS_HERE = Symbol.for('bwx.authFetch.neverPays.wallet');
+/** Every request of this class runs on a wallet that can't pay; one whose wallet can't be reached is not made. */
+function neverPay(proto: Record<string | symbol, unknown>): void {
+  if (Object.prototype.hasOwnProperty.call(proto, NEVER_PAYS)) return;
+  const original = proto.fetch;
+  proto.fetch = async function (this: Record<string | symbol, unknown>, ...args: unknown[]) {
+    if (!this[NEVER_PAYS_HERE]) {
+      if (!this.wallet || typeof this.wallet !== 'object' || typeof original !== 'function')
+        throw new StoragePaymentRefusedError();
+      this.wallet = noPayWallet(this.wallet);
+      this[NEVER_PAYS_HERE] = true;
+    }
+    return (original as (...a: unknown[]) => Promise<unknown>).apply(this, args);
+  };
+  proto[NEVER_PAYS] = true;
+}
+
+const isNote = (l: unknown): l is string => typeof l === 'string' && l.startsWith(PAYEE_NOTE);
+
 /**
  * A BRC-105 payment AuthFetch builds (labels "brc105 …", output "HTTP request payment"): the origin it pays, null when
- * it can't be read, undefined when the action is not one.
+ * that can't be told from a note made here, undefined when the action is not one. An action that came through the
+ * permissions manager ("admin originator …") was asked for by a site or a page: never told, as before.
  */
 export const brc105Origin = (args: unknown): string | null | undefined => {
-  const a = args as {
-    description?: unknown;
-    labels?: unknown[];
-    outputs?: { outputDescription?: unknown }[];
-  } | null;
+  const a = args as { labels?: unknown; outputs?: { outputDescription?: unknown }[] } | null;
+  const labels: unknown[] = Array.isArray(a?.labels) ? a.labels : [];
+  const notes = labels.filter(isNote);
   const isBrc105 =
-    (Array.isArray(a?.labels) && a.labels.some((l) => typeof l === 'string' && /^brc105 /i.test(l))) ||
+    notes.length > 0 ||
+    labels.some((l) => typeof l === 'string' && /^\s*brc105 /i.test(l)) ||
     (Array.isArray(a?.outputs) && a.outputs.some((o) => o?.outputDescription === 'HTTP request payment'));
   if (!isBrc105) return undefined;
-  const m = /^Payment for request to (\S+)/.exec(typeof a?.description === 'string' ? a.description : '');
-  return m ? originOf(m[1]) : null;
+  if (notes.length !== 1 || labels.some((l) => typeof l === 'string' && /^\s*admin originator /i.test(l))) return null;
+  return payees.get(notes[0]) ?? null;
+};
+
+/** The action without our note, so it is never stored. */
+const withoutNote = (args: unknown): unknown => {
+  const a = args as { labels?: unknown[] };
+  return { ...a, labels: (a.labels ?? []).filter((l) => !isNote(l)) };
 };
 
 /** The wallet's message boxes are free too: bMail, Spaces doors and message sync never pay a server that asks. */
@@ -448,6 +516,7 @@ export function refuseStorageAuthFetchPayments(
         if (x) origins.add(x);
       }
       if (o === null || origins.has(o)) throw new StoragePaymentRefusedError();
+      args[0] = withoutNote(args[0]);
     }
     return (original as (...a: unknown[]) => Promise<unknown>).apply(wallet, args);
   };
