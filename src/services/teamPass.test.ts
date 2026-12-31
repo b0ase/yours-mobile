@@ -710,6 +710,7 @@ describe('the doors', () => {
     team: `t${'0'.repeat(31)}`,
     browserKey: String(n).repeat(64),
     before: null,
+    keep: KEEPS_NOTHING,
   });
 
   test('the cards-a-minute cap: an end allowed gives back its own slot and no other', () => {
@@ -791,5 +792,33 @@ describe('the doors', () => {
     await d.noteEnded(HOST, '02', { ...aPass(), ...all(NOW) });
     await d.noteEnded(HOST, '02', { ...aPass(), ...all(NOW - 5) });
     expect([await why(all(NOW - 1)), await why(all(NOW)), await why(all(NOW + 1))]).toEqual(['ended', 'ended', null]);
+  });
+  test('ended, then a new pass or another list of what is kept: the card is shown again', async () => {
+    const d = new OnceDenials(undefined, () => NOW);
+    const some = 'b'.repeat(64);
+    const why = (o: object = {}) => d.teamEndRefusal(HOST, '02', { ...aPass(), ...o });
+    const did = (o: object = {}) => d.noteEnded(HOST, '02', { ...aPass(), ...o });
+    const all = { browserKey: null, before: NOW };
+    // Keeping some, then nothing, or the other way: each is its own End. The very same one is not asked twice.
+    await did({ keep: some });
+    await did({ ...all, keep: some });
+    expect([await why({ keep: some }), await why(), await why({ ...all, keep: some }), await why(all)]).toEqual([
+      'ended',
+      null,
+      'ended',
+      null,
+    ]);
+    await did();
+    await did(all);
+    expect([await why(), await why(all)]).toEqual(['ended', 'ended']);
+    // A pass for another key: this key's stays ended, but "all before" may now mean more.
+    await d.notePass(HOST, '02', aPass(2));
+    expect([await why(), await why(all), await why({ ...all, keep: some })]).toEqual(['ended', null, null]);
+    // Another account's, or another team's, is nothing to do with it.
+    await d.notePass(HOST, '03', aPass());
+    await d.notePass(HOST, '02', { ...aPass(), team: `t${'1'.repeat(31)}` });
+    expect(await why()).toBe('ended');
+    await d.notePass(HOST, '02', aPass());
+    expect([await why(), await why({ keep: some })]).toEqual([null, null]);
   });
 });

@@ -28,10 +28,16 @@ test('from a site to the signature, through the real background', async () => {
     signed: 10,
     next: { success: false, code: 'ERR_PROMPT_BUSY', error: TEAM_PASS_MANY_REFUSAL },
   });
-  expect(r.endedTwice).toEqual({
-    cards: [['end'], ['end'], null],
-    replies: ['Permission denied.', 'signed', TEAM_PASS_ENDED_REFUSAL],
-  });
+  expect(r.endedTwice).toEqual([
+    ['end', true, 'Permission denied.'],
+    ['end', true, 'signed'], // keeps some
+    ['end', false, TEAM_PASS_ENDED_REFUSAL],
+    ['end', true, 'signed'], // keeps nothing
+    ['end', false, TEAM_PASS_ENDED_REFUSAL],
+    ['pass', true, 'signed'],
+    ['end', true, 'signed'],
+    ['end', false, TEAM_PASS_ENDED_REFUSAL],
+  ]);
 
   // Four at once: one card, the others refused without one, and Not now leaves nothing behind it.
   expect(r.fourAtOnce).toEqual({ card: ['pass'], first: denied, refused: [busy, busy, busy] });

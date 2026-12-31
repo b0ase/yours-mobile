@@ -132,12 +132,22 @@ const TEAM_END = 'team-end:';
 export const TEAM_END_CARDS = 10;
 const TEAM_END_CARD = 'team-end-card:';
 /** What an End ends, as its text says (services/teamPass.ts TeamPassEnd). */
-export type EndedPasses = { origin: string; team: string; browserKey: string | null; before: number | null };
+export type EndedPasses = {
+  origin: string;
+  team: string;
+  browserKey: string | null;
+  before: number | null;
+  /** What it keeps: the hash in the text. */
+  keep: string;
+};
 const TEAM_ENDED = 'team-ended:';
 /** Later than any clock: gone when chrome.storage.session is, with the browser. */
 const FOR_THE_SESSION = 8.64e15;
+const endedTeam = (originator: string, account: string, e: { origin: string; team: string }): string =>
+  `${TEAM_ENDED}${onceSiteKey(originator)}:${account} ${e.origin} ${e.team} `;
+/** The whole effect of an End: whose, where, which passes and what is kept. For "all before", the time comes after it. */
 const endedKey = (originator: string, account: string, e: EndedPasses): string =>
-  `${TEAM_ENDED}${onceSiteKey(originator)}:${account} ${e.origin} ${e.team} ${e.browserKey ?? 'before '}`;
+  `${endedTeam(originator, account, e)}${e.browserKey ?? 'before'} ${e.keep}${e.browserKey === null ? ' ' : ''}`;
 /** A place in the cards-a-minute cap. */
 export type SheetSlot = { readonly at: number };
 /** chrome.storage.session key: survives the MV3 service worker restarting (about 30 s idle), not the browser session. */
@@ -353,11 +363,28 @@ export class OnceDenials {
     );
     await this.save();
   }
+  /** A pass was signed: a new one may be ended, so what was ended for its key, or before any time, no longer counts. */
+  async notePass(
+    originator: string | undefined,
+    account: string,
+    pass: { origin: string; team: string; browserKey: string },
+  ): Promise<void> {
+    if (!originator) return;
+    await this.ready();
+    const team = endedTeam(originator, account, pass);
+    for (const k of [...this.until.keys()])
+      if (k.startsWith(`${team}${pass.browserKey} `) || k.startsWith(`${team}before `)) this.until.delete(k);
+    await this.save();
+  }
   private endedBefore(k: string): number {
     return Math.max(-1, ...[...this.until.keys()].filter((x) => x.startsWith(k)).map((x) => Number(x.slice(k.length))));
   }
 
-  /** Why this site gets no End card now, or null. */
+  /**
+   * Why this site gets no End card now, or null. 'ended' only when the very same End was signed already (for "all
+   * before", up to that time or a later one) and no pass has been signed since. In doubt the card is shown: a pass that
+   * can't be ended is worse than one card more, and TEAM_END_CARDS stops a loop.
+   */
   async teamEndRefusal(
     originator: string | undefined,
     account: string,

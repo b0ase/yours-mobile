@@ -193,6 +193,50 @@ await run('tenEnds', async () => {
   const next = short(await page(end(origin)));
   return { signed, next, card: kindsOf(await card(300)) };
 });
+// These come before the many that are refused: only six cards a minute, all sites together.
+const other = 'https://shop.example.org';
+await run('withIdentity', async () => {
+  const t = pass(other);
+  const asked = page(t);
+  const who = send(
+    { action: 'getPublicKey', originator: 'shop.example.org', params: { identityKey: true } },
+    tap({}, other),
+  );
+  const c = await card();
+  if (c) await answer(c, 'allow');
+  return {
+    card: kindsOf(c),
+    signed: await valid(t, await asked),
+    who: ((await who).data as { publicKey?: string })?.publicKey === identityKey,
+    another: kindsOf(await card(500)),
+  };
+});
+
+// Ended already: the very same End gets no card. A No, another list of what is kept, or a new pass for that key: it does.
+await run('endedTwice', async () => {
+  const origin = 'https://twice.example';
+  const { browserKey } = end(origin);
+  const again = (keep?: string) => ({ ...end(origin), browserKey, ...(keep ? { keep } : {}) });
+  const seenNow: unknown[] = [];
+  for (const [t, choice] of [
+    [again('b'.repeat(64)), 'notNow'],
+    [again('b'.repeat(64)), 'allow'],
+    [again('b'.repeat(64)), 'allow'],
+    [again(), 'allow'],
+    [again(), 'allow'],
+    [pass(origin, { browserKey }), 'allow'],
+    [again(), 'allow'],
+    [again(), 'allow'],
+  ] as const) {
+    const asked = page(t);
+    const c = await card(400);
+    if (c) await answer(c, choice);
+    const r = await asked;
+    seenNow.push([t.kind, !!c, (await valid(t, r)) ? 'signed' : short(r).error]);
+  }
+  return seenNow;
+});
+
 // One question at a time for a site; the rest are refused without a card.
 await run('fourAtOnce', async () => {
   const four = [pass(SITE), pass(SITE), end(SITE), pass(SITE)].map((t) => page(t).then(short));
@@ -214,24 +258,6 @@ await run('endsRefused', async () => {
     replies.push(short(await asked).code);
   }
   return { cards, replies };
-});
-
-const other = 'https://shop.example.org';
-await run('withIdentity', async () => {
-  const t = pass(other);
-  const asked = page(t);
-  const who = send(
-    { action: 'getPublicKey', originator: 'shop.example.org', params: { identityKey: true } },
-    tap({}, other),
-  );
-  const c = await card();
-  if (c) await answer(c, 'allow');
-  return {
-    card: kindsOf(c),
-    signed: await valid(t, await asked),
-    who: ((await who).data as { publicKey?: string })?.publicKey === identityKey,
-    another: kindsOf(await card(500)),
-  };
 });
 
 // Frames the wallet does not deal with, and a site inside another: refused before anything is asked.
@@ -274,27 +300,6 @@ await run('blocked', async () => {
   if (c) await answer(c, 'block');
   const first = short(await asked);
   return { card: kindsOf(c), first: first.success, again: short(await page(end(origin))).code };
-});
-
-// Ended already: the same pass again gets no card, and one that was only refused does.
-await run('endedTwice', async () => {
-  const origin = 'https://twice.example.net';
-  const t = end(origin);
-  const again = () => ({ ...end(origin), browserKey: t.browserKey });
-  const cards: unknown[] = [];
-  const replies: unknown[] = [];
-  for (const [ask, choice] of [
-    [t, 'notNow'],
-    [again(), 'allow'],
-    [again(), 'allow'],
-  ] as const) {
-    const asked = page(ask);
-    const c = await card(400);
-    cards.push(kindsOf(c) ?? null);
-    if (c) await answer(c, choice);
-    replies.push(short(await asked).error ?? 'signed');
-  }
-  return { cards, replies };
 });
 
 said(`RESULT ${JSON.stringify(out)}`);

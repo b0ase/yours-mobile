@@ -2140,9 +2140,9 @@ const onceDenials = new OnceDenials({
     await chrome.storage.session.set({ [ONCE_DENIALS_KEY]: entries });
   },
 });
-// What was ended is remembered once it is signed, not when it is allowed: a yes can still come to nothing.
+// What was ended is remembered once it is signed, not when it is allowed: a yes can still come to nothing. A pass signed since clears it.
 teamAsks.signed = async (words, site, account) => {
-  if (words.kind === 'end') await onceDenials.noteEnded(normalizeOriginator(site), account, words);
+  await onceDenials[words.kind === 'end' ? 'noteEnded' : 'notePass'](normalizeOriginator(site), account, words as never);
 };
 /** A one-signature request the user refused (services/sharedKeySigning.ts): remember it for the site. */
 const noteOnceDenial = (r: { requestID?: string; originator?: string }) => {
