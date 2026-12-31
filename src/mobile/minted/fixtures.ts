@@ -32,7 +32,8 @@ export function fixtureWallet(seed = PrivateKey.fromRandom()) {
     actions.push(a);
     return a.txid;
   };
-  const marker = () => new P2PKH().lock(PrivateKey.fromRandom().toAddress()).toHex();
+  // A P2PKH to a random key hash: the same script as to a fresh key, without the slow key maths.
+  const marker = () => new P2PKH().lock(Random(20)).toHex();
   const seal = async (title: string, keyID: string) =>
     Utils.toBase64(
       (
