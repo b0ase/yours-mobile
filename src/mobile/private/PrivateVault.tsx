@@ -17,15 +17,27 @@ import { onMinted } from '../mint/mint';
 /** One private item, decrypted in memory, with an object URL for its preview (revoked on unmount). */
 export type PrivatePiece = PrivateItem & { url: string; revealed: boolean };
 
+const PAGE = 50;
+
 /**
  * Your private media (spec §9.5), decrypted on this device only, plus which of them already have a reveal post
  * (the wallet's own `bchat reveal` actions). Nothing decrypted is written to storage.
  */
 // eslint-disable-next-line react-refresh/only-export-components -- the hook and its vault ship together
-export function usePrivateMedia(ctx: OneSatContext): { items: PrivatePiece[]; loading: boolean; reload: () => void } {
+export function usePrivateMedia(ctx: OneSatContext): {
+  items: PrivatePiece[];
+  loading: boolean;
+  reload: () => void;
+  /** There are older ones than those shown; `loadMore` opens the next page of them. */
+  hasMore: boolean;
+  loadMore: () => void;
+} {
   const [items, setItems] = useState<PrivatePiece[]>([]);
   const [loading, setLoading] = useState(true);
   const [tick, setTick] = useState(0);
+  const [limit, setLimit] = useState(PAGE);
+  const [hasMore, setHasMore] = useState(false);
+  const loadMore = useCallback(() => setLimit((n) => n + PAGE), []);
   const reload = useCallback(() => setTick((t) => t + 1), []);
   useEffect(() => onMinted(reload), [reload]);
   useEffect(() => {
@@ -33,7 +45,10 @@ export function usePrivateMedia(ctx: OneSatContext): { items: PrivatePiece[]; lo
     const wallet = ctx.wallet as WalletInterface;
     setLoading(true);
     (async () => {
-      const list = await listPrivateMedia(wallet).catch(() => [] as PrivateItem[]);
+      const { items: list, more } = await listPrivateMedia(wallet, limit).catch(() => ({
+        items: [] as PrivateItem[],
+        more: false,
+      }));
       const revealed = new Set<string>();
       try {
         const { actions } = await wallet.listActions({ labels: [REVEAL_LABEL], includeOutputs: true, limit: 500 });
@@ -52,14 +67,15 @@ export function usePrivateMedia(ctx: OneSatContext): { items: PrivatePiece[]; lo
           revealed: revealed.has(i.outpoint),
         }));
       });
+      setHasMore(more);
       setLoading(false);
     })();
     return () => {
       live = false;
     };
-  }, [ctx, tick]);
+  }, [ctx, tick, limit]);
   useEffect(() => () => items.forEach((o) => URL.revokeObjectURL(o.url)), [items]);
-  return { items, loading, reload };
+  return { items, loading, reload, hasMore, loadMore };
 }
 
 const howRevealed = (i: PrivateItem) =>

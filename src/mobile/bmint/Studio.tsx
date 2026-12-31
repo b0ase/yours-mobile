@@ -14,7 +14,7 @@ import { loadSavedRelayx } from '../sweep/relayxSaved';
 import type { Found } from '../../sweep/relayxRecover';
 import { coverOf, groupVault, PRIVATE_ID, runCollection, type SubVault, type VaultPiece } from './lib/vaultGroups';
 import { RevealSheet, usePrivateMedia, type PrivatePiece } from '../private/PrivateVault';
-import { DROP_ACCEPT, DROP_UNSUPPORTED, handOff, TILE_LABEL, tileForFile, type DropTile } from './lib/drop';
+import { DROP_ACCEPT, DROP_UNSUPPORTED, handOff, TILE_LABEL, tileForFile, whoCanSee, type DropTile } from './lib/drop';
 import { MARKET_ENABLED } from '../storeBuild';
 
 /**
@@ -182,7 +182,7 @@ export const DropHero = ({ name }: { name: string }) => {
             </div>
             <div>
               <dt>Who can see it</dt>
-              <dd>Only you (private), unless you choose public next</dd>
+              <dd>{whoCanSee(d.tile)}</dd>
             </div>
           </dl>
           {size && !size.ok && <p className="bm-drop-err">{size.message}</p>}
@@ -380,7 +380,8 @@ export const Vault = ({ name }: { name: string }) => {
       </div>
       {inside?.id === PRIVATE_ID && (
         <p className="bm-fine">
-          Only you can see these: they are encrypted with your keys. Revealing one makes it public for good.{' '}
+          Only you can see these: they are encrypted with your keys. Revealing one makes it public for good
+          {priv.items.some((p) => p.revealed) ? '; anyone can see the ones marked Public' : ''}.{' '}
           {priv.items.some((p) => !p.revealed) && (
             <button
               type="button"
@@ -388,6 +389,11 @@ export const Vault = ({ name }: { name: string }) => {
               onClick={() => setRevealing(priv.items.filter((p) => !p.revealed))}
             >
               Reveal all
+            </button>
+          )}{' '}
+          {priv.hasMore && (
+            <button type="button" className="bm-btn" onClick={priv.loadMore}>
+              Show older ones
             </button>
           )}
         </p>

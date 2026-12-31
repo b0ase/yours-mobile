@@ -25,12 +25,8 @@ describe('bPics tag', () => {
   test('sharing is opt-in: unticked by default', () => {
     expect(b.SHARE_DEFAULT).toBe(false);
   });
-  test('unshared mint keeps the plain bWallet MAP (no bPics tag)', () => {
-    const m = b.buildPicMap({ title: ' Sunset ', description: '', share: false });
-    expect(m).toEqual({ app: 'bWallet', type: 'ord', name: 'Sunset' });
-  });
   test('shared mint carries app=bpics, type=pic', () => {
-    const m = b.buildPicMap({ title: 'Sunset', description: 'Brighton', share: true });
+    const m = b.buildPicMap({ title: 'Sunset', description: 'Brighton' });
     expect(m).toEqual({ app: 'bpics', type: 'pic', name: 'Sunset', description: 'Brighton', client: 'bWallet' });
   });
   test('feed URL searches the MAP tag, newest first', () => {

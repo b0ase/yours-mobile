@@ -180,10 +180,16 @@ export type PrivateItem = {
 };
 
 /**
- * Your private media, newest first: listActions by label, then decrypt each head and its chunks (§9.5). Records that
- * fail to decrypt or fail the sha256 are skipped. Nothing decrypted is stored.
+ * Your newest private media, newest first: listActions by label, then decrypt each head and its chunks (§9.5). Records
+ * that fail to decrypt or fail the sha256 are skipped. Nothing decrypted is stored. The wallet lists the oldest first,
+ * so the count is asked for before the last `limit` are read; `more` = there are older ones.
  */
-export async function listPrivateMedia(wallet: WalletInterface, limit = 50, offset = 0): Promise<PrivateItem[]> {
+export async function listPrivateMedia(
+  wallet: WalletInterface,
+  limit = 50,
+): Promise<{ items: PrivateItem[]; more: boolean }> {
+  const { totalActions } = await wallet.listActions({ labels: [MEDIA_LABEL], limit: 1 });
+  const offset = Math.max(0, totalActions - limit);
   const { actions } = await wallet.listActions({
     labels: [MEDIA_LABEL],
     includeOutputs: true,
@@ -193,7 +199,7 @@ export async function listPrivateMedia(wallet: WalletInterface, limit = 50, offs
   });
   const out: PrivateItem[] = [];
   for (const a of [...actions].reverse()) out.push(...(await readMediaAction(wallet, a)));
-  return out;
+  return { items: out, more: offset > 0 };
 }
 
 type MediaAction = Awaited<ReturnType<WalletInterface['listActions']>>['actions'][number];

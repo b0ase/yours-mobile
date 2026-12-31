@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { handOff, takeHandOff, tileForFile } from './drop';
+import { handOff, takeHandOff, tileForFile, whoCanSee } from './drop';
+import { mintIsPrivate } from '../../private/records';
 
 describe('tileForFile', () => {
   test('media by browser type', () => {
@@ -20,6 +21,22 @@ describe('tileForFile', () => {
   test('anything else is not mintable here', () => {
     expect(tileForFile('application/zip', 'a.zip')).toBeNull();
     expect(tileForFile('', 'a.exe')).toBeNull();
+  });
+});
+
+describe('who can see it', () => {
+  test('says private only for what the Mint sheet really encrypts', () => {
+    for (const [type, name] of [
+      ['image/png', 'a.png'],
+      ['audio/mpeg', 'a.mp3'],
+      ['video/mp4', 'a.mp4'],
+      ['model/gltf-binary', 'a.glb'],
+      ['application/pdf', 'a.pdf'],
+      ['text/html', 'a.html'],
+    ]) {
+      const says = whoCanSee(tileForFile(type, name)!);
+      expect([type, says.startsWith('Only you')]).toEqual([type, mintIsPrivate(false, type)]);
+    }
   });
 });
 
