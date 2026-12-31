@@ -16,13 +16,20 @@ import {
 } from './statement';
 import { loadWages } from './store';
 import { canonical } from '../storeReceipt/receipt';
+import { stubGlobals } from '../../testing/stubGlobals';
 
 // Synthetic pay periods between two wallets (brief HWPE §7). Mail goes through a fake relay; payments are fake txids.
+// The storage stub is put back when this file ends (stubGlobals) and can remove items: left installed without
+// removeItem, it kept indexFund.test.ts's "payment still pending" record alive from one test into the next.
 const mem = new Map<string, string>();
-(globalThis as { localStorage?: unknown }).localStorage = {
-  getItem: (k: string) => mem.get(k) ?? null,
-  setItem: (k: string, v: string) => void mem.set(k, v),
-};
+stubGlobals({
+  localStorage: {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => void mem.set(k, v),
+    removeItem: (k: string) => void mem.delete(k),
+    clear: () => mem.clear(),
+  },
+});
 
 const payerW = new ProtoWallet(PrivateKey.fromRandom()) as unknown as WalletInterface;
 const workerW = new ProtoWallet(PrivateKey.fromRandom()) as unknown as WalletInterface;
