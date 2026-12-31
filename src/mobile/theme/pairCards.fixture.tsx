@@ -4,11 +4,12 @@
  * made-up site on a made-up relay socket inside the page. Nothing leaves the page: every request is refused.
  */
 import { createRoot } from 'react-dom/client';
+import { Capacitor } from '@capacitor/core';
 import { PrivateKey } from '@bsv/sdk';
 import { ServiceContext, type ServiceContextProps } from '../../contexts/ServiceContext';
 import { PAIR_VERSION, derivePairNumber, pairUrl, type HelloFrame } from '../../pair/protocol';
 import { CLI_ORIGIN } from '../pair/agentPairing';
-import PairSheet from '../pair/PairSheet';
+import PairSheet, { SiteConfirm } from '../pair/PairSheet';
 import { askLogin } from '../pair/pairLogin';
 import { PairLoginHost } from '../pair/PairLoginHost';
 import type { PairFrom, PairSource } from '../pair/pairWords';
@@ -26,6 +27,10 @@ type Shown = {
   nm?: boolean;
   agent?: boolean;
   from?: PairFrom;
+  /** A confirmed address. No pairing has one today (sessions.ts), so the card is drawn by itself. */
+  proven?: boolean;
+  /** As in the phone app ("this phone"); otherwise as in a browser ("this device"). */
+  phone?: boolean;
 };
 const w = window as unknown as {
   __SITE_THEME: { pack?: AccentId; pair: Shown };
@@ -38,6 +43,7 @@ const w = window as unknown as {
 const { pack, pair } = w.__SITE_THEME;
 const ADDRESS = '1BoatSLRHtKNngkdXEeobR76b53LETtpyT';
 w.__SENT = [];
+if (pair.phone) Capacitor.isNativePlatform = () => true;
 window.fetch = () => Promise.reject(new Error('offline fixture'));
 localStorage.setItem(`bwallet.name.${ADDRESS}`, 'sam');
 localStorage.setItem('bwx.region.v1', JSON.stringify({ country: 'US', at: Date.now() }));
@@ -100,6 +106,30 @@ const link = pairUrl({
 const App = () =>
   pair.card === 'login' ? (
     <PairLoginHost />
+  ) : pair.proven ? (
+    <div className="fixed inset-0 flex flex-col pt-14" style={{ background: 'var(--bw-bg)' }}>
+      <SiteConfirm
+        p={{
+          origin,
+          code: '4110',
+          cli: false,
+          from: pair.source ?? 'link',
+          number: !!pair.nm,
+          enterNumber: () => false,
+          proven: true,
+          returnPlan: null,
+          takeReturn: () => null,
+          signIn: false,
+          signInAs: 'sam',
+          confirm: async () => null,
+          cancel: () => undefined,
+          onGone: () => undefined,
+          goneReason: () => undefined,
+        }}
+        onStop={() => undefined}
+        onYes={() => undefined}
+      />
+    </div>
   ) : (
     <PairSheet initial={link} source={pair.source} allowCli={pair.card === 'cli'} onClose={() => undefined} />
   );

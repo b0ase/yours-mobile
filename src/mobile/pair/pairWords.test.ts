@@ -36,7 +36,7 @@ describe('the words', () => {
   test('scanned or pasted: another computer, when to stop, and a box to tick first', () => {
     for (const from of ['camera', 'cameraOdd', 'paste'] as const)
       expect(pairWords(from, o)).toMatchObject({
-        strong: true,
+        strong: from !== 'camera', // red is for the unusual
         title: 'This signs in another computer as you.',
         body: 'Only go on if that computer is in front of you. If someone sent you this code, stop.',
         tick: 'That computer is in front of me',
@@ -47,32 +47,63 @@ describe('the words', () => {
     expect(pairWords('paste', o).extra).toContain('was pasted');
     expect(pairWords('cameraOdd', o).extra).toContain('read from somewhere else');
   });
-  test('a link: words that hold whoever made it; never a promise that the page is on this phone', () => {
+  test('a link: the same warning and tick with a return or without; only the colour and the place differ', () => {
     for (const phone of [true, false])
-      for (const signIn of [true, false]) {
-        const here = phone ? 'on this phone' : 'on this device';
-        const w = pairWords('returnLink', { phone, signIn });
-        expect(w.body).toBe(`Only go on if you just pressed Connect ${here}. If someone sent you this link, stop.`);
-        expect(w).toMatchObject({ strong: false, stop: 'Stop', yes: signIn ? 'Yes, sign in' : 'Yes, connect' });
-        expect(w.title).toStartWith('This link asks to ');
-        expect(`${w.title} ${w.yes}`).not.toMatch(/this phone|this device|computer/);
-        const plain = pairWords('link', { phone, signIn });
-        expect(plain).toMatchObject({ strong: true, tick: 'I just pressed Connect myself' });
-        expect(plain.body).toContain('If someone sent you this link, stop.');
-      }
+      for (const signIn of [true, false])
+        for (const later of [true, false]) {
+          const here = phone ? 'on this phone' : 'on this device';
+          const same = {
+            title: 'This link may sign in another computer as you.',
+            yes: signIn ? 'Yes, sign in' : 'Yes, connect',
+            stop: 'Stop',
+          };
+          const [ret, plain] = (['returnLink', 'link'] as const).map((f) => pairWords(f, { phone, signIn, later }));
+          expect(ret).toMatchObject({
+            ...same,
+            strong: false,
+            body: `Only go on if you just pressed Connect ${here}. If someone sent you this link, stop.`,
+          });
+          expect(plain).toMatchObject({ ...same, strong: true });
+          expect(plain.body).toContain('or on a computer in front of you. If someone sent you this link, stop.');
+          for (const w of [ret, plain]) expect(w.tick).toBe(later ? undefined : 'I just pressed Connect myself');
+        }
   });
   test('a number to type takes the place of the tick', () => {
-    for (const from of ['camera', 'cameraOdd', 'paste', 'link'] as const) {
+    for (const from of ['camera', 'cameraOdd', 'paste'] as const) {
       const w = pairWords(from, { ...o, number: true });
-      expect(w).toMatchObject({ yes: 'Yes, sign it in', stop: "There's no number in front of me" });
+      expect(w).toMatchObject({
+        yes: 'Yes, sign it in',
+        stop: "There's no number in front of me",
+        digits: "Type the two digits on that computer's screen",
+      });
       expect(w.tick).toBeUndefined();
       expect(w.strong).toBe(from !== 'camera');
       expect(!!w.extra).toBe(from !== 'camera');
     }
   });
-  test('the sign-in sheet later, and the CLI card, only ask', () => {
+  test('a number to type for a link: only one you can see yourself, here or on a computer in front of you', () => {
+    for (const from of ['link', 'returnLink'] as const) {
+      const w = pairWords(from, { ...o, number: true });
+      expect(w.body).toBe(
+        "Only type a number this phone's browser is showing you, or a computer in front of you. If someone told you a number, stop.",
+      );
+      expect(w).toMatchObject({ stop: "There's no number in front of me", digits: 'Type the two digits you can see' });
+      expect(w.tick).toBeUndefined();
+      expect(pairWords(from, { ...o, number: true, later: true }).body).toContain(
+        'If someone sent you this link, stop.',
+      );
+    }
+  });
+  test('the CLI card has the tick too; the sign-in sheet later only asks', () => {
+    for (const w of [
+      pairWords('camera', { ...o, cli: true }),
+      pairWords('paste', { ...o, cli: true }),
+      cliHereWords('paste'),
+    ])
+      expect(w).toMatchObject({ tick: 'That computer is in front of me', yes: 'Yes, pair it', stop: 'Stop' });
+    expect(pairWords('camera', { ...o, cli: true }).strong).toBe(false);
     for (const from of all)
-      for (const more of [{ later: true }, { later: true, number: true }, { cli: true }]) {
+      for (const more of [{ later: true }, { later: true, number: true }]) {
         const w = pairWords(from, { ...o, signIn: true, ...more });
         expect([w.stop, w.tick]).toEqual(['Stop', undefined]);
       }

@@ -33,7 +33,7 @@ type Stage =
   | { k: 'stopped'; m: string };
 
 /** One card, all of it on screen at once: what yes does, whose site, which name, the code, what the site can do. */
-function SiteConfirm({
+export function SiteConfirm({
   p,
   onStop,
   onYes,
@@ -69,7 +69,7 @@ function SiteConfirm({
           </p>
         )}
         {p.number ? (
-          <NumberPad value={typed} onChange={setTyped} />
+          <NumberPad label={words.digits ?? ''} value={typed} onChange={setTyped} />
         ) : (
           <>
             <p className="mb-0 mt-3 text-sm" style={{ color: MUTED }}>

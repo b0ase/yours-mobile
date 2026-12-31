@@ -23,7 +23,7 @@ import {
   signPairProofV2,
   type PairLink,
 } from '../../pair/protocol';
-import type { PairSource } from './pairWords';
+import { pairWords, type PairSource } from './pairWords';
 import { answerLogin, currentLogin, loginMessage, LOGIN_PROTOCOL_NAME } from './pairLogin';
 import { keepGlobals, stubGlobals } from '../../testing/stubGlobals';
 
@@ -95,6 +95,7 @@ sessions.setAgentPairDeps({
   accountCount: 1,
 });
 
+const SITE_KEY = PrivateKey.fromRandom().toPublicKey().toString();
 let n = 0;
 const chan = () => `SAME${String(++n).padStart(18, 'A')}`;
 const loginFields = (ms = 120_000) => ({ ln: `nonce_${n}_abcdef`, lx: new Date(Date.now() + ms).toISOString() });
@@ -419,6 +420,55 @@ describe('whose screen the code was on', () => {
     expect((await card({}, true, false, 'paste')).p.from).toBe('paste');
     expect((await card({}, false)).p.from).toBe('link');
   });
+  test('nothing written in a link chooses a card with fewer steps: always a tick, or the number', async () => {
+    const fields: Partial<PairLink>[] = [
+      { ret: `${HOST}/`, rid: 'fieldsfieldsfieldsfiel' },
+      { b: 'safari' },
+      loginFields(),
+      { nm: 1 },
+      { cd: 8 },
+      { s: `30${'44'.repeat(20)}`, s2: `30${'44'.repeat(20)}` },
+    ];
+    const tick = { link: 'I just pressed Connect myself', other: 'That computer is in front of me' };
+    try {
+      for (const listed of [false, true])
+        for (const source of ['camera', 'link', 'paste'] as const)
+          for (let mix = 0; mix < 2 ** fields.length; mix++) {
+            sessions.setNumberSites(listed ? [HOST] : []);
+            const extra = Object.assign({}, ...fields.filter((_, i) => mix & (1 << i))) as Partial<PairLink>;
+            const link: PairLink = {
+              v: PAIR_VERSION,
+              r: 'relay.bwallet.space',
+              c: chan(),
+              k: SITE_KEY,
+              o: HOST,
+              e: Math.floor(Date.now() / 1000) + 120,
+              ...extra,
+            };
+            const pending = sessions.beginPairing(pairUrl(link), { source });
+            FakeWS.all.at(-1)!.deliver({ t: 'relay', verifiedOrigin: HOST });
+            const step = await pending.then(
+              (p) => {
+                const w = pairWords(p.from, { phone: true, signIn: p.signIn, number: p.number });
+                expect(w.title).toMatch(/sign.* in another computer as you\.$/);
+                p.cancel();
+                return p.number ? 'number' : w.tick;
+              },
+              (e: Error) => e.message,
+            );
+            // A listed site: the number or nothing, whatever else its link carries.
+            const without = listed ? sessions.NOT_THE_REAL_SITE_MESSAGE : tick[source === 'link' ? 'link' : 'other'];
+            expect({ listed, source, extra, step }).toEqual({
+              listed,
+              source,
+              extra,
+              step: extra.nm ? 'number' : without,
+            });
+          }
+    } finally {
+      sessions.setNumberSites(null);
+    }
+  }, 60_000);
   test("the address shown is the relay's, and a code that names another site is refused without repeating its text", async () => {
     const link = {
       v: PAIR_VERSION,

@@ -9,7 +9,7 @@ import type { ReturnPlan } from '../../pair/returnTo';
 export type PairSource = 'camera' | 'link' | 'paste';
 /**
  * What the card is told. `returnLink`: a link that asks to be returned to, as a page on this same device makes. The link
- * says so, nothing proves it, so its words are true either way. `cameraOdd`: the camera read a code like that.
+ * says so and nothing proves it, so it has the same steps as any other. `cameraOdd`: the camera read a code like that.
  */
 export type PairFrom = PairSource | 'returnLink' | 'cameraOdd';
 
@@ -28,7 +28,7 @@ export const pairFrom = (
 };
 
 export type PairWords = {
-  /** Drawn in red instead of amber: a code nothing here can check, or one that didn't come through the camera. */
+  /** Drawn in red instead of amber. Only for the unusual: red on every ordinary scan would stop meaning anything. */
   strong: boolean;
   title: string;
   body: string;
@@ -36,22 +36,25 @@ export type PairWords = {
   extra?: string;
   yes: string;
   stop: string;
+  /** Beside the number pad, when the card has one. */
+  digits?: string;
   /** A box to tick before `yes` works. */
   tick?: string;
 };
 
 const EXTRA: Partial<Record<PairFrom, string>> = {
-  link: "This code came from a link, not the camera here. If you didn't get it from that computer's screen, tap Stop.",
   cameraOdd: 'This code says it is for this phone, but it was read from somewhere else. If in doubt, tap Stop.',
   paste: "This code was pasted, not scanned here. If you didn't get it from that computer's screen, tap Stop.",
 };
-
 /** The same where the card also has a number pad or the CLI's choices on it, and everything has to fit. */
 const SHORT: typeof EXTRA = {
   link: 'It came from a link, not the camera here.',
   cameraOdd: 'It says it is for this phone, but it was read from somewhere else.',
   paste: 'It was pasted, not scanned here.',
 };
+
+const NO_NUMBER = "There's no number in front of me";
+const IN_FRONT = 'That computer is in front of me';
 
 export type PairCard = {
   /** The wallet runs as the phone app. */
@@ -65,52 +68,44 @@ export type PairCard = {
   later?: boolean;
 };
 
-/** A link: opened by a page here, or by another app that read it. The words hold for both. */
+/**
+ * A link: opened by a page here, or by another app. Nothing in it proves which, so asking for a return changes the colour
+ * and one phrase, never the steps.
+ */
 const linkWords = (from: 'returnLink' | 'link', o: PairCard): PairWords => {
   const here = o.phone ? 'on this phone' : 'on this device';
-  const yes = o.signIn ? 'Yes, sign in' : 'Yes, connect';
-  if (o.later)
-    return {
-      strong: from === 'link',
-      title: 'This signs in the page you connected.',
-      body: 'Only go on if you just started this sign-in yourself. If someone sent you a link, stop.',
-      yes,
-      stop: 'Stop',
-    };
-  if (from === 'returnLink')
-    return {
-      strong: false,
-      title: o.signIn ? 'This link asks to sign you in.' : 'This link asks to connect your wallet.',
-      body: `Only go on if you just pressed Connect ${here}. If someone sent you this link, stop.`,
-      yes,
-      stop: 'Stop',
-    };
+  const typing = !!o.number && !o.later;
+  const where = from === 'returnLink' ? here : `${here} or on a computer in front of you`;
   return {
-    strong: true,
+    strong: from === 'link',
     title: 'This link may sign in another computer as you.',
-    body: `Only go on if you just pressed Connect ${here} or on a computer in front of you. If someone sent you this link, stop.`,
-    yes,
-    stop: 'Stop',
-    tick: 'I just pressed Connect myself',
+    body: typing
+      ? `Only type a number this ${o.phone ? "phone's" : "device's"} browser is showing you, or a computer in front of you. If someone told you a number, stop.`
+      : `Only go on if you just pressed Connect ${where}. If someone sent you this link, stop.`,
+    yes: o.signIn || typing ? 'Yes, sign in' : 'Yes, connect',
+    stop: typing ? NO_NUMBER : 'Stop',
+    ...(typing && { digits: 'Type the two digits you can see' }),
+    ...(!o.later && !typing && { tick: 'I just pressed Connect myself' }),
   };
 };
 
 export const pairWords = (from: PairFrom, o: PairCard): PairWords => {
-  if (from === 'returnLink' || (from === 'link' && !o.number && !o.cli)) return linkWords(from, o);
-  const extra = EXTRA[from];
+  if (from === 'returnLink' || (from === 'link' && !o.cli)) return linkWords(from, o);
+  const extra = (o.cli || o.number ? SHORT : EXTRA)[from];
   const typing = !!o.number && !o.later;
-  const tick = !o.number && !o.cli && !o.later;
+  const tick = !o.number && !o.later;
   return {
-    strong: !!extra || !o.number,
+    strong: !!extra,
     title: 'This signs in another computer as you.',
     body: o.cli
-      ? 'Only go on if that computer is in front of you and you just ran bwalletx login on it. If someone sent you this code, stop.'
+      ? 'Only go on if you just ran bwalletx login on it. If someone sent you this code, stop.'
       : 'Only go on if that computer is in front of you. If someone sent you this code, stop.',
-    ...(extra && !o.later && { extra: o.cli || o.number ? SHORT[from] : extra }),
+    ...(extra && !o.later && { extra }),
     // Typing or ticking has said that it is in front of them; then the button says what it does.
-    yes: typing || tick ? 'Yes, sign it in' : "Yes, it's in front of me",
-    stop: typing ? "There's no number in front of me" : 'Stop',
-    ...(tick && { tick: 'That computer is in front of me' }),
+    yes: tick && o.cli ? 'Yes, pair it' : typing || tick ? 'Yes, sign it in' : "Yes, it's in front of me",
+    stop: typing ? NO_NUMBER : 'Stop',
+    ...(typing && { digits: "Type the two digits on that computer's screen" }),
+    ...(tick && { tick: IN_FRONT }),
   };
 };
 
@@ -119,8 +114,9 @@ export const cliHereWords = (from: PairFrom): PairWords => ({
   strong: from === 'link',
   title: 'This lets a program on a computer act for you.',
   body: 'Only go on if you just ran bwalletx login on a computer in front of you. If someone sent you this link, stop.',
-  yes: "Yes, it's in front of me",
+  yes: 'Yes, pair it',
   stop: 'Stop',
+  tick: IN_FRONT,
 });
 
 /** A long address keeps its END, the part that says whose site it is, and never pushes the card's words off screen. */

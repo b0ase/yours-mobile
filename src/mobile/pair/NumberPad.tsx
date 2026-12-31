@@ -6,7 +6,15 @@ import { typeDigit } from './pairWords';
  * The two digits on the other screen, typed here. Nothing is checked until the card's own button is pressed, so a slip
  * can be put right first. Two rows of keys, so the pad fits the card with everything else on it at 360 x 640.
  */
-export const NumberPad = ({ value, onChange }: { value: string; onChange: (v: string) => void }) => {
+export const NumberPad = ({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  onChange: (v: string) => void;
+}) => {
   const latest = useRef({ value, onChange });
   latest.current = { value, onChange };
   const press = (key: string) => {
@@ -27,9 +35,7 @@ export const NumberPad = ({ value, onChange }: { value: string; onChange: (v: st
   return (
     <div className="mt-2 w-full">
       <div className="flex items-center justify-center gap-3">
-        <p className="m-0 max-w-[190px] text-left text-[15px] font-semibold leading-tight text-white">
-          Type the two digits on that computer&apos;s screen
-        </p>
+        <p className="m-0 max-w-[190px] text-left text-[15px] font-semibold leading-tight text-white">{label}</p>
         <div className="flex shrink-0 gap-1.5">
           <div
             className="flex gap-1.5"

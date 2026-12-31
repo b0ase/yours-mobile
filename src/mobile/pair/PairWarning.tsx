@@ -4,6 +4,9 @@ import type { PairWords } from './pairWords';
 /** Keeps a plain button's shape on a light theme, where its fill is the page's own white. */
 const EDGE = '1px solid var(--bw-line, #2A2A2C)';
 
+/** Off: an outline with no fill, its words still easy to read (4.5:1 or more in every theme). */
+const OFF = { background: 'transparent', color: '#98A2B3', border: '1px dashed #98A2B3' };
+
 /** The first thing on a pairing card: what saying yes does, and when to stop (pairWords.ts). */
 export const PairWarning = ({ words }: { words: PairWords }) => {
   const colour = words.strong ? '#F04438' : '#F5A524';
@@ -80,8 +83,8 @@ export const PairButtons = ({
       type="button"
       disabled={disabled}
       onClick={onYes}
-      className={`min-h-[48px] rounded-xl border-0 px-2 text-[15px] font-bold leading-tight ${words.stop.length > 8 ? 'flex-1' : 'flex-[2]'}`}
-      style={{ background: 'var(--bw-accent)', color: '#000', opacity: disabled ? 0.4 : 1 }}
+      className={`min-h-[48px] rounded-xl px-2 text-[15px] font-bold leading-tight ${words.stop.length > 8 ? 'flex-1' : 'flex-[2]'}`}
+      style={disabled ? OFF : { background: 'var(--bw-accent)', color: '#000', border: '1px solid transparent' }}
       data-testid={yesTestId}
     >
       {words.yes}

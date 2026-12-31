@@ -6,6 +6,7 @@ import {
   CLOSE_CHROME_HOOK_MS,
   closeChrome,
   launchChrome,
+  measure,
   openView,
 } from '../../testing/siteLookRender';
 
@@ -23,7 +24,10 @@ const CARDS: Record<string, Record<string, unknown>> = {
   'a pasted code, long address': { card: 'site', source: 'paste', host: LONG },
   'with a number': { card: 'site', source: 'camera', nm: true },
   'with a number, from a link, long address': { card: 'site', source: 'link', nm: true, host: LONG },
+  'the same in the phone app': { card: 'site', source: 'link', nm: true, host: LONG, phone: true },
+  'a confirmed address': { card: 'site', source: 'camera', proven: true },
   'the CLI, an ordinary account': { card: 'cli', source: 'camera' },
+  'the CLI, an ordinary account, pasted': { card: 'cli', source: 'paste' },
   'the CLI, an agent account': { card: 'cli', source: 'camera', agent: true },
   'the CLI, an agent account, pasted': { card: 'cli', source: 'paste', agent: true },
   'the sign-in sheet': { card: 'login', from: 'camera' },
@@ -65,8 +69,8 @@ describe.skipIf(!chromePath())('pairing cards, drawn', () => {
   }, 180_000);
   afterAll(() => closeChrome(browser), CLOSE_CHROME_HOOK_MS);
 
-  const open = (pair: Record<string, unknown>, size = SIZES[0]) =>
-    openView(browser as Browser, dir, { theme: null, identityPubKey: '', pair }, size);
+  const open = (pair: Record<string, unknown>, size = SIZES[0], pack?: string) =>
+    openView(browser as Browser, dir, { theme: null, identityPubKey: '', pair, pack }, size);
 
   for (const [name, pair] of Object.entries(CARDS))
     test(`${name}: nothing needs scrolling`, async () => {
@@ -87,6 +91,44 @@ describe.skipIf(!chromePath())('pairing cards, drawn', () => {
     await page.waitForFunction(() => !!(window as unknown as { __NUMBER?: string }).__NUMBER);
     return page.evaluate(() => (window as unknown as { __NUMBER: string }).__NUMBER);
   };
+
+  for (const pack of [undefined, 'white', 'nautical', 'cyber'])
+    test(`the button that is off can still be read (${pack ?? 'gold'})`, async () => {
+      const page = await open({ card: 'site', source: 'camera' }, SIZES[0], pack);
+      expect(await yesOff(page)).toBe(true);
+      const [off] = await measure(page, [{ name: 'off', kind: 'text', select: '[data-testid="pair-yes"]' }]);
+      expect(off.ratio).toBeGreaterThanOrEqual(4.5);
+      await page.click('[data-testid="pair-tick"]');
+      const [on] = await measure(page, [{ name: 'on', kind: 'text', select: '[data-testid="pair-yes"]' }]);
+      expect(on.ratio).toBeGreaterThanOrEqual(4.5);
+      expect(on.bg).not.toBe(off.bg);
+      await page.close();
+    }, 60_000);
+
+  test('a confirmed address has nothing doubtful under it; an unconfirmed one says so', async () => {
+    const text = async (proven: boolean) => {
+      const page = await open({ card: 'site', source: 'camera', proven });
+      const t = await page.evaluate(() => document.body.innerText);
+      await page.close();
+      return t;
+    };
+    expect(await text(true)).toMatch(/Connect to\s+www\.example\.com/);
+    expect(await text(true)).not.toMatch(/claims|can't confirm/);
+    expect(await text(false)).toMatch(/claims to be\s+www\.example\.com\s+bWalletX can't confirm that address/);
+  }, 60_000);
+
+  test('the CLI, and a link that asks for a return: the same tick before the button', async () => {
+    for (const pair of [
+      { card: 'cli', source: 'camera', agent: true },
+      { card: 'site', source: 'link', ret: true },
+    ]) {
+      const page = await open(pair);
+      expect(await yesOff(page)).toBe(true);
+      await page.click('[data-testid="pair-tick"]');
+      expect(await yesOff(page)).toBe(false);
+      await page.close();
+    }
+  }, 60_000);
 
   test('without a number: the button waits for the tick, and Stop tells the site', async () => {
     const page = await open({ card: 'site', source: 'camera' });

@@ -2,7 +2,7 @@ import { formatPairCode } from '../../pair/protocol';
 import { MARKET_ENABLED } from '../storeBuild';
 import { useState } from 'react';
 import { IS_EXTENSION } from '../extension';
-import { PairButtons, PairWarning } from './PairWarning';
+import { PairButtons, PairTick, PairWarning } from './PairWarning';
 import { cliHereWords, pairWords, type PairFrom } from './pairWords';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { isPairableAgent } from '../agents/agentAccounts';
@@ -39,6 +39,7 @@ export const CliPairConfirm = ({
   // UK gate (region/region.ts): a restricted visitor's CLI never gets the Buy tokens scope.
   const market = useMarketAllowed();
   const [send, setSend] = useState(false);
+  const [ticked, setTicked] = useState(false);
   const [days, setDays] = useState(7);
   // Minting works on any account (e.g. the owner's main one), within the limits set here.
   const [mint, setMint] = useState(!agent);
@@ -83,7 +84,7 @@ export const CliPairConfirm = ({
     <button
       type="button"
       onClick={() => set(!on)}
-      className="flex w-full items-center gap-3 rounded-xl px-3 py-1.5 text-left border-0"
+      className="flex w-full items-center gap-3 rounded-xl px-3 py-1 text-left border-0"
       style={{ background: PANEL }}
     >
       <span
@@ -124,7 +125,7 @@ export const CliPairConfirm = ({
           </span>
           ?
         </p>
-        <div className="mt-2 flex w-full flex-col gap-1.5">
+        <div className="mt-1.5 flex w-full flex-col gap-1">
           {agent &&
             MARKET_ENABLED &&
             market &&
@@ -146,7 +147,7 @@ export const CliPairConfirm = ({
                 {numberField('Most to spend (USD)', maxUsd, setMaxUsd, MAX_MINT_USD, 0.5, '$')}
               </div>
               <p className="mb-0 mt-1.5 text-[13px] font-semibold" style={{ color: GOLD }}>
-                {describeMintLimits(limits)}, fees included
+                {describeMintLimits(limits)} Fees included.
               </p>
             </div>
           )}
@@ -175,10 +176,11 @@ export const CliPairConfirm = ({
         </div>
       </div>
       <div className="pt-2" style={{ paddingBottom: 'max(env(safe-area-inset-bottom), 12px)' }}>
+        {words.tick && <PairTick label={words.tick} on={ticked} onChange={setTicked} />}
         <PairButtons
           words={words}
           onStop={onCancel}
-          disabled={!canPair || !id}
+          disabled={!canPair || !id || (!!words.tick && !ticked)}
           onYes={() =>
             onConnect(
               makeGrant(id!, account?.name || 'Agent account', scopes, days, Date.now(), mint ? limits : undefined),
