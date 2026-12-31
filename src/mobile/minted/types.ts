@@ -16,7 +16,7 @@ export type SourceId = 'private' | 'public' | 'sheets' | 'documents';
 
 /**
  * Who can read it:
- *   private    the title, the content and whose it is are all hidden
+ *   private    the title and the content are hidden, and the record itself names nobody (a public reveal post does)
  *   encrypted  the title and the content are hidden, but the record names this wallet's public ID
  *   public     anyone can read it
  */

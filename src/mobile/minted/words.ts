@@ -32,7 +32,7 @@ export const SEEN_MEANS: { seen: Seen; label: string; means: string }[] = [
   {
     seen: 'private',
     label: 'Encrypted',
-    means: 'On chain, encrypted. Only your wallet can open this copy, and nothing says whose it is.',
+    means: 'On chain, encrypted. Only your wallet can open this copy.',
   },
   {
     seen: 'encrypted',
@@ -96,7 +96,7 @@ export const PUBLIC_VIEW: { id: string; title: string; hidden: string; shows: st
   {
     id: 'private',
     title: 'Private photos, music, video and files',
-    hidden: 'The name, the file, what sort of file it is, and whose it is.',
+    hidden: 'The name, the file, and what sort of file it is.',
     shows: 'That something was minted here, when, and roughly how big it is.',
   },
   ...(STORE_BUILD

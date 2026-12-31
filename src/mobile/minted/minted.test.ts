@@ -609,6 +609,12 @@ describe('words', () => {
   test('a document is never called private: its record names the wallet', () => {
     const doc = { seen: 'encrypted', kind: 'document' } as MintedItem;
     expect(seenLabel(doc)).toBe('Encrypted, ID shown');
+    // A reveal post is signed and names the encrypted copy, so neither text may say its owner can't be known.
+    for (const text of [
+      SEEN_MEANS.find((s) => s.seen === 'private')?.means,
+      PUBLIC_VIEW.find((v) => v.id === 'private')?.hidden,
+    ])
+      expect(text).not.toMatch(/whose/i);
     expect(SEEN_MEANS.find((s) => s.seen === 'encrypted')?.means).toContain("your wallet's public ID shows");
     expect(renderToStaticMarkup(createElement(PublicView))).toContain('public ID shows next to it');
     expect(PUBLIC_VIEW.find((v) => v.id === 'documents')?.shows).toContain("wallet's public ID");
