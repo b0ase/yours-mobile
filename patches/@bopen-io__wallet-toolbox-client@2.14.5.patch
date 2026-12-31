@@ -1,5 +1,5 @@
 diff --git a/out/index.client.cjs b/out/index.client.cjs
-index af2c513..10f1310 100644
+index af2c513..bca5e30 100644
 --- a/out/index.client.cjs
 +++ b/out/index.client.cjs
 @@ -1411,6 +1411,88 @@ var ScriptTemplateBRC29 = class {
@@ -339,25 +339,38 @@ index af2c513..10f1310 100644
  	dbName;
  	db;
  	managedChangeDefaultsMigrated = false;
-@@ -20107,7 +20329,7 @@ var StorageIdb = class extends StorageProvider {
+@@ -20086,6 +20308,7 @@ var StorageIdb = class extends StorageProvider {
+ 		if (trx != null) return trx;
+ 		else {
+ 			if (this.db == null) throw new Error("not initialized");
++			if (this.bwxLetGo) throw new WERR_INVALID_OPERATION(bwxNewerDatabaseMessage); /* bwx: a newer app took it over */
+ 			const trx = this.db.transaction(stores.length > 0 ? stores : this.allStores, mode);
+ 			this.whenLastAccess = /* @__PURE__ */ new Date();
+ 			return trx;
+@@ -20107,7 +20330,7 @@ var StorageIdb = class extends StorageProvider {
  	async initDB(storageName, storageIdentityKey) {
  		const chain = this.chain;
  		const maxOutputScript = 1024;
 -		return await (0, idb.openDB)(this.dbName, 6, { upgrade(db, _oldVersion, _newVersion, transaction) {
-+		return await bwxOpenWalletDb(this.dbName, (db, _oldVersion, _newVersion, transaction) => {
++		const opened = await bwxOpenWalletDb(this.dbName, (db, _oldVersion, _newVersion, transaction) => {
  			upgradeAllStoresV1(db);
  			upgradeActionBatchStoresV2(db);
  			const transactions = transaction.objectStore("transactions");
-@@ -20135,7 +20357,7 @@ var StorageIdb = class extends StorageProvider {
+@@ -20135,7 +20358,12 @@ var StorageIdb = class extends StorageProvider {
  				};
  				settings.put(s);
  			}
 -		} });
 +		});
++		this.bwxLetGo = false;
++		opened.addEventListener("versionchange", (event) => {
++			if (event.newVersion !== null) this.bwxLetGo = true;
++		});
++		return opened;
  	}
  	async migrateManagedChangeDefaults(db) {
  		if (this.managedChangeDefaultsMigrated) return;
-@@ -20203,7 +20425,7 @@ var StorageIdb = class extends StorageProvider {
+@@ -20203,7 +20431,7 @@ var StorageIdb = class extends StorageProvider {
  			const reservationStore = dbTrx.objectStore("action_batch_outputs");
  			if (reservationStore.get == null) throw new WERR_INTERNAL("IndexedDB action_batch_outputs store does not support get");
  			const outputs = [];
@@ -366,7 +379,7 @@ index af2c513..10f1310 100644
  			const output = selectCanonicalChange(outputs, targetSatoshis, exactSatoshis);
  			if (output != null) {
  				await this.updateOutput(output.outputId, {
-@@ -38451,10 +38673,19 @@ var Monitor = class Monitor {
+@@ -38451,10 +38679,19 @@ var Monitor = class Monitor {
  	async runOnce() {
  		await this.ensureEventSubscriptions();
  		await this.setupTasksOnce();
@@ -387,7 +400,7 @@ index af2c513..10f1310 100644
  	* Best-effort attempt to (re)register the optional Chaintracks header/reorg
  	* push subscriptions ahead of this scheduler tick.
  	*
-@@ -38514,6 +38745,7 @@ var Monitor = class Monitor {
+@@ -38514,6 +38751,7 @@ var Monitor = class Monitor {
  		const tasks = [];
  		const now = Date.now();
  		for (const task of this._tasks) try {
@@ -395,7 +408,7 @@ index af2c513..10f1310 100644
  			if (task.trigger(now).run) tasks.push(task);
  		} catch (error_) {
  			await this.logTaskError(task, "trigger", "error0", error_);
-@@ -38522,7 +38754,7 @@ var Monitor = class Monitor {
+@@ -38522,7 +38760,7 @@ var Monitor = class Monitor {
  	}
  	async runScheduledTask(task) {
  		try {
@@ -404,7 +417,7 @@ index af2c513..10f1310 100644
  			const log = await task.runTask();
  			if (log.length === 0) return;
  			const details = task.name === "MonitorCallHistory" ? "..." : safeDiagnostic(log, 1024);
-@@ -38567,6 +38799,13 @@ var Monitor = class Monitor {
+@@ -38567,6 +38805,13 @@ var Monitor = class Monitor {
  	async logEvent(event, details) {
  		if (typeof event !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/.test(event)) throw new WERR_INVALID_PARAMETER("event", "a bounded control-free monitor event name");
  		const boundedDetails = details == null ? void 0 : safeDiagnostic(details, 8192);
@@ -419,7 +432,7 @@ index af2c513..10f1310 100644
  			await sp.insertMonitorEvent({
  				created_at: /* @__PURE__ */ new Date(),
 diff --git a/out/index.client.mjs b/out/index.client.mjs
-index 5d9233e..2955567 100644
+index 5d9233e..fc34a7f 100644
 --- a/out/index.client.mjs
 +++ b/out/index.client.mjs
 @@ -1,7 +1,7 @@
@@ -768,25 +781,38 @@ index 5d9233e..2955567 100644
  	dbName;
  	db;
  	managedChangeDefaultsMigrated = false;
-@@ -20072,7 +20294,7 @@ var StorageIdb = class extends StorageProvider {
+@@ -20051,6 +20273,7 @@ var StorageIdb = class extends StorageProvider {
+ 		if (trx != null) return trx;
+ 		else {
+ 			if (this.db == null) throw new Error("not initialized");
++			if (this.bwxLetGo) throw new WERR_INVALID_OPERATION(bwxNewerDatabaseMessage); /* bwx: a newer app took it over */
+ 			const trx = this.db.transaction(stores.length > 0 ? stores : this.allStores, mode);
+ 			this.whenLastAccess = /* @__PURE__ */ new Date();
+ 			return trx;
+@@ -20072,7 +20295,7 @@ var StorageIdb = class extends StorageProvider {
  	async initDB(storageName, storageIdentityKey) {
  		const chain = this.chain;
  		const maxOutputScript = 1024;
 -		return await openDB(this.dbName, 6, { upgrade(db, _oldVersion, _newVersion, transaction) {
-+		return await bwxOpenWalletDb(this.dbName, (db, _oldVersion, _newVersion, transaction) => {
++		const opened = await bwxOpenWalletDb(this.dbName, (db, _oldVersion, _newVersion, transaction) => {
  			upgradeAllStoresV1(db);
  			upgradeActionBatchStoresV2(db);
  			const transactions = transaction.objectStore("transactions");
-@@ -20100,7 +20322,7 @@ var StorageIdb = class extends StorageProvider {
+@@ -20100,7 +20323,12 @@ var StorageIdb = class extends StorageProvider {
  				};
  				settings.put(s);
  			}
 -		} });
 +		});
++		this.bwxLetGo = false;
++		opened.addEventListener("versionchange", (event) => {
++			if (event.newVersion !== null) this.bwxLetGo = true;
++		});
++		return opened;
  	}
  	async migrateManagedChangeDefaults(db) {
  		if (this.managedChangeDefaultsMigrated) return;
-@@ -20168,7 +20390,7 @@ var StorageIdb = class extends StorageProvider {
+@@ -20168,7 +20396,7 @@ var StorageIdb = class extends StorageProvider {
  			const reservationStore = dbTrx.objectStore("action_batch_outputs");
  			if (reservationStore.get == null) throw new WERR_INTERNAL("IndexedDB action_batch_outputs store does not support get");
  			const outputs = [];
@@ -795,7 +821,7 @@ index 5d9233e..2955567 100644
  			const output = selectCanonicalChange(outputs, targetSatoshis, exactSatoshis);
  			if (output != null) {
  				await this.updateOutput(output.outputId, {
-@@ -38416,10 +38638,19 @@ var Monitor = class Monitor {
+@@ -38416,10 +38644,19 @@ var Monitor = class Monitor {
  	async runOnce() {
  		await this.ensureEventSubscriptions();
  		await this.setupTasksOnce();
@@ -816,7 +842,7 @@ index 5d9233e..2955567 100644
  	* Best-effort attempt to (re)register the optional Chaintracks header/reorg
  	* push subscriptions ahead of this scheduler tick.
  	*
-@@ -38479,6 +38710,7 @@ var Monitor = class Monitor {
+@@ -38479,6 +38716,7 @@ var Monitor = class Monitor {
  		const tasks = [];
  		const now = Date.now();
  		for (const task of this._tasks) try {
@@ -824,7 +850,7 @@ index 5d9233e..2955567 100644
  			if (task.trigger(now).run) tasks.push(task);
  		} catch (error_) {
  			await this.logTaskError(task, "trigger", "error0", error_);
-@@ -38487,7 +38719,7 @@ var Monitor = class Monitor {
+@@ -38487,7 +38725,7 @@ var Monitor = class Monitor {
  	}
  	async runScheduledTask(task) {
  		try {
@@ -833,7 +859,7 @@ index 5d9233e..2955567 100644
  			const log = await task.runTask();
  			if (log.length === 0) return;
  			const details = task.name === "MonitorCallHistory" ? "..." : safeDiagnostic(log, 1024);
-@@ -38532,6 +38764,13 @@ var Monitor = class Monitor {
+@@ -38532,6 +38770,13 @@ var Monitor = class Monitor {
  	async logEvent(event, details) {
  		if (typeof event !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/.test(event)) throw new WERR_INVALID_PARAMETER("event", "a bounded control-free monitor event name");
  		const boundedDetails = details == null ? void 0 : safeDiagnostic(details, 8192);

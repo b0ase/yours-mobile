@@ -15,9 +15,10 @@ import {
   RAW_HASH_REFUSAL,
   refusalCode,
   RESERVED_PROTOCOL_CODE,
+  RESERVED_REFUSAL,
   reservedProtocolRefusal,
   isReservedProtocol,
-  LEVEL_SPECIFIC,
+  OPEN_AT_LEVEL,
   revokeReservedProtocolGrants,
   withoutReservedProtocols,
 } from './reservedProtocols';
@@ -104,18 +105,33 @@ describe('reserved protocols (audit C1)', () => {
     for (const s of ['one\u017fat', 'one-sat', 'onesat\u200b']) expect(() => key(0, s)).toThrow();
   });
 
-  test("our names are refused at every level; only BRC-77's 'message signing' keeps to its own", () => {
+  test("our names are refused at every level; apps may only ask for BRC-77's 'message signing' at level 2", () => {
+    expect(OPEN_AT_LEVEL).toEqual([2, 'message signing']);
     for (const [, name] of RESERVED_PROTOCOLS)
       for (const level of [0, 1, 2])
         expect([name, level, isReservedProtocol([level, name])]).toEqual([
           name,
           level,
-          name !== LEVEL_SPECIFIC || level === 1,
+          !(name === 'message signing' && level === 2),
         ]);
-    expect(RESERVED_PROTOCOLS.filter((p) => p[1] === LEVEL_SPECIFIC)).toEqual([[1, LEVEL_SPECIFIC]]);
+    // …on the calls themselves, not only in what may be granted.
+    for (const [, name] of RESERVED_PROTOCOLS)
+      for (const level of [0, 1, 2])
+        for (const method of METHODS) {
+          const refusal = reservedProtocolRefusal(method, { protocolID: [level, name], keyID: '1', data: [1] });
+          const open = name === 'message signing' && level === 2;
+          expect([name, level, method, refusal]).toEqual([
+            name,
+            level,
+            method,
+            open ? null : `${RESERVED_REFUSAL}: "${name}"`,
+          ]);
+        }
+    for (const s of ['message signing', ' Message Signing ', 'MESSAGE SIGNING'])
+      expect([0, 1, 2].map((l) => isReservedProtocol([l, s]))).toEqual([true, true, false]);
     // No name apps may use is one of ours at another level.
     const ours = new Set(RESERVED_PROTOCOLS.map((p) => p[1]));
-    expect(EXTERNAL_OK.filter((p) => ours.has(p[1]))).toEqual([]);
+    expect(EXTERNAL_OK.filter((p) => ours.has(p[1])).map(([l, n]) => [l, n])).toEqual([[...OPEN_AT_LEVEL]]);
     for (const [level, name] of EXTERNAL_OK) expect([name, isReservedProtocol([level, name])]).toEqual([name, false]);
   });
 

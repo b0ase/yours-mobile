@@ -46,15 +46,15 @@ export const protocolHash = (p: Protocol): number => {
 const RAW_HASH_REFUSED = new Set(NO_RAW_HASH.map(key));
 
 /**
- * Reserved at its own level only. BRC-77 signs messages under this name at level 2, a public standard any app
- * may ask for (on a sheet each time); the wallet's identity signatures use the same name at level 1.
+ * The one use of a reserved name apps may ask for: BRC-77 signs messages under this name at level 2, a public standard,
+ * on a sheet each time. The wallet's identity signatures use it at level 1, and every app shares
+ * the keys of level 0.
  */
-export const LEVEL_SPECIFIC = 'message signing';
+export const OPEN_AT_LEVEL: Protocol = [2, 'message signing'];
 const LEVELS = [0, 1, 2] as const;
 /** One of the wallet's own names, whichever level it is asked at (the level is part of the key, not of whose it is). */
 const isReservedName = (p: Protocol): boolean =>
-  RESERVED_HASHES.has(protocolHash(p)) ||
-  (p[1].trim().toLowerCase() !== LEVEL_SPECIFIC && LEVELS.some((l) => RESERVED_HASHES.has(protocolHash([l, p[1]]))));
+  key(p) !== key(OPEN_AT_LEVEL) && [p[0], ...LEVELS].some((l) => RESERVED_HASHES.has(protocolHash([l, p[1]])));
 
 const asProtocol = (p: unknown): Protocol | null =>
   Array.isArray(p) && p.length === 2 && typeof p[0] === 'number' && typeof p[1] === 'string' ? [p[0], p[1]] : null;
@@ -146,7 +146,7 @@ export const reservedProtocolRefusal = (method: string, args: unknown): string |
   if (a.protocolID === undefined || a.protocolID === null) return null;
   const p = asProtocol(a.protocolID);
   if (!p) return 'Invalid protocolID';
-  if (isAdminProtocolName(p[1]) || RESERVED_HASHES.has(protocolHash(p))) return `${RESERVED_REFUSAL}: "${p[1]}"`;
+  if (isReservedProtocol(p)) return `${RESERVED_REFUSAL}: "${p[1]}"`;
   // A module's keys: only createSignature under the exact name the toolbox hands to the module (which checks it), and
   // the module probe (answered without a key). Every other way in, any case or spacing, is refused (G2, review 16 F3).
   if (modulesKeys(p[1]) && !isModuleProbe(method, args)) {

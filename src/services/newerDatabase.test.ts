@@ -11,7 +11,7 @@ import { join, relative } from 'node:path';
 import { PrivateKey } from '@bsv/sdk';
 import { StorageIdb, StorageProvider } from '@bsv/wallet-toolbox-client';
 import { openDB, type IDBPTransaction } from 'idb';
-import { databaseIsNewer, isNewerDatabase, NEWER_DATABASE_MESSAGE } from './newerDatabase';
+import { isNewerDatabase, NEWER_DATABASE_MESSAGE, newerDatabaseHere } from './newerDatabase';
 
 const DB = 'wallet-toolbox-mainnet';
 const ME = PrivateKey.fromHex('22'.repeat(32)).toPublicKey().toString();
@@ -139,6 +139,8 @@ describe('the wallet database', () => {
     const newer = await openDB(DB, 8, { blocked: () => void (blocked = true) });
     expect([newer.version, blocked]).toEqual([8, false]);
     newer.close();
+    // The next call says what to do, not that a connection is closing.
+    expect(isNewerDatabase(await s.findUsers({ partial: {} }).catch((e: unknown) => e))).toBe(true);
     await s.destroy();
   });
 
@@ -240,18 +242,33 @@ describe('the wallet database', () => {
   });
 });
 
-test('the lock screen offers no removal when the database is newer; otherwise it warns as usual', async () => {
-  const say = (r: unknown) => ({ sendMessage: async () => r });
-  expect(await databaseIsNewer(say({ success: true, data: { newer: true } }))).toBe(true);
-  for (const r of [{ data: { newer: false } }, { success: false }, undefined, { data: { newer: 'yes' } }])
-    expect(await databaseIsNewer(say(r))).toBe(false);
-  expect(await databaseIsNewer({ sendMessage: () => Promise.reject(new Error('gone')) })).toBe(false);
-  expect(await databaseIsNewer({ sendMessage: () => new Promise(() => undefined) }, 5)).toBe(false);
-  const screen = readFileSync(join(import.meta.dir, '../mobile/forgot/ForgotPassword.tsx'), 'utf8');
-  const asked = screen.indexOf('await databaseIsNewer(chrome.runtime)');
-  expect(asked).toBeGreaterThan(0);
-  expect(screen.indexOf("'Remove and restore'")).toBeGreaterThan(asked);
-  expect(screen.indexOf('wipeLocalWallet({')).toBeGreaterThan(asked);
+describe('has a newer app used any wallet database here?', () => {
+  const idb = (...names: string[]) => ({ databases: async () => names.map((name) => ({ name, version: 6 })) });
+  const say = (answers: Record<string, boolean | undefined>) => async (name: string) => answers[name];
+  const A = 'wallet-toolbox-mainnet';
+  const B = 'wallet-toolbox-testnet';
+  test('every one is looked at, and one newer is enough', async () => {
+    expect(await newerDatabaseHere({ idb: idb(A, B), isNewer: say({ [A]: false, [B]: true }) })).toBe('yes');
+    expect(await newerDatabaseHere({ idb: idb(A, B), isNewer: say({ [A]: undefined, [B]: true }) })).toBe('yes');
+    expect(await newerDatabaseHere({ idb: idb(A, B), isNewer: say({ [A]: false, [B]: false }) })).toBe('no');
+    expect(await newerDatabaseHere({ idb: idb('blockHeaders', 'txos-1'), isNewer: async () => true })).toBe('no');
+  });
+  test("couldn't tell is never 'no'", async () => {
+    expect(await newerDatabaseHere({ idb: idb(A, B), isNewer: say({ [A]: false }) })).toBe('unknown');
+    expect(await newerDatabaseHere({ idb: idb(A), isNewer: () => Promise.reject(new Error('gone')) })).toBe('unknown');
+    expect(await newerDatabaseHere({ idb: idb(A), isNewer: () => new Promise(() => undefined), ms: 5 })).toBe(
+      'unknown',
+    );
+    expect(await newerDatabaseHere({ idb: {} })).toBe('unknown');
+    expect(await newerDatabaseHere({ idb: { databases: () => new Promise(() => undefined) }, ms: 5 })).toBe('unknown');
+  });
+  test('with the real library', async () => {
+    expect(await newerDatabaseHere()).toBe('no');
+    await makeWallet();
+    expect(await newerDatabaseHere()).toBe('no');
+    await raise(8);
+    expect(await newerDatabaseHere()).toBe('yes');
+  });
 });
 
 test('only a newer database reads as one', () => {
