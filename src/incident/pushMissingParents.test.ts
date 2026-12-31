@@ -18,13 +18,13 @@
  * guard is installed as initWallet installs it, with no store registered (the phone's state on 7 Nov). No keys.
  */
 import 'fake-indexeddb/auto';
-import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { PrivateKey, Random, Utils } from '@bsv/sdk';
 import { StorageIdb, StorageProvider, WalletStorageManager } from '@bsv/wallet-toolbox-client';
 import * as IS from '../services/inboundSync';
 import { installFastFakeIdb } from '../testing/fastFakeIdb';
 import { createInFlight, makeBackupPush } from '../services/pushView';
-import { confirmed, inHurry, mergedVersions, passKeyOf } from '../services/pushLate';
+import { _setLateSliceRows, confirmed, inHurry, mergedVersions, passKeyOf, SLICE_ROWS } from '../services/pushLate';
 import { _forgetPushMemory, _resetPushPasses, addMissingParents, type ParentStore } from '../services/pushParents';
 
 const READER = Symbol.for('bwx.inboundSync.reader');
@@ -218,7 +218,12 @@ beforeAll(async () => {
 beforeEach(async () => {
   await _resetPushPasses();
 });
+afterEach(() => _setLateSliceRows());
 afterAll(() => IS._resetInboundVerifiers());
+
+test('the app sends old rows 400 at a time (the big-wallet case below uses a smaller slice)', () => {
+  expect(SLICE_ROWS).toBe(400);
+});
 
 describe('a push page carries the rows its own are filed under', () => {
   test('(a) coins of pulled transactions: refused without their parents, filed with them', async () => {
@@ -1244,9 +1249,14 @@ describe('rows the backup’s cursor has passed (services/pushLate.ts, three-dev
       expect((await serverCoin(w, lost, 1)).spendable).toBe(true); // the one it lacked
     });
 
-    test('a wallet of 20,000 rows: a page a push, a payment between any two, and on from there after a relaunch', async () => {
+    test('a big wallet, many slices of it stranded: a page a push, a payment between any two, and on from there after a relaunch', async () => {
+      // 500 payments of 4 coins (2,500 rows), 150 of them stranded, and a slice of 40 rows. It was 20,000 rows, 1,500
+      // stranded and the app's 400: the same four slices, but 20 s of fake-indexeddb paging (the toolbox walks every row
+      // before a page's offset). Every row not stranded (2,350) is still far more than any push may send.
+      const SLICE = 40;
+      _setLateSliceRows(SLICE);
       const w = await world();
-      // 4,000 payments of 4 coins, three of them spent: all pushed as released, some coins then spent past the cursor.
+      // Payments of 4 coins: all pushed as released, then a coin of some of them spent past the cursor.
       const db = (w.phone as unknown as { db: IDBDatabase & { transaction: (...a: unknown[]) => never } }).db;
       const fill = async (table: string, rows: Row[]) => {
         const t = db.transaction([table], 'readwrite') as unknown as {
@@ -1257,7 +1267,7 @@ describe('rows the backup’s cursor has passed (services/pushLate.ts, three-dev
         await t.done;
       };
       const at = later(-600);
-      const txs = Array.from({ length: 4_000 }, (_, i) => txRow(w.pu, 1_000 + i, hex(), at, { status: 'completed' }));
+      const txs = Array.from({ length: 500 }, (_, i) => txRow(w.pu, 1_000 + i, hex(), at, { status: 'completed' }));
       const coin = (t: Row, v: number, x: Row = {}) =>
         outRow(w.pu, (t.transactionId as number) * 10 + v, t.transactionId as number, t.txid as string, v, at, {
           spendable: true,
@@ -1267,9 +1277,9 @@ describe('rows the backup’s cursor has passed (services/pushLate.ts, three-dev
       await fill(
         'outputs',
         txs.flatMap((t) => [0, 1, 2, 3].map((v) => coin(t, v))),
-      ); // 16,000
+      ); // 2,000
       await w.withoutCarrier(() => aheadBy5(w));
-      const spent = txs.slice(0, 1_500);
+      const spent = txs.slice(0, 150);
       await fill(
         'outputs',
         spent.map((t) => coin(t, 0, { spendable: false, updated_at: new Date() })),
@@ -1291,9 +1301,9 @@ describe('rows the backup’s cursor has passed (services/pushLate.ts, three-dev
         await push();
         // Each push ends by itself: one page of old rows at most, so a payment waits for no more than that.
         const old = rowsSent(w).filter(({ k, r }) => k === 'outputs' && r.spendable === false);
-        expect(old.length).toBeLessThanOrEqual(400);
+        expect(old.length).toBeLessThanOrEqual(SLICE);
         // Nothing the backup already has is sent again.
-        expect(rowsSent(w).length).toBeLessThan(450);
+        expect(rowsSent(w).length).toBeLessThan(SLICE + 50);
         if (pushes === 1) expect(await left()).toBeGreaterThan(0); // spread over the pushes
         if (pushes === 2) _forgetPushMemory(); // the app closes half way, and is opened again
         // A payment now: its own push takes its rows and none of the old ones.

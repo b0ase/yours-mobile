@@ -30,7 +30,9 @@ afterAll(() => {
 });
 
 test('QR → scan → same code → connect → request reaches the wallet and the answer comes back', async () => {
-  const server = http.createServer();
+  // Answers /health as relay/server.mjs does: a refused join makes the phone ask whether the relay is up, and a server
+  // with no request handler left that question hanging until its 4 s timeout.
+  const server = http.createServer((req, res) => void res.writeHead(req.url === '/health' ? 200 : 404).end());
   // The vendored site predates site claims; keep the compatibility path open whatever today's date is.
   const relay = createRelay({ server, legacyUntil: Infinity });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));

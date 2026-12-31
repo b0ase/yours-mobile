@@ -11,7 +11,12 @@ import { actionNetSats, isSelfPay, SELF_PAY_QUERY, type ActionLike } from '../..
 const WOC = 'https://api.whatsonchain.com/v1/bsv/main';
 const PACE_MS = 350;
 
-const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
+/** Tests only: scales every pause below (0 = no wait). The pauses themselves never change. */
+let paceScale = 1;
+export const __setWocPaceForTests = (scale = 1) => {
+  paceScale = scale;
+};
+const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms * paceScale));
 
 export type Progress = { phase: string; done: number; total: number };
 

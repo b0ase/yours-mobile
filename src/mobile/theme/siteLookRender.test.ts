@@ -110,18 +110,31 @@ describe.skipIf(!chromePath())('store edition (yellow card) in every light pack 
   }, 180_000);
   afterAll(() => closeChrome(browser), CLOSE_CHROME_HOOK_MS);
   test('the yellow card keeps its black ink and black chips; the rest of the view reads', async () => {
-    const bad: string[] = [];
-    for (const fx of [
+    const fxs = [
       { theme: ARTECHEX, identityPubKey: KEY, label: 'ArtechEx' },
       ...LIGHT_PACKS.map((pack) => ({ theme: null, identityPubKey: KEY, pack, label: pack })),
-    ]) {
-      const page = await openView(browser as Browser, dir, fx);
+    ];
+    const check = async (b: Pick<Browser, 'newPage'>, fx: (typeof fxs)[number]) => {
+      const page = await openView(b, dir, fx);
       const yellow = await page.evaluate(() => !!document.querySelector('.bw-wcard.is-yellow'));
       const rs = await measure(page, MAIN_VIEW_TARGETS);
       await page.close();
-      if (!yellow) bad.push(`${fx.label}: no yellow card`);
-      bad.push(...failures(rs).map((f) => `${fx.label}: ${f}`));
-    }
-    expect(bad).toEqual([]);
+      return [...(yellow ? [] : [`${fx.label}: no yellow card`]), ...failures(rs).map((f) => `${fx.label}: ${f}`)];
+    };
+    // A few windows, each with a renderer of its own, take the views in turn: Chrome draws them side by side.
+    const WINDOWS = 6;
+    const found: string[][] = [];
+    let next = 0;
+    await Promise.all(
+      Array.from({ length: WINDOWS }, async () => {
+        const own = await (browser as Browser).createBrowserContext();
+        try {
+          for (let i = next++; i < fxs.length; i = next++) found[i] = await check(own, fxs[i]);
+        } finally {
+          await own.close();
+        }
+      }),
+    );
+    expect(found.flat()).toEqual([]);
   }, 300_000);
 });

@@ -39,6 +39,7 @@ import 'fake-indexeddb/auto';
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { inputsOf, SIM_ADMIN, teardownSim, World } from '../testing/twoDeviceSim/world';
 import { rng } from '../testing/twoDeviceSim/chain';
+import { installFastFakeIdb, uninstallFastFakeIdb } from '../testing/fastFakeIdb';
 import { Beef, Script, Transaction } from '@bsv/sdk';
 import { Wallet, WalletPermissionsManager } from '@bsv/wallet-toolbox-client';
 import { NOT_YOURS } from '../services/releaseMarks';
@@ -54,7 +55,9 @@ let current: World | undefined;
 const realFetch = globalThis.fetch;
 const realWarn = console.warn;
 const realLog = console.log;
-beforeAll(() => {
+beforeAll(async () => {
+  // Store lookups that seek, and no scan of every transaction a store ever ran, as on a real IndexedDB.
+  await installFastFakeIdb();
   // Any code path that reaches for the global fetch talks to the current fake chain, never the network.
   globalThis.fetch = ((u: string, i?: RequestInit) =>
     current ? current.chain.fetch(u, i) : Promise.resolve(new Response('', { status: 404 }))) as typeof fetch;
@@ -64,11 +67,12 @@ beforeAll(() => {
     console.log = (...a: unknown[]) => (current ? current.log(...a) : realLog(...a));
   }
 });
-afterAll(() => {
+afterAll(async () => {
   globalThis.fetch = realFetch;
   console.warn = realWarn;
   console.log = realLog;
   teardownSim();
+  await uninstallFastFakeIdb(); // the next file in this process gets fake-indexeddb as it ships
 });
 afterEach(async () => {
   await current?.close();
@@ -815,7 +819,7 @@ describe('two devices, one seed: named cases', () => {
     const w = await threeCoins();
     await w.storePay('B', 20_000);
     await w.receive('A', 33_000);
-    // Counts kept small: autoCoinResync's withRetry backs off on real timers (0.8 s, 1.6 s, 3.2 s).
+    // autoCoinResync's withRetry backs off after each 429 (0.8 s, 1.6 s, 3.2 s): the sim skips the waits, not the retries.
     w.fault('woc', '429', 8);
     w.fault('arc', 'timeout', 3);
     w.fault('txo', '429', 2);
@@ -1079,13 +1083,21 @@ describe('two devices, one seed: named cases', () => {
     },
   );
 
+  const WRITE_AHEAD_BUDGET_MS = 400;
+  const SLOW_PAGE_MS = 500;
   /**
    * A slow backup (each push page waits the next of `delays` before it merges, and merges even when the device gave
    * up), then two payments, the second spending old coins already in the backup. Afterwards the backup must hold every
    * coin either payment spent as spent.
    */
-  async function slowBackupThenTwoPayments(o: { delays: number[]; backlog: number; budgetMs: number }) {
-    const w = (current = await World.open({ seed: 1, writeAheadBudgetMs: o.budgetMs }));
+  async function slowBackupThenTwoPayments(o: { delays: number[]; backlog: number }) {
+    // The app's deadline (8 s) and first-page minimum (2 s), scaled down: a slow page (SLOW_PAGE_MS) still outlasts the
+    // deadline, and the small requests (a few ms here) still have 300 ms before the first page must start.
+    const w = (current = await World.open({
+      seed: 1,
+      writeAheadBudgetMs: WRITE_AHEAD_BUDGET_MS,
+      writeAheadFirstPageMinMs: 100,
+    }));
     for (let i = 0; i < 3; i++) await w.receive('A', 100_000);
     await w.settleAndCheck('after the three coins arrive');
     // A backlog on A that no sync has pushed yet.
@@ -1095,7 +1107,8 @@ describe('two devices, one seed: named cases', () => {
     const p1 = await w.send('A', 42_000);
     const p2 = await w.send('A', 150_000);
     expect(p2.inputs.some((i) => !p1.inputs.includes(i))).toBe(true);
-    await sleep(Math.max(...o.delays) + 500); // anything the backup was still merging has landed
+    expect(w.backupPageDelays).toEqual([]); // the slow pages really were sent during the payments
+    await w.backupMerged(); // anything the backup was still merging has landed
     w.backupPageDelays.length = 0;
     await w.sync('A'); // the ordinary device-sync push
     for (const i of [...p1.inputs, ...p2.inputs]) {
@@ -1114,7 +1127,7 @@ describe('two devices, one seed: named cases', () => {
     '[fix/change-writeahead] a backlog of more than one page and a slow backup, then two payments: the backup ends with every spent coin spent',
     async () => {
       // The first page answers at once, the second takes longer than the payment's deadline.
-      const { pages } = await slowBackupThenTwoPayments({ delays: [0, 4_000], backlog: 20, budgetMs: 3_000 });
+      const { pages } = await slowBackupThenTwoPayments({ delays: [0, SLOW_PAGE_MS], backlog: 20 });
       expect(pages).toBeGreaterThan(2); // the backlog went as more than one data page
     },
   );
@@ -1124,7 +1137,7 @@ describe('two devices, one seed: named cases', () => {
   sim(
     '[fix/change-writeahead] a first page slower than the payment deadline, then a second payment: the backup ends with every spent coin spent',
     async () => {
-      await slowBackupThenTwoPayments({ delays: [4_000], backlog: 0, budgetMs: 3_000 });
+      await slowBackupThenTwoPayments({ delays: [SLOW_PAGE_MS], backlog: 0 });
     },
   );
 

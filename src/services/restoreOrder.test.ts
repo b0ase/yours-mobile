@@ -18,7 +18,12 @@ const ORDINALS = 2950;
 
 type Chain = 'unspent' | 'spent' | 'unclear';
 
-function build(opts: { unclearPlain?: Set<number>; spentPlain?: Set<number>; unknownPlain?: Set<number> }) {
+function build(opts: {
+  unclearPlain?: Set<number>;
+  spentPlain?: Set<number>;
+  unknownPlain?: Set<number>;
+  ordinals?: number;
+}) {
   const sik = `sik-${Math.random()}`;
   const key = PrivateKey.fromRandom();
   const outputs: Record<string, unknown>[] = [];
@@ -29,7 +34,7 @@ function build(opts: { unclearPlain?: Set<number>; spentPlain?: Set<number>; unk
   const plainOps: string[] = [];
   const sleepy = new P2PKH().lock(key.toAddress());
   const t0 = Date.parse('2026-11-19T10:00:00Z');
-  for (let i = 0; i < PLAIN + ORDINALS; i++) {
+  for (let i = 0; i < PLAIN + (opts.ordinals ?? ORDINALS); i++) {
     const plain = i < PLAIN;
     const n = plain ? i : i - PLAIN;
     const tx = new Transaction();
@@ -211,17 +216,21 @@ describe('task 69: after a restore, plain coins first', () => {
   }, 60_000);
 
   test('the tokens-and-names tail still drains: every batch after is ordinals, each checked', async () => {
-    const w = build({});
+    // A tenth of the outputs in batches of a tenth the size: the same 30 batches. Every run ranks every entry still due,
+    // so 3,000 entries in batches of 100 took 2-3 s for the same check.
+    const ordinals = 250;
+    const w = build({ ordinals });
     await load(w);
     const now = w.t0 + 60_000;
     let runs = 0;
     while (runs < 40) {
-      const r = await admitPending(w.store as never, ID, w.verifier, { now: () => now });
+      const r = await admitPending(w.store as never, ID, w.verifier, { now: () => now, limit: 10 });
       runs++;
       if (r.left === 0) break;
     }
-    expect(spendableCount(w, false)).toBe(ORDINALS);
-    expect(runs).toBe(30); // 3,000 / 100, a bounded number of batches
+    expect(spendableCount(w, false)).toBe(ordinals);
+    expect(spendableCount(w, true)).toBe(PLAIN);
+    expect(runs).toBe(30); // 300 / 10, a bounded number of batches
   }, 120_000);
 });
 

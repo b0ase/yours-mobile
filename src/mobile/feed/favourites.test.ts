@@ -1,13 +1,17 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
 import { filterFavourites, isFavourite, loadFavourites, toggleFavourite, type Favourite } from './store';
 import type { FeedPost } from './post';
+import { stubGlobals } from '../../testing/stubGlobals';
 
 const mem = new Map<string, string>();
-(globalThis as { localStorage?: unknown }).localStorage = {
-  getItem: (k: string) => mem.get(k) ?? null,
-  setItem: (k: string, v: string) => void mem.set(k, v),
-  removeItem: (k: string) => void mem.delete(k),
-};
+// Put back when this file ends: bun runs every file in one process.
+stubGlobals({
+  localStorage: {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => void mem.set(k, v),
+    removeItem: (k: string) => void mem.delete(k),
+  },
+});
 
 const post = (txid: string, source: FeedPost['source'], address: string, bapId: string | null = null) =>
   ({ txid, source, author: { address, bapId, name: address } }) as unknown as FeedPost;

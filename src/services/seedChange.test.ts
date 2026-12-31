@@ -3,7 +3,16 @@
  * Local only: random keys, fake network. The full round trip on the real toolbox is in src/incident/seedChange.roundtrip.test.ts.
  */
 import { describe, expect, test } from 'bun:test';
-import { KeyDeriver, LockingScript, P2PKH, PrivateKey, Transaction, UnlockingScript, Utils } from '@bsv/sdk';
+import {
+  CachedKeyDeriver,
+  KeyDeriver,
+  LockingScript,
+  P2PKH,
+  PrivateKey,
+  Transaction,
+  UnlockingScript,
+  Utils,
+} from '@bsv/sdk';
 import { Wallet } from '@bsv/wallet-toolbox-client';
 import { validateBase64String } from '@bsv/sdk/wallet/validationHelpers';
 import { brc29Script } from './recoverByTxid';
@@ -28,7 +37,7 @@ const W = Wallet as unknown as {
 const txid = (n: number) => n.toString(16).padStart(64, '0');
 const kdOf = () => new KeyDeriver(PrivateKey.fromRandom());
 /** The locking script of this wallet's change at vout of a transaction with these inputs. */
-const changeScript = (kd: KeyDeriver, ins: string[], vout: number) =>
+const changeScript = (kd: KeyDeriver | CachedKeyDeriver, ins: string[], vout: number) =>
   LockingScript.fromHex(brc29Script(kd, changeDerivation(kd, ins, vout)!));
 
 describe('deterministic change derivation (toolbox patch)', () => {
@@ -625,7 +634,9 @@ function sim(o: {
   runMs?: number;
 }) {
   let clock = 1_000_000;
-  const kd = new KeyDeriver(PrivateKey.fromRandom());
+  // The SDK's caching key deriver: the same keys, each worked out once. Building a chain and recognising its change ask
+  // for the same ones, and each BRC-42 derivation is milliseconds of CPU.
+  const kd = new CachedKeyDeriver(PrivateKey.fromRandom());
   const someone = new P2PKH().lock(PrivateKey.fromRandom().toAddress());
   const raw = new Map<string, number[]>();
   const spent = new Map<string, string>();
@@ -832,7 +843,8 @@ describe('re-review 07c F1: seed addresses can’t starve coin lookups', () => {
       const kd = new KeyDeriver(PrivateKey.fromRandom());
       const coin = `${txid(42)}.0`;
       const L = lostFrom(kd, coin);
-      const addrs = Array.from({ length: n }, () => PrivateKey.fromRandom().toAddress());
+      // Addresses nobody holds keys for (only their history is read): made from a counter, not 1,200 random keys.
+      const addrs = Array.from({ length: n }, (_, i) => Utils.toBase58Check(Utils.toArray(txid(i).slice(24), 'hex')));
       const claimed: string[] = [];
       const kv = memKV();
       let reads = 0;
@@ -884,7 +896,8 @@ describe('re-review 07c F1: seed addresses can’t starve coin lookups', () => {
   test('realistic: 3000 coins, 33 seed addresses (one busy), a lost chain from a deposit address: found on tap 1', async () => {
     for (const gap of [5_000, 3_600_000]) {
       let clock = 1_000_000;
-      const kd = new KeyDeriver(PrivateKey.fromRandom());
+      // Caching deriver (see sim): 221 transactions examined each ask for the same change key.
+      const kd = new CachedKeyDeriver(PrivateKey.fromRandom());
       const stranger = new P2PKH().lock(PrivateKey.fromRandom().toAddress());
       const raw = new Map<string, number[]>();
       const spent = new Map<string, string>();

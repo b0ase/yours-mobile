@@ -87,6 +87,8 @@ async function basketOf(b: StorageIdb, userId: number) {
   } as never);
 }
 const hex32 = () => Utils.toHex(Random(32));
+/** A stranger's P2PKH script. A random key hash, not a random key: the same script shape without an EC multiply each. */
+const someone = () => new P2PKH().lock(bytes(20));
 
 /**
  * A synthetic wallet in the backup's tables: `outputs` outputs, four per transaction, each transaction mined (a proof and
@@ -104,11 +106,10 @@ async function bigWallet(b: StorageIdb, identityKey: string, outputs: number, un
     tx.addInput({
       sourceTXID: hex32(),
       sourceOutputIndex: 0,
-      unlockingScript: new P2PKH().lock(PrivateKey.fromRandom().toAddress()),
+      unlockingScript: someone(),
       sequence: 0xffffffff,
     });
-    for (let v = 0; v < 4; v++)
-      tx.addOutput({ lockingScript: new P2PKH().lock(PrivateKey.fromRandom().toAddress()), satoshis: 1_000 + v });
+    for (let v = 0; v < 4; v++) tx.addOutput({ lockingScript: someone(), satoshis: 1_000 + v });
     const txid = tx.id('hex');
     const rawTx = tx.toBinary();
     const provenTxId = await b.insertProvenTx({
@@ -177,6 +178,7 @@ async function bigWallet(b: StorageIdb, identityKey: string, outputs: number, un
   return { unspent, txids: new Set(raws.map((r) => r.txid)) };
 }
 
+const BENCH = process.env.BWX_FULLPASS_BENCH === '1';
 type Stats = { pages: number; items: number; jsonBytes: number; binBytes: number; readMs: number };
 const ENTITIES = [
   'provenTxs',
@@ -239,9 +241,12 @@ function backupClient(b: StorageIdb) {
           stats.readMs += Date.now() - t0; // the backup's own read (its store here; wallet.1sat.app in production)
           stats.pages++;
           for (const k of ENTITIES) stats.items += (c[k] as unknown[] | undefined)?.length ?? 0;
-          const s = sizeOf(c);
-          stats.jsonBytes += s.json;
-          stats.binBytes += s.bin;
+          if (BENCH) {
+            // Only the benchmark reports sizes: two JSON passes over every page cost the other tests a tenth of their time.
+            const s = sizeOf(c);
+            stats.jsonBytes += s.json;
+            stats.binBytes += s.bin;
+          }
           return c;
         };
       const v = Reflect.get(t, p, t) as unknown;
@@ -448,10 +453,10 @@ async function latePush(b: StorageIdb, identityKey: string, age: number, sats: n
   tx.addInput({
     sourceTXID: hex32(),
     sourceOutputIndex: 0,
-    unlockingScript: new P2PKH().lock(PrivateKey.fromRandom().toAddress()),
+    unlockingScript: someone(),
     sequence: 0xffffffff,
   });
-  tx.addOutput({ lockingScript: new P2PKH().lock(PrivateKey.fromRandom().toAddress()), satoshis: sats });
+  tx.addOutput({ lockingScript: someone(), satoshis: sats });
   const at = new Date(Date.now() - age);
   const transactionId = await b.insertTransaction({
     userId: user.userId,
@@ -965,10 +970,10 @@ describe('review 23: the push re-sends parents within limits, only to a backup; 
         tx.addInput({
           sourceTXID: hex32(),
           sourceOutputIndex: 0,
-          unlockingScript: new P2PKH().lock(PrivateKey.fromRandom().toAddress()),
+          unlockingScript: someone(),
           sequence: 0xffffffff,
         });
-        tx.addOutput({ lockingScript: new P2PKH().lock(PrivateKey.fromRandom().toAddress()), satoshis: 5_000 });
+        tx.addOutput({ lockingScript: someone(), satoshis: 5_000 });
         const old = new Date(Date.now() - 3_600_000);
         const transactionId = await d.backup.insertTransaction({
           userId: bu.userId,
@@ -1207,7 +1212,7 @@ const cpuNow = () => {
   return (u.user + u.system) / 1_000;
 };
 
-describe.skipIf(process.env.BWX_FULLPASS_BENCH !== '1')('the full re-pull: cost (BWX_FULLPASS_BENCH=1)', () => {
+describe.skipIf(!BENCH)('the full re-pull: cost (BWX_FULLPASS_BENCH=1)', () => {
   for (const n of (process.env.BWX_FULLPASS_SIZES ?? '1000,5000,20000').split(',').map(Number))
     test(
       `rows, bytes and time per full pass at ${n} outputs`,

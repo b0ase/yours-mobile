@@ -120,7 +120,7 @@ export function cardPictureUri(): string {
 }
 
 /** Opens the fixture at the side panel's size with the given theme; resolves once it has painted. */
-export async function openView(browser: Browser, dir: string, fx: Fixture): Promise<Page> {
+export async function openView(browser: Pick<Browser, 'newPage'>, dir: string, fx: Fixture): Promise<Page> {
   const page = await browser.newPage();
   await page.setViewport({ width: 400, height: 860, deviceScaleFactor: 1 });
   await page.evaluateOnNewDocument((f: Fixture) => {

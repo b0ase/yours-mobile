@@ -372,8 +372,11 @@ describe('the list', () => {
 
   test('500 items: listing opens nothing, and only the rows asked for are opened', async () => {
     const w = fixtureWallet();
-    for (let i = 0; i < 250; i++) await w.sheet({ id: newId(), n: 1, at: T + i, title: `Sheet ${i}`, bytes: 50 });
-    for (let i = 0; i < 250; i++) await w.document({ id: newId(), version: 1, at: T + i, title: `Doc ${i}` });
+    // Sealing a title is real encryption and slow, so only the newest 200 rows (listed first) carry one: every row
+    // asked for below is among them, and listing must still open none of them.
+    const titled = (i: number, t: string) => (i >= 150 ? { title: `${t} ${i}` } : {});
+    for (let i = 0; i < 250; i++) await w.sheet({ id: newId(), n: 1, at: T + i, ...titled(i, 'Sheet'), bytes: 50 });
+    for (let i = 0; i < 250; i++) await w.document({ id: newId(), version: 1, at: T + i, ...titled(i, 'Doc') });
     const s = storeFor();
     await s.load(w.wallet, 'me');
     const { items } = s.snapshot('me');
@@ -383,6 +386,7 @@ describe('the list', () => {
     s.want(items.slice(0, 12));
     // Scrolled on before those were done: the ones left behind are not opened.
     s.want(items.slice(100, 112));
+    expect(items.slice(0, 112).every((i) => i.at >= T + 150)).toBe(true); // all titled
     await until(() => items.slice(100, 112).every((i) => s.snapshot('me').details.has(detailKey(i))));
     expect(opened()).toBeLessThanOrEqual(16);
   }, 60_000);

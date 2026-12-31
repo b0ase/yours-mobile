@@ -12,7 +12,7 @@
  * network.
  */
 import 'fake-indexeddb/auto';
-import { describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { Beef, KeyDeriver, MerklePath, P2PKH, PrivateKey, Random, Transaction, Utils } from '@bsv/sdk';
 import { Monitor, StorageIdb, StorageProvider, Wallet, WalletStorageManager } from '@bsv/wallet-toolbox-client';
 import { forceLegacyActionBatch } from '../services/actionBatchMode';
@@ -32,6 +32,7 @@ import {
   ownPaymentOutMessage,
   REFUSED_MAYBE_SENT_MESSAGE,
 } from '../utils/sendErrors';
+import { fastToolboxWaits } from '../test/fastToolboxWaits';
 
 /**
  * Each case drives the real wallet-toolbox end to end (two IndexedDB stores, real signing). On a busy machine (load
@@ -39,6 +40,11 @@ import {
  */
 const E2E_TIMEOUT_MS = 30_000;
 const e2e = (name: string, fn: () => Promise<unknown>) => test(name, fn, E2E_TIMEOUT_MS);
+
+// The toolbox looks three times, a second apart, at a refusal the stack reads "unknown": no need to wait here.
+let realWaits = () => {};
+beforeAll(() => void (realWaits = fastToolboxWaits()));
+afterAll(() => realWaits());
 
 const HEIGHT = 974_050;
 const X = 49_634_148;

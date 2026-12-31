@@ -67,22 +67,29 @@ const Wear = ({ children }: { children: ReactNode }) => {
       return true;
     };
     let tries = 0;
+    let stopped = false;
+    // Looks again after two painted frames: a card's mount effects (the account's accent going on) have run by then.
+    const soon = () => requestAnimationFrame(() => requestAnimationFrame(() => !stopped && tick()));
     const tick = () => {
-      if (!cardUp()) {
-        timer = window.setTimeout(tick, 50);
-        return;
-      }
+      if (!cardUp()) return void soon();
       const want = fx.pack ?? (fx.theme ? 'custom' : null);
       const worn = want === null || (document.documentElement.dataset.bwTheme ?? 'gold') === want;
       if (worn && tries > 0) {
-        w.__READY = true;
+        // Measured once the colours have stopped moving: every transition the new look started has ended (endless
+        // animations aside).
+        const moving = document
+          .getAnimations()
+          .filter((a) => Number.isFinite(Number(a.effect?.getComputedTiming().endTime)));
+        void Promise.all(moving.map((a) => a.finished.catch(() => undefined))).then(() => {
+          if (!stopped) w.__READY = true;
+        });
         return;
       }
       tries++;
-      if (wear()) timer = window.setTimeout(tick, 400);
+      if (wear()) soon();
     };
-    let timer = window.setTimeout(tick, 50);
-    return () => window.clearTimeout(timer);
+    soon();
+    return () => void (stopped = true);
   }, []);
   return <>{children}</>;
 };
@@ -159,6 +166,11 @@ class Catch extends Component<{ children: ReactNode }, { failed: boolean }> {
     return this.state.failed ? null : this.props.children;
   }
 }
+
+// The colours are read where they end up: no transition plays from one look to the next.
+const still = document.createElement('style');
+still.textContent = '*,*::before,*::after{transition:none!important}';
+document.head.append(still);
 
 try {
   createRoot(document.getElementById('root') as HTMLElement).render(

@@ -75,42 +75,39 @@ describe('prioritySync', () => {
     let namesInternalizedAtCoinsReady = -1;
     let namesInternalized = 0;
     const { d, balance } = deps(outs, coinIds);
-    const inner = d.internalize;
-    d.internalize = async (t, b) => {
-      await inner(t, b);
-      if (!coinIds.has(t)) namesInternalized++;
+    // Time is counted in internalizations (one unit each, as wallet storage takes them one at a time), not on a real
+    // clock: 3,000 real 1 ms waits made this test take seconds and swing with machine load.
+    let clock = 0;
+    d.internalize = async (t) => {
+      await Promise.resolve();
+      clock++;
+      if (coinIds.has(t)) balance.sats += 1_000_000;
+      else namesInternalized++;
     };
+    let coinsAt = 0;
     d.onCoinsReady = () => {
+      coinsAt = clock;
       balanceAtCoinsReady = balance.sats;
       namesInternalizedAtCoinsReady = namesInternalized;
     };
-    const t0 = performance.now();
-    let coinsMs = 0;
-    const prev = d.onCoinsReady;
-    d.onCoinsReady = (r) => {
-      coinsMs = performance.now() - t0;
-      prev(r);
-    };
     const r = await prioritySync(d);
-    const totalMs = performance.now() - t0;
+    const total = clock;
     expect(balanceAtCoinsReady).toBe(20 * 1_000_000);
     expect(namesInternalizedAtCoinsReady).toBe(0);
     expect(r.coins.found).toBe(20);
     expect(r.names.total).toBe(3000);
     expect(r.failed).toBe(0);
+    expect(total).toBe(3020);
     // Coins need ~20 internalizations, names ~3000: the balance arrives in a small slice of the run.
-    expect(coinsMs).toBeLessThan(totalMs / 5);
-    // Before: the stock action internalized every transaction one by one in stream order (same 1 ms each).
-    const b0 = performance.now();
-    let oldBalanceMs = 0;
+    expect(coinsAt).toBeLessThan(total / 5);
+    // Before: the stock action internalized every transaction one by one in stream order, so the balance was complete
+    // only once the last coin in the stream was reached.
+    let oldBalanceAt = 0;
     let got = 0;
-    for (const o of outs) {
-      await wait(1);
-      if (coinIds.has(o.outpoint.slice(0, 64)) && ++got === coinIds.size) oldBalanceMs = performance.now() - b0;
-    }
-    // (Printed before as "[timing] before/after"; asserted instead: ~3000 ms one by one against ~30 ms here.)
-    expect(coinsMs).toBeLessThan(oldBalanceMs / 5);
-  }, 60_000);
+    for (const [i, o] of outs.entries())
+      if (coinIds.has(o.outpoint.slice(0, 64)) && ++got === coinIds.size) oldBalanceAt = i + 1;
+    expect(coinsAt).toBeLessThan(oldBalanceAt / 5);
+  });
 
   test('a 429 or timeout on names never blocks the balance', async () => {
     gate.expectRepeated(200, notLoaded('names', 'Request failed: 429|timeout'));

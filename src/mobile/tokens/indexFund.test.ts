@@ -16,6 +16,19 @@ import {
   pickSentIndexFund,
   withFavorite,
 } from './indexFund';
+import { stubGlobals } from '../../testing/stubGlobals';
+
+// `bun test` runs every file in one process, and another file can leave a storage stub without removeItem behind.
+// This file brings its own complete one, so it passes in a full run as well as alone.
+const store = new Map<string, string>();
+stubGlobals({
+  localStorage: {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, v),
+    removeItem: (k: string) => void store.delete(k),
+    clear: () => store.clear(),
+  },
+});
 
 const ID = `${'a'.repeat(64)}_0`;
 const FEE = '1HAeteL7Dk8vXQ3ctVyktyRqrAzgk4LwfU';

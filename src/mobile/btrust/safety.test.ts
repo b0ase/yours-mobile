@@ -21,6 +21,9 @@ const people = async () => {
   return { signers, heirs: signers.map((s, i) => ({ name: `Heir ${i + 1}`, pubKey: s.pubKey })) };
 };
 const family = await people();
+/** Three heirs who are only keys: enough for a stranger's lock, and much quicker to make than wallets. */
+const strangers = () =>
+  [0, 1, 2].map((i) => ({ name: `Heir ${i + 1}`, pubKey: PrivateKey.fromRandom().toPublicKey().toString() }));
 const planFor = async (slot = 0, heirs = family.heirs, h = 1_000_000): Promise<InheritancePlan> => ({
   v: 1,
   ownerPubKey: await keys(ownerKeyID(slot)),
@@ -397,16 +400,21 @@ describe('the owner’s scan', () => {
     const plan = await planFor();
     const lock = lockUp(plan);
     const { tx } = await checkInOnce(lock, plan);
-    const planted = await Promise.all(
-      Array.from({ length: 40 }, async () => lockUp(await planFor(0, (await people()).heirs))),
-    );
+    // Same owner key and dates as the real plan, other heirs.
+    const planted = Array.from({ length: 40 }, () => lockUp({ ...plan, heirs: strangers() }));
     const real = chainOf([lock, tx, ...planted]);
     const slow = chainOf([lock, tx, ...planted], {
       spent: (t, v) => (planted.some((p) => id(p) === t) ? never() : real.spent(t, v)),
     });
+    // 40 strangers' locks that never answer need 40 x askMs, more than the whole readMs: the time runs out, and the
+    // owner's own lock must already have been asked about. A 250 ms budget was too tight on a busy machine (the owner's
+    // own check didn't fit); 1 s holds with every core busy.
+    const askMs = 40;
+    const readMs = 1000;
+    expect(40 * askMs).toBeGreaterThan(readMs);
     const t0 = Date.now();
-    const { locks } = await scanForLocks(keys, slow, { askMs: 60, readMs: 2000 });
-    expect(Date.now() - t0).toBeLessThan(6000);
+    const { locks } = await scanForLocks(keys, slow, { askMs, readMs });
+    expect(Date.now() - t0).toBeLessThan(3 * readMs);
     const own = locks.find((l) => l.txid === id(tx));
     expect([own?.own, own?.spent, own?.unchecked]).toEqual([true, false, undefined]);
     expect(locks.filter((l) => l.unchecked).length).toBe(40);

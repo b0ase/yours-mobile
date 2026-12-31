@@ -3,7 +3,7 @@
  * already running. The open-time pull used to AWAIT the whole admission run, so on the first open after the release a
  * Store payment could fail with "the backup took too long". The pull now only schedules admission (pullThenAdmitSoon,
  * as initWallet wires it). Real StorageIdb x2, WalletStorageManager, the real inbound guard, real admitPending, real
- * createDeviceSync + backupBeforeSend. The chain answers at a fixed pace per call (60 ms, about 1/6 of real time).
+ * createDeviceSync + backupBeforeSend. The chain checks are held until the backup has finished.
  */
 import 'fake-indexeddb/auto';
 import { afterAll, beforeAll, expect, test } from 'bun:test';
@@ -92,12 +92,15 @@ test('a Store payment backup is not held up by the open-time admission run', asy
 
   // This device (the phone), its own store active, pulls on open.
   const phone = await store('f2-phone');
-  const PACE = 60;
+  // The chain checks hang until the backup is done: if the pull still awaited admission, the backup could never finish
+  // inside its limit. Released right after, so admission itself still runs to the end.
+  let releaseChain = () => {};
+  const chainOpen = new Promise<void>((r) => (releaseChain = r));
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
   const verifier = {
     owns: IS.walletOwnership(root),
-    spent: async () => (await sleep(PACE), { state: 'unspent' as const }),
-    txKnown: async () => (await sleep(PACE), 'known' as const),
+    spent: async () => (await chainOpen, { state: 'unspent' as const }),
+    txKnown: async () => (await chainOpen, 'known' as const),
     readRecord: IS.walletRecords(root),
     log: () => undefined,
   };
@@ -123,13 +126,14 @@ test('a Store payment backup is not held up by the open-time admission run', asy
   });
   const opening = sync.syncNow(); // the wallet opens
   await sleep(20);
-  // The person taps Pay in the Store: the backup push must go through first (60 s in the app; here 1.5 s = ~9 s real).
+  // The person taps Pay in the Store: the backup push must go through first (60 s in the app; here 1.5 s).
   const b = await backupBeforeSend({
     deviceActive: () => true,
     backupConfigured: () => true,
     pushNow: () => sync.pushNow(),
     timeoutMs: 1_500,
   });
+  releaseChain();
   await opening;
   expect(b.ok).toBe(true);
   // The held coins are still admitted, just after the pull rather than inside it.
