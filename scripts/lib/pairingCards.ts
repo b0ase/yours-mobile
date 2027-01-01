@@ -118,11 +118,19 @@ export const pairingChecks = async (browser: Browser, failures: string[], opts: 
           const page = await browser.newPage();
           const say = (p: string) => failures.push(`pairing: ${where}: ${p}`);
           try {
-            await page.setViewport({ width: phone.w, height: phone.h, deviceScaleFactor: opts.shots ? 2 : 1, isMobile: true });
+            await page.setViewport({
+              width: phone.w,
+              height: phone.h,
+              deviceScaleFactor: opts.shots ? 2 : 1,
+              isMobile: true,
+            });
             const cdp = await page.createCDPSession();
-            await cdp.send('Emulation.setSafeAreaInsetsOverride' as never, {
-              insets: { top: phone.top, bottom: phone.bottom, left: 0, right: 0 },
-            } as never);
+            await cdp.send(
+              'Emulation.setSafeAreaInsetsOverride' as never,
+              {
+                insets: { top: phone.top, bottom: phone.bottom, left: 0, right: 0 },
+              } as never,
+            );
             await page.evaluateOnNewDocument(
               (p, t) => {
                 (window as unknown as { __SITE_THEME: unknown }).__SITE_THEME = { pair: p };
