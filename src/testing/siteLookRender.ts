@@ -7,8 +7,15 @@
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { Browser, Page } from 'puppeteer';
 import { contrast, rgbToHex } from '../mobile/theme/colour';
+
+/** What is used here of Bun's bundler: no Bun types are installed, and scripts/ is typechecked with this file. */
+declare const Bun: {
+  build(o: object): Promise<{ success: boolean; logs: unknown[]; outputs: { path: string }[] }>;
+};
+const HERE = fileURLToPath(new URL('.', import.meta.url));
 
 const CHROMES = [
   process.env.CHROME_PATH,
@@ -57,12 +64,12 @@ export async function closeChrome(browser: Browser | null): Promise<void> {
 /** `store`: the store edition (bWallet: the yellow card, Apps in the dock), as VITE_STORE_BUILD=1 builds it. */
 /** `entry`: the page to draw, in src/mobile/theme. */
 export async function buildFixture(
-  opts: { store?: boolean; entry?: 'siteLookRender' | 'approvalOff' } = {},
+  opts: { store?: boolean; entry?: 'siteLookRender' | 'approvalOff' | 'pairCards' } = {},
 ): Promise<string> {
   const entry = opts.entry ?? 'siteLookRender';
   const dir = mkdtempSync(join(tmpdir(), 'bw-sitelook-'));
   const built = await Bun.build({
-    entrypoints: [join(import.meta.dir, '..', 'mobile', 'theme', `${entry}.fixture.tsx`)],
+    entrypoints: [join(HERE, '..', 'mobile', 'theme', `${entry}.fixture.tsx`)],
     outdir: dir,
     target: 'browser',
     format: 'esm',
@@ -86,7 +93,7 @@ export async function buildFixture(
   for (const o of js)
     for (const t of readFileSync(o.path, 'utf8').split(/[\s"'`\\]+/)) if (t.length < 80) candidates.add(t);
   const { compile } = await import('@tailwindcss/node');
-  const src = join(import.meta.dir, '..');
+  const src = join(HERE, '..');
   // The app's order: mobile.css (main.ts) before index.css (Tailwind, accent.css, themes.css).
   const compiler = await compile(`@import './mobile/mobile.css';\n@import './index.css';\n`, {
     base: src,
@@ -106,6 +113,8 @@ export type Fixture = {
   theme: Record<string, unknown> | null;
   identityPubKey: string;
   storage?: Record<string, string>;
+  /** pairCards.fixture.tsx: which pairing card. */
+  pair?: Record<string, unknown>;
   /** A bundled pack id painted instead of a site theme. */
   pack?: string;
 };
@@ -120,9 +129,14 @@ export function cardPictureUri(): string {
 }
 
 /** Opens the fixture at the side panel's size with the given theme; resolves once it has painted. */
-export async function openView(browser: Pick<Browser, 'newPage'>, dir: string, fx: Fixture): Promise<Page> {
+export async function openView(
+  browser: Pick<Browser, 'newPage'>,
+  dir: string,
+  fx: Fixture,
+  size: { width: number; height: number; deviceScaleFactor?: number } = { width: 400, height: 860 },
+): Promise<Page> {
   const page = await browser.newPage();
-  await page.setViewport({ width: 400, height: 860, deviceScaleFactor: 1 });
+  await page.setViewport({ deviceScaleFactor: 1, ...size });
   await page.evaluateOnNewDocument((f: Fixture) => {
     (window as unknown as { __SITE_THEME: Fixture }).__SITE_THEME = f;
     try {
@@ -225,7 +239,7 @@ export async function measure(page: Page, targets: Target[]): Promise<Reading[]>
           b += d[i + 2] as number;
         }
         const n = d.length / 4;
-        return [r / n, g / n, b / n];
+        return [r / n, g / n, b / n] as [number, number, number];
       });
     },
     shot,

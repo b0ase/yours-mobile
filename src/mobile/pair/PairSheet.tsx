@@ -1,10 +1,15 @@
 import { useKeepOpen } from '../../services/keepOpen';
 import { formatPairCode } from '../../pair/protocol';
+import { isWholeNumber, pairWords, shownHost, type PairSource, type PairWords } from './pairWords';
+import { fitAt, LAST_LEVEL } from './fit';
+import { FitCard, useFit, useTextScale } from './fitCard';
+import { PairButtons, PairTick, PairWarning } from './PairWarning';
+import { NumberPad } from './NumberPad';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowLeft, Check, Link2, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, Check, Link2 } from 'lucide-react';
 import { useBackClose } from '../backStack';
-import { beginPairing, type PendingPair } from './sessions';
+import { beginPairing, NO_NUMBER_MESSAGE, WRONG_NUMBER_MESSAGE, type PendingPair } from './sessions';
 import { CliPairConfirm } from './CliPairConfirm';
 import { CLI_ORIGIN } from './agentPairing';
 import { IS_EXTENSION } from '../extension';
@@ -18,7 +23,6 @@ import { BPulse } from '../../components/BPulse';
 
 const GOLD = 'var(--bw-accent)';
 const MUTED = '#98A2B3';
-const AMBER = '#F5A524';
 const PANEL = '#17191E';
 
 type Stage =
@@ -26,19 +30,127 @@ type Stage =
   | { k: 'joining' }
   | { k: 'confirm'; p: PendingPair }
   | { k: 'done'; origin: string; proven?: boolean; back?: ReturnPlan; extra?: ReturnExtra; signedIn?: boolean }
-  | { k: 'error'; m: string };
+  | { k: 'error'; m: string; title?: string }
+  /** The person said no number is showing: nothing was signed in, and no button here to scan again. */
+  | { k: 'stopped'; m: string };
+
+/** One card, all of it on screen at once: what yes does, whose site, which name, the code, what the site can do. */
+export function SiteConfirm({
+  p,
+  onStop,
+  onYes,
+}: {
+  p: PendingPair;
+  onStop: () => void;
+  onYes: (p: PendingPair, typed: string) => void;
+}) {
+  const [typed, setTyped] = useState('');
+  const [ticked, setTicked] = useState(false);
+  const words = pairWords(p.from, { phone: Capacitor.isNativePlatform(), signIn: p.signIn, number: p.number });
+  const ready = p.number ? isWholeNumber(typed) : !words.tick || ticked;
+  return (
+    <FitCard
+      what={[p.origin, p.proven, p.code, p.signInAs, p.signIn, p.number, p.from]}
+      className="px-[16px]"
+      footStyle={{ paddingBottom: 'max(env(safe-area-inset-bottom), 12px)' }}
+      foot={(may) => (
+        <>
+          {words.tick && <PairTick label={words.tick} on={ticked} onChange={setTicked} />}
+          <PairButtons
+            words={words}
+            onStop={onStop}
+            onYes={() => onYes(p, typed)}
+            disabled={!ready || !may}
+            yesTestId="pair-yes"
+          />
+        </>
+      )}
+    >
+      <SiteSays p={p} words={words} typed={typed} onType={setTyped} />
+    </FitCard>
+  );
+}
+
+function SiteSays({
+  p,
+  words,
+  typed,
+  onType,
+}: {
+  p: PendingPair;
+  words: PairWords;
+  typed: string;
+  onType: (v: string) => void;
+}) {
+  const fit = useFit();
+  const grey = { color: MUTED, fontSize: fit.px(14, 'small'), marginBottom: 0 };
+  const long = p.code.length > 4;
+  return (
+    <>
+      <PairWarning words={words} />
+      <p className="leading-[1.4]" style={{ ...grey, marginTop: fit.gap(12) }}>
+        {p.signIn ? 'Sign in to' : 'Connect to'}
+        {p.proven ? '' : ' a site that claims to be'}
+      </p>
+      {/* Always the address the relay saw, never the link's. Not proven, it is only what the other side says it is. */}
+      <p
+        className="m-0 w-full break-all font-bold leading-tight text-white"
+        style={{ fontSize: fit.px(20) }}
+        data-testid="pair-claimed-host"
+        data-must=""
+      >
+        {shownHost(new URL(p.origin).host)}
+      </p>
+      {(p.signInAs || p.signIn) && (
+        <p
+          className="w-full break-words leading-[1.4]"
+          style={{ ...grey, marginTop: fit.gap(4) }}
+          data-testid="pair-sign-in-as"
+          data-must=""
+        >
+          as <span className="font-semibold text-white">{p.signInAs || 'this account'}</span>
+        </p>
+      )}
+      {p.number ? (
+        <NumberPad label={words.digits ?? ''} value={typed} onChange={onType} />
+      ) : (
+        <>
+          <p className="leading-[1.4]" style={{ ...grey, marginTop: fit.gap(12) }}>
+            Does the website show this code?
+          </p>
+          <p
+            className={`m-0 whitespace-nowrap font-mono font-bold leading-[1.1] ${long ? 'tracking-[0.15em]' : 'tracking-[0.3em]'}`}
+            style={{ color: GOLD, fontSize: fit.px(long ? 30 : 36) }}
+            data-testid="pair-code"
+            data-must=""
+          >
+            {formatPairCode(p.code)}
+          </p>
+        </>
+      )}
+      {!fit.slim && (
+        <p className="leading-snug" style={{ ...grey, fontSize: fit.px(13, 'small'), marginTop: fit.gap(12) }}>
+          The site can ask for approvals, which you&apos;ll see here. It can&apos;t move anything without your OK.
+        </p>
+      )}
+    </>
+  );
+}
 
 /**
- * "Scan to connect": point the camera at a site's bWallet QR, check the site, compare the 4-digit
- * code, Connect. After that the site's requests appear as normal bWallet approval prompts.
+ * "Scan to connect": point the camera at a site's bWallet QR, read what saying yes does (pairWords.ts), check the site
+ * and the code, Connect. After that the site's requests appear as normal bWallet approval prompts.
  */
 export default function PairSheet({
   onClose,
   initial,
+  source = 'link',
   allowCli = false,
 }: {
   onClose: () => void;
   initial?: string;
+  /** How `initial` got here. Codes read or pasted on this screen say so themselves. */
+  source?: PairSource;
   /** Only screens where the owner chose to pair the CLI (Agents, Settings) may accept a CLI link. */
   allowCli?: boolean;
 }) {
@@ -48,7 +160,10 @@ export default function PairSheet({
   // Extension: a desktop can't scan its own screen, so paste comes first; the webcam is opt-in.
   const [camera, setCamera] = useState(!IS_EXTENSION);
 
+  // Closed while the site was still being checked: its pairing ends as soon as it is known, on both sides.
+  const closed = useRef(false);
   const close = () => {
+    closed.current = true;
     if (stage.k === 'confirm') stage.p.cancel();
     onClose();
   };
@@ -58,10 +173,10 @@ export default function PairSheet({
   const goBack = (back: NonNullable<ReturnPlan>, extra?: ReturnExtra) =>
     void openReturn(back, extra).catch(() => setStage((s) => (s.k === 'done' ? { ...s, back: null } : s)));
 
-  const start = (text: string) => {
+  const start = (text: string, from: PairSource) => {
     setStage({ k: 'joining' });
-    beginPairing(text, { allowCli })
-      .then((p) => setStage({ k: 'confirm', p }))
+    beginPairing(text, { allowCli, source: from })
+      .then((p) => (closed.current ? p.cancel() : setStage({ k: 'confirm', p })))
       .catch((e: unknown) => setStage({ k: 'error', m: e instanceof Error ? e.message : String(e) }));
   };
   // The site closed this QR, or signed in through another pairing meanwhile: the card is stale, so close it. When the
@@ -81,21 +196,83 @@ export default function PairSheet({
     };
   }, [pending]);
   useEffect(() => {
-    if (initial) start(initial);
+    if (initial) start(initial, source);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const noNumber = () => {
+    if (stage.k !== 'confirm') return;
+    stage.p.cancel();
+    setStage({ k: 'stopped', m: NO_NUMBER_MESSAGE });
+  };
+  const connect = (p: PendingPair, typed: string) => {
+    if (p.number && !p.enterNumber(typed))
+      return setStage({ k: 'error', m: p.goneReason() ?? WRONG_NUMBER_MESSAGE, title: 'Nothing was signed in' });
+    // Spend the one-time rid before anything else: a replayed link gets the plain done screen.
+    const back = p.takeReturn();
+    setStage({ k: 'joining' });
+    void p
+      .confirm()
+      .catch(() => null)
+      .then((extra) => {
+        // Nothing was connected (the code expired, or the account changed meanwhile): say why.
+        const why = p.goneReason();
+        if (!extra && why) return setStage({ k: 'error', m: why });
+        setStage({
+          k: 'done',
+          origin: p.origin,
+          proven: p.proven,
+          back,
+          extra: extra ?? undefined,
+          signedIn: p.signIn,
+        });
+        // Phone apps: return on their own once 'ready' is on its way (it is also in the return, for a
+        // browser tab that slept through it). The web wallet needs a tap (popups).
+        if (back && returnPlatform() !== 'web') setTimeout(() => goBack(back, extra ?? undefined), 300);
+      });
+  };
+
+  // The bar above a card is one short line, whatever the text size: the card needs the room.
+  const { scale, probe } = useTextScale();
   return createPortal(
     <div className="fixed inset-0 z-[420] flex flex-col" style={{ background: 'var(--bw-bg)' }}>
-      <div className="flex items-center gap-2 px-2 pb-2" style={{ paddingTop: 'max(env(safe-area-inset-top), 12px)' }}>
-        <button onClick={close} aria-label="Back" className="p-2">
+      {probe}
+      <div
+        className="flex shrink-0 items-center gap-[8px] px-[8px] pb-[6px]"
+        style={{ paddingTop: 'max(env(safe-area-inset-top), 8px)' }}
+      >
+        <button onClick={close} aria-label="Back" className="p-[8px]">
           <ArrowLeft size={20} color="white" />
         </button>
-        <span className="text-[16px] font-bold text-white">
-          {IS_EXTENSION ? 'Connect the CLI / an AI assistant' : 'Connect to a website'}
+        <span
+          className="min-w-0 font-bold leading-tight text-white"
+          style={{ fontSize: fitAt(LAST_LEVEL, scale).px(16) }}
+        >
+          {stage.k === 'confirm' && stage.p.cli
+            ? `Pair the ${APP_NAME} CLI`
+            : IS_EXTENSION
+              ? 'Connect the CLI / an AI assistant'
+              : 'Connect to a website'}
         </span>
       </div>
-      <div className="flex flex-1 flex-col overflow-y-auto px-5 pb-10">
+      {stage.k === 'confirm' && stage.p.cli && (
+        <CliPairConfirm
+          code={stage.p.code}
+          from={stage.p.from}
+          onCancel={close}
+          onConnect={(g) => {
+            void stage.p.confirm(g);
+            setStage({ k: 'done', origin: stage.p.origin });
+          }}
+        />
+      )}
+      {stage.k === 'confirm' && !stage.p.cli && (
+        <SiteConfirm p={stage.p} onStop={stage.p.number ? noNumber : close} onYes={connect} />
+      )}
+      <div
+        className="flex flex-1 flex-col overflow-y-auto px-5 pb-10"
+        style={stage.k === 'confirm' ? { display: 'none' } : undefined}
+      >
         {stage.k === 'scan' && (
           <>
             {IS_EXTENSION && (
@@ -105,7 +282,7 @@ export default function PairSheet({
               </p>
             )}
             {camera ? (
-              <Scanner onCode={start} />
+              <Scanner onCode={(t) => start(t, 'camera')} />
             ) : (
               <button
                 onClick={() => setCamera(true)}
@@ -134,7 +311,7 @@ export default function PairSheet({
               />
               <button
                 disabled={!paste.trim()}
-                onClick={() => start(paste)}
+                onClick={() => start(paste, 'paste')}
                 aria-label="Use pasted link"
                 className="rounded-xl px-3"
                 style={{ background: GOLD, color: '#000', opacity: paste.trim() ? 1 : 0.4 }}
@@ -149,108 +326,6 @@ export default function PairSheet({
           <div className="mt-24 flex flex-col items-center gap-3" style={{ color: MUTED }}>
             <BPulse size={28} />
             Checking the website…
-          </div>
-        )}
-
-        {stage.k === 'confirm' && stage.p.cli && (
-          <CliPairConfirm
-            code={stage.p.code}
-            origin={stage.p.origin}
-            onCancel={close}
-            onConnect={(g) => {
-              stage.p.confirm(g);
-              setStage({ k: 'done', origin: stage.p.origin });
-            }}
-          />
-        )}
-
-        {stage.k === 'confirm' && !stage.p.cli && (
-          <div className="mt-8 flex flex-col items-center text-center">
-            <span
-              className="grid h-14 w-14 place-items-center rounded-2xl"
-              style={{ background: 'rgb(var(--bw-accent-rgb) / 0.12)' }}
-            >
-              <ShieldCheck size={28} color={GOLD} />
-            </span>
-            <p className="mt-5 text-sm" style={{ color: MUTED }}>
-              {stage.p.signIn ? 'Connect your wallet and sign in to' : 'Connect your wallet to'}
-            </p>
-            {stage.p.proven ? (
-              <p className="mt-1 break-all text-xl font-bold text-white">{new URL(stage.p.origin).host}</p>
-            ) : (
-              // Not proven (docs/PAIRING-ORIGIN-PROOF.md): the relay's origin is only what the other side claims.
-              <>
-                <p
-                  className="mt-1 break-all text-xl font-bold"
-                  style={{ color: AMBER }}
-                  data-testid="pair-claimed-host"
-                >
-                  a site that claims to be {new URL(stage.p.origin).host}
-                </p>
-                <p className="mt-2 text-xs" style={{ color: AMBER }}>
-                  {APP_NAME} can&apos;t confirm this. Only connect if you opened the QR code on that site yourself.
-                </p>
-              </>
-            )}
-            {stage.p.signIn && (
-              <p className="mt-2 text-sm" style={{ color: MUTED }} data-testid="pair-sign-in-as">
-                as <span className="font-semibold text-white">{stage.p.signInAs || 'this account'}</span>
-              </p>
-            )}
-            <p className="mt-6 text-sm" style={{ color: MUTED }}>
-              Does the website show this code?
-            </p>
-            <p
-              className={`mt-2 whitespace-nowrap font-mono font-bold ${stage.p.code.length > 4 ? 'text-3xl tracking-[0.15em]' : 'text-4xl tracking-[0.3em]'}`}
-              style={{ color: GOLD }}
-              data-testid="pair-code"
-            >
-              {formatPairCode(stage.p.code)}
-            </p>
-            <p className="mt-6 text-xs" style={{ color: MUTED }}>
-              The site can ask for approvals, which you&apos;ll see here as usual. It can&apos;t move anything without
-              your OK.
-            </p>
-            <div className="mt-8 flex w-full gap-3">
-              <button
-                onClick={close}
-                className="flex-1 rounded-xl py-3 font-semibold text-white"
-                style={{ background: PANEL }}
-              >
-                No
-              </button>
-              <button
-                onClick={() => {
-                  // Spend the one-time rid before anything else: a replayed link gets the plain done screen.
-                  const p = stage.p;
-                  const back = p.takeReturn();
-                  setStage({ k: 'joining' });
-                  void p
-                    .confirm()
-                    .catch(() => null)
-                    .then((extra) => {
-                      // Nothing was connected (the code expired, or the account changed meanwhile): say why.
-                      const why = p.goneReason();
-                      if (!extra && why) return setStage({ k: 'error', m: why });
-                      setStage({
-                        k: 'done',
-                        origin: p.origin,
-                        proven: p.proven,
-                        back,
-                        extra: extra ?? undefined,
-                        signedIn: p.signIn,
-                      });
-                      // Phone apps: return on their own once 'ready' is on its way (it is also in the return, for a
-                      // browser tab that slept through it). The web wallet needs a tap (popups).
-                      if (back && returnPlatform() !== 'web') setTimeout(() => goBack(back, extra ?? undefined), 300);
-                    });
-                }}
-                className="flex-1 rounded-xl py-3 font-bold"
-                style={{ background: GOLD, color: '#000' }}
-              >
-                {stage.p.signIn ? 'Yes, sign in' : 'Yes, connect'}
-              </button>
-            </div>
           </div>
         )}
 
@@ -300,9 +375,23 @@ export default function PairSheet({
           </div>
         )}
 
+        {stage.k === 'stopped' && (
+          <div className="mt-20 flex flex-col items-center text-center" data-testid="pair-stopped">
+            <p className="m-0 text-[20px] font-bold text-white">Stopped. You did the right thing.</p>
+            <p className="mb-0 mt-3 text-[16px] leading-snug text-white">{stage.m}</p>
+            <button
+              onClick={onClose}
+              className="mt-8 w-full rounded-xl py-3 font-bold"
+              style={{ background: GOLD, color: '#000' }}
+            >
+              Done
+            </button>
+          </div>
+        )}
+
         {stage.k === 'error' && (
           <div className="mt-20 flex flex-col items-center text-center">
-            <p className="text-base font-semibold text-white">Couldn&apos;t connect</p>
+            <p className="text-base font-semibold text-white">{stage.title ?? "Couldn't connect"}</p>
             <p className="mt-2 text-sm" style={{ color: MUTED }}>
               {stage.m}
             </p>

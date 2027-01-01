@@ -29,7 +29,7 @@ const MUTED = '#98A2B3';
 const PANEL = '#17191E';
 const SATS = 100_000_000;
 
-type Stage = { k: 'scan' } | { k: 'mine' } | { k: 'result'; s: Scan };
+type Stage = { k: 'scan' } | { k: 'mine' } | { k: 'result'; s: Scan; source: 'camera' | 'paste' };
 
 /**
  * "Scan": one camera sheet for everything bWallet understands (scan/parseScan.ts). Payment codes and
@@ -66,7 +66,7 @@ export default function ScanSheet({
     onClose();
   };
 
-  const onCode = (text: string) => {
+  const onCode = (text: string, source: 'camera' | 'paste') => {
     // A room X invite link (key in its fragment): straight to the Chat claim screen, never shown or kept here.
     if (XINVITES_ENABLED && parseXInviteLink(text)) {
       offerAppLink(text.trim());
@@ -84,7 +84,7 @@ export default function ScanSheet({
     } else if (s.kind === 'join') {
       offerAppLink(s.url);
       onClose();
-    } else setStage({ k: 'result', s });
+    } else setStage({ k: 'result', s, source });
   };
 
   if (OpenHereSheet && stage.k === 'result' && stage.s.kind === 'open') {
@@ -99,7 +99,7 @@ export default function ScanSheet({
   if (stage.k === 'result' && stage.s.kind === 'pair') {
     return (
       <Suspense fallback={null}>
-        <PairSheet initial={stage.s.text} onClose={onClose} />
+        <PairSheet initial={stage.s.text} source={stage.source} onClose={onClose} />
       </Suspense>
     );
   }
@@ -132,7 +132,7 @@ export default function ScanSheet({
       <div className="flex flex-1 flex-col overflow-y-auto px-5 pb-10">
         {stage.k === 'scan' && (
           <>
-            <Scanner onCode={onCode} />
+            <Scanner onCode={(t) => onCode(t, 'camera')} />
             <p className="mt-4 text-center text-sm" style={{ color: MUTED }}>
               Scan a payment code, someone&apos;s bWallet code or a website&apos;s connect code.
             </p>
@@ -147,7 +147,7 @@ export default function ScanSheet({
               />
               <button
                 disabled={!paste.trim()}
-                onClick={() => onCode(paste)}
+                onClick={() => onCode(paste, 'paste')}
                 aria-label="Use pasted code"
                 className="w-11 rounded-xl flex items-center justify-center border-0"
                 style={{ background: GOLD, color: '#000', opacity: paste.trim() ? 1 : 0.4 }}
