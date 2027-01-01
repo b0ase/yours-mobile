@@ -7,8 +7,15 @@
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { Browser, Page } from 'puppeteer';
 import { contrast, rgbToHex } from '../mobile/theme/colour';
+
+/** What is used here of Bun's bundler: no Bun types are installed, and scripts/ is typechecked with this file. */
+declare const Bun: {
+  build(o: object): Promise<{ success: boolean; logs: unknown[]; outputs: { path: string }[] }>;
+};
+const HERE = fileURLToPath(new URL('.', import.meta.url));
 
 const CHROMES = [
   process.env.CHROME_PATH,
@@ -62,7 +69,7 @@ export async function buildFixture(
   const entry = opts.entry ?? 'siteLookRender';
   const dir = mkdtempSync(join(tmpdir(), 'bw-sitelook-'));
   const built = await Bun.build({
-    entrypoints: [join(import.meta.dir, '..', 'mobile', 'theme', `${entry}.fixture.tsx`)],
+    entrypoints: [join(HERE, '..', 'mobile', 'theme', `${entry}.fixture.tsx`)],
     outdir: dir,
     target: 'browser',
     format: 'esm',
@@ -86,7 +93,7 @@ export async function buildFixture(
   for (const o of js)
     for (const t of readFileSync(o.path, 'utf8').split(/[\s"'`\\]+/)) if (t.length < 80) candidates.add(t);
   const { compile } = await import('@tailwindcss/node');
-  const src = join(import.meta.dir, '..');
+  const src = join(HERE, '..');
   // The app's order: mobile.css (main.ts) before index.css (Tailwind, accent.css, themes.css).
   const compiler = await compile(`@import './mobile/mobile.css';\n@import './index.css';\n`, {
     base: src,
@@ -232,7 +239,7 @@ export async function measure(page: Page, targets: Target[]): Promise<Reading[]>
           b += d[i + 2] as number;
         }
         const n = d.length / 4;
-        return [r / n, g / n, b / n];
+        return [r / n, g / n, b / n] as [number, number, number];
       });
     },
     shot,
