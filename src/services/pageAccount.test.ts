@@ -15,6 +15,8 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const extension = (slow = 0) => {
   let open: string | undefined = 'ALICE';
   const paid: string[] = [];
+  /** Called as each payment goes into the wallet, past the first check and before its wait. */
+  let onInside = (_i: number | undefined) => undefined as void;
   const pages = new PagePayments(() => open);
   const walletOf = (account: string) => {
     const pay = async (a: unknown) => {
@@ -24,6 +26,7 @@ const extension = (slow = 0) => {
     // As in initWallet: the check is the innermost wrapper, after every other one's wait.
     const base = guardPagePayments({ createAction: pay, signAction: pay }, { pages, account, ownOriginator: OWN });
     return async (a: unknown, from?: string) => {
+      onInside((a as { i?: number }).i);
       await sleep(slow);
       return (base.createAction as (a: unknown, o?: string) => Promise<unknown>)(a, from);
     };
@@ -65,6 +68,10 @@ const extension = (slow = 0) => {
     asked,
     site: (a: object) => wallet(a, 'https://shop.example'),
     walletNow: () => wallet,
+    /** Runs `then` while payment `i` is inside the wallet, however slow the machine is. */
+    whenInside: (i: number, then: () => void) => {
+      onInside = (now) => (now === i ? then() : undefined);
+    },
     switchTo: (to: string) => {
       const was = open;
       open = to;
@@ -90,10 +97,8 @@ describe('a page pays only as the account it was opened for', () => {
     for (const hears of [true, false]) {
       const x = extension(20);
       const p = x.page(hears);
-      const run = four(p.wallet.createAction);
-      await sleep(35);
-      x.switchTo('BOB');
-      expect(await run).toEqual(['sent', 'refused', 'refused', 'refused']);
+      x.whenInside(2, () => x.switchTo('BOB'));
+      expect(await four(p.wallet.createAction)).toEqual(['sent', 'refused', 'refused', 'refused']);
       expect(x.paid).toEqual(['ALICE pays 1']);
     }
   });
@@ -101,21 +106,20 @@ describe('a page pays only as the account it was opened for', () => {
   test('a payment pressed during the switch, and one waiting inside the wallet when it happens: not signed', async () => {
     const x = extension(30);
     const p = x.page(false);
-    const waiting = four(p.wallet.createAction);
-    await sleep(10); // part 1 is past the first check, in the wallet of the account about to be closed
-    x.switchTo('BOB');
-    expect(await waiting).toEqual(['refused', 'refused', 'refused', 'refused']);
+    // Part 1 is past the first check, in the wallet of the account about to be closed.
+    x.whenInside(1, () => x.switchTo('BOB'));
+    expect(await four(p.wallet.createAction)).toEqual(['refused', 'refused', 'refused', 'refused']);
     expect(x.paid).toEqual([]);
   });
 
   test('there and back in the middle: no gap, the page stops for good', async () => {
     const x = extension(20);
     const p = x.page();
-    const run = four(p.wallet.createAction);
-    await sleep(35);
-    x.switchTo('BOB');
-    x.switchTo('ALICE');
-    const got = await run;
+    x.whenInside(2, () => {
+      x.switchTo('BOB');
+      x.switchTo('ALICE');
+    });
+    const got = await four(p.wallet.createAction);
     expect(got.indexOf('refused')).toBeGreaterThan(0);
     expect(got.slice(got.indexOf('refused'))).not.toContain('sent');
   });
