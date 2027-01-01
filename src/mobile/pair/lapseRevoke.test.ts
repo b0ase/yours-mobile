@@ -248,3 +248,23 @@ describe('A lapsed pairing withdraws its grants (b-Aware report)', () => {
     expect((await store.listGrants({ originator: PAIRED_KEY })).length).toBe(0);
   });
 });
+
+test('a pairing without the number, for a site listed since, ends with its grants and pairs again', async () => {
+  clear();
+  const { store, revoked } = useStore();
+  await pair('NNNNNNNNNNNNNNNNNNNNNN');
+  await seedGrants(store);
+  expect(sessions.pairedSites()).toHaveLength(1);
+  try {
+    sessions.setNumberSites(['https://other.example']);
+    expect(sessions.pairedSites()).toHaveLength(1);
+    sessions.setNumberSites([HOST]);
+    expect(sessions.pairedSites()).toHaveLength(0);
+    await settle();
+    expect(revoked).toContain(normalizeOriginator(PAIRED_KEY));
+    expect(stored()).toHaveLength(0);
+  } finally {
+    sessions.setNumberSites(null);
+  }
+  await expectAskedAgain(store);
+});

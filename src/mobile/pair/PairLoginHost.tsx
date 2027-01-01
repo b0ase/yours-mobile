@@ -5,7 +5,7 @@ import { LogIn } from 'lucide-react';
 import { useBackClose } from '../backStack';
 import { Capacitor } from '@capacitor/core';
 import { answerLogin, currentLogin, onLoginAsk, type LoginAsk } from './pairLogin';
-import { pairWords, shownHost } from './pairWords';
+import { isOwnComputer, pairWords, shownHost } from './pairWords';
 import { PairButtons, PairWarning } from './PairWarning';
 import { APP_NAME } from '../storeBuild';
 
@@ -17,7 +17,13 @@ const PANEL = '#17191E';
 function Sheet({ host, origin, handle, proven, from, number }: LoginAsk) {
   // The same words as its Connect card, and "Stop" ends the pairing (sessions.ts).
   const words = from
-    ? pairWords(from, { phone: Capacitor.isNativePlatform(), signIn: true, number, later: true })
+    ? pairWords(from, {
+        phone: Capacitor.isNativePlatform(),
+        signIn: true,
+        number,
+        local: isOwnComputer(origin),
+        later: true,
+      })
     : null;
   useBackClose(true, () => answerLogin(false));
   useKeepOpen(true);

@@ -16,3 +16,10 @@ export const needsNumber = (verifiedOrigin: string, sites: readonly string[] = N
     return true; // an address that can't be read is on nobody's good side
   }
 };
+
+/**
+ * A pairing stored without a number for a site that is on the list now: it was made before the list had it, so nothing
+ * said the page was in front of the person. It pairs again.
+ */
+export const mustPairAgain = (s: { origin: string; nm?: unknown }, sites: readonly string[] = NUMBER_SITES): boolean =>
+  !s.nm && sites.length > 0 && needsNumber(s.origin, sites);

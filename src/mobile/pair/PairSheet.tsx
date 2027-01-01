@@ -1,6 +1,6 @@
 import { useKeepOpen } from '../../services/keepOpen';
 import { formatPairCode } from '../../pair/protocol';
-import { isWholeNumber, pairWords, shownHost, type PairSource } from './pairWords';
+import { isOwnComputer, isWholeNumber, pairWords, shownHost, type PairSource } from './pairWords';
 import { PairButtons, PairTick, PairWarning } from './PairWarning';
 import { NumberPad } from './NumberPad';
 import { useEffect, useRef, useState } from 'react';
@@ -44,7 +44,12 @@ export function SiteConfirm({
 }) {
   const [typed, setTyped] = useState('');
   const [ticked, setTicked] = useState(false);
-  const words = pairWords(p.from, { phone: Capacitor.isNativePlatform(), signIn: p.signIn, number: p.number });
+  const words = pairWords(p.from, {
+    phone: Capacitor.isNativePlatform(),
+    signIn: p.signIn,
+    number: p.number,
+    local: isOwnComputer(p.origin),
+  });
   const ready = p.number ? isWholeNumber(typed) : !words.tick || ticked;
   return (
     <div className="mx-auto flex min-h-0 w-full max-w-md flex-1 flex-col px-4">
