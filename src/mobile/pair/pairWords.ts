@@ -83,11 +83,20 @@ const linkWords = (from: 'returnLink' | 'link', o: PairCard): PairWords => {
   };
 };
 
-/** localhost and the like: every computer has one, so the address says nothing about whose page it is. */
+/**
+ * localhost and the like: every computer has one, so the address says nothing about whose page it is. `URL` writes every
+ * spelling of a number address one way, so these are all there are: 127.x.x.x, 0.0.0.0, and both again as IPv6.
+ */
 export const isOwnComputer = (origin: string): boolean => {
   try {
-    const h = new URL(origin).hostname;
-    return h === 'localhost' || h.endsWith('.localhost') || h === '[::1]' || /^127(\.\d{1,3}){3}$/.test(h);
+    const h = new URL(origin).hostname.replace(/\.$/, '');
+    return (
+      h === 'localhost' ||
+      h.endsWith('.localhost') ||
+      ['0.0.0.0', '[::]', '[::1]', '[::ffff:0:0]'].includes(h) ||
+      /^127(\.\d{1,3}){3}$/.test(h) ||
+      /^\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\]$/.test(h)
+    );
   } catch {
     return false;
   }

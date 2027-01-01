@@ -161,9 +161,27 @@ test("a developer's page is always the red card, whichever way its code came", (
     'http://127.0.0.1:5173',
     'http://[::1]:8080',
     'http://app.localhost',
+    'http://localhost.:3000',
+    'http://0.0.0.0:8000',
+    'http://0:8000',
+    'http://[::]:8000',
+    'http://127.1',
+    'http://2130706433',
+    'http://[::ffff:7f00:1]',
+    'http://[::ffff:127.0.0.1]:3000',
+    'http://[::ffff:127.255.0.9]',
+    'http://[::ffff:0.0.0.0]',
   ])
     expect(isOwnComputer(o), o).toBe(true);
-  for (const o of ['https://localhost.example.com', 'https://127.0.0.1.example', 'https://www.example.com', 'nonsense'])
+  for (const o of [
+    'https://localhost.example.com',
+    'https://127.0.0.1.example',
+    'https://www.example.com',
+    'http://128.0.0.1',
+    'http://[::ffff:8.8.8.8]',
+    'http://[::ffff:7f0:1]',
+    'nonsense',
+  ])
     expect(isOwnComputer(o), o).toBe(false);
 });
 
