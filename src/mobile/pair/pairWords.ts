@@ -60,6 +60,8 @@ export type PairCard = {
   cli?: boolean;
   /** The page's two digits are typed on this card, or were when the pairing was made. */
   number?: boolean;
+  /** The page's address is a developer's own computer (isOwnComputer), so it is no site anyone could know. */
+  local?: boolean;
   /** A sign-in for a pairing that already went through its own card. */
   later?: boolean;
 };
@@ -81,7 +83,32 @@ const linkWords = (from: 'returnLink' | 'link', o: PairCard): PairWords => {
   };
 };
 
+/**
+ * localhost and the like: every computer has one, so the address says nothing about whose page it is. `URL` writes every
+ * spelling of a number address one way, so these are all there are: 127.x.x.x, 0.0.0.0, and both again as IPv6.
+ */
+export const isOwnComputer = (origin: string): boolean => {
+  try {
+    const h = new URL(origin).hostname.replace(/\.$/, '');
+    return (
+      h === 'localhost' ||
+      h.endsWith('.localhost') ||
+      ['0.0.0.0', '[::]', '[::1]', '[::ffff:0:0]'].includes(h) ||
+      /^127(\.\d{1,3}){3}$/.test(h) ||
+      /^\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\]$/.test(h)
+    );
+  } catch {
+    return false;
+  }
+};
+const LOCAL = "It's a test page on a computer, not a website.";
+
 export const pairWords = (from: PairFrom, o: PairCard): PairWords => {
+  const w = wordsFor(from, o);
+  return o.local ? { ...w, strong: true, extra: LOCAL } : w;
+};
+
+const wordsFor = (from: PairFrom, o: PairCard): PairWords => {
   const typing = !!o.number && !o.later;
   if (from === 'returnLink' || (from === 'link' && !o.cli && !typing)) return linkWords(from, o);
   const extra = (o.cli || o.number ? SHORT : EXTRA)[from];

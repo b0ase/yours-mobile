@@ -1,6 +1,6 @@
 import { useKeepOpen } from '../../services/keepOpen';
 import { formatPairCode } from '../../pair/protocol';
-import { isWholeNumber, pairWords, shownHost, type PairSource, type PairWords } from './pairWords';
+import { isOwnComputer, isWholeNumber, pairWords, shownHost, type PairSource, type PairWords } from './pairWords';
 import { fitAt, LAST_LEVEL } from './fit';
 import { FitCard, useFit, useTextScale } from './fitCard';
 import { PairButtons, PairTick, PairWarning } from './PairWarning';
@@ -46,7 +46,12 @@ export function SiteConfirm({
 }) {
   const [typed, setTyped] = useState('');
   const [ticked, setTicked] = useState(false);
-  const words = pairWords(p.from, { phone: Capacitor.isNativePlatform(), signIn: p.signIn, number: p.number });
+  const words = pairWords(p.from, {
+    phone: Capacitor.isNativePlatform(),
+    signIn: p.signIn,
+    number: p.number,
+    local: isOwnComputer(p.origin),
+  });
   const ready = p.number ? isWholeNumber(typed) : !words.tick || ticked;
   return (
     <FitCard

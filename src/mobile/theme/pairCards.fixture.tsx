@@ -21,6 +21,8 @@ type Shown = {
   /** Which card: a site's Connect card, the CLI's, or the sign-in sheet that follows. */
   card: 'site' | 'cli' | 'login';
   host?: string;
+  /** A developer's page: http://localhost:3000. */
+  local?: boolean;
   source?: PairSource;
   /** The link asks for a return, as a page on this device does. */
   ret?: boolean;
@@ -64,7 +66,8 @@ if (pair.agent)
     }),
   );
 
-const origin = pair.card === 'cli' ? CLI_ORIGIN : `https://${pair.host ?? 'www.example.com'}`;
+const origin =
+  pair.card === 'cli' ? CLI_ORIGIN : pair.local ? 'http://localhost:3000' : `https://${pair.host ?? 'www.example.com'}`;
 const site = PrivateKey.fromRandom();
 const channel = 'AAECAwQFBgcICQoLDA0ODw';
 

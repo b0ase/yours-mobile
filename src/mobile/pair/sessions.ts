@@ -35,7 +35,7 @@ import {
   type ReturnPlatform,
 } from '../../pair/returnTo';
 import { returnPlatform } from './openReturn';
-import { NUMBER_SITES, needsNumber } from './numberSites';
+import { NUMBER_SITES, mustPairAgain, needsNumber } from './numberSites';
 import { pairFrom, plainName, type PairFrom, type PairSource } from './pairWords';
 import { closeSiteSheets, handleSiteCall } from '../dappBrowser';
 import {
@@ -397,7 +397,7 @@ export const dropUntrustedRelays = (all: StoredSession[], allowLocal = ALLOW_LOC
   all.filter((s) => isAllowedRelay(s.r, allowLocal));
 
 const isCurrent = (s: StoredSession, now = Date.now()) =>
-  s.agent ? now < s.agent.expiresAt : now - s.lastUsed < IDLE_MS;
+  s.agent ? now < s.agent.expiresAt : now - s.lastUsed < IDLE_MS && !mustPairAgain(s, numberSites);
 
 /**
  * Bumped for a channel whenever its pairing ends here (forget, lapse, closeAllPairings). A paired-computer spend can wait

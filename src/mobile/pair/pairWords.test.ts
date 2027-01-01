@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import {
   cliHereWords,
+  isOwnComputer,
   isWholeNumber,
   typeDigit,
   pairFrom,
@@ -9,7 +10,7 @@ import {
   shownHost,
   type PairFrom,
 } from './pairWords';
-import { needsNumber, NUMBER_SITES } from './numberSites';
+import { mustPairAgain, needsNumber, NUMBER_SITES } from './numberSites';
 import { storeBannedWord } from '../storeBuild';
 
 const ret = { ret: 'https://a.example/', rid: 'r'.repeat(22) };
@@ -145,4 +146,49 @@ test('sites that always need the number: exact addresses, none yet', () => {
   for (const o of ['http://listed.example', 'https://www.listed.example', 'https://listed.example.other.example'])
     expect(needsNumber(o, list)).toBe(false);
   expect(needsNumber('not an address', list)).toBe(true);
+});
+
+test("a developer's page is always the red card, whichever way its code came", () => {
+  for (const from of ['camera', 'link', 'paste', 'returnLink', 'cameraOdd'] as const)
+    for (const o of [{}, { number: true }, { later: true }]) {
+      const w = pairWords(from, { phone: true, signIn: true, local: true, ...o });
+      expect(w.strong).toBe(true);
+      expect(w.extra).toContain('not a website');
+    }
+  for (const o of [
+    'http://localhost:3000',
+    'https://localhost',
+    'http://127.0.0.1:5173',
+    'http://[::1]:8080',
+    'http://app.localhost',
+    'http://localhost.:3000',
+    'http://0.0.0.0:8000',
+    'http://0:8000',
+    'http://[::]:8000',
+    'http://127.1',
+    'http://2130706433',
+    'http://[::ffff:7f00:1]',
+    'http://[::ffff:127.0.0.1]:3000',
+    'http://[::ffff:127.255.0.9]',
+    'http://[::ffff:0.0.0.0]',
+  ])
+    expect(isOwnComputer(o), o).toBe(true);
+  for (const o of [
+    'https://localhost.example.com',
+    'https://127.0.0.1.example',
+    'https://www.example.com',
+    'http://128.0.0.1',
+    'http://[::ffff:8.8.8.8]',
+    'http://[::ffff:7f0:1]',
+    'nonsense',
+  ])
+    expect(isOwnComputer(o), o).toBe(false);
+});
+
+test('a pairing from before its site was listed pairs again; one with the number, or for another site, does not', () => {
+  const sites = ['https://www.example.com'];
+  expect(mustPairAgain({ origin: 'https://www.example.com' }, sites)).toBe(true);
+  expect(mustPairAgain({ origin: 'https://www.example.com', nm: true }, sites)).toBe(false);
+  expect(mustPairAgain({ origin: 'https://example.com' }, sites)).toBe(false);
+  expect(mustPairAgain({ origin: 'https://www.example.com' })).toBe(false); // the list is empty today
 });
