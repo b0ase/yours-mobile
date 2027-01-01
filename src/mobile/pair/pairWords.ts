@@ -96,10 +96,7 @@ const LOCAL = "It's a test page on a computer, not a website.";
 
 export const pairWords = (from: PairFrom, o: PairCard): PairWords => {
   const w = wordsFor(from, o);
-  if (!o.local) return w;
-  // A link with a number is red and full already.
-  const full = from === 'link' && !!o.number && !o.later;
-  return { ...w, strong: true, ...(!full && { extra: LOCAL }) };
+  return o.local ? { ...w, strong: true, extra: LOCAL } : w;
 };
 
 const wordsFor = (from: PairFrom, o: PairCard): PairWords => {

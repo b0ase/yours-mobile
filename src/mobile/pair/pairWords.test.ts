@@ -153,7 +153,7 @@ test("a developer's page is always the red card, whichever way its code came", (
     for (const o of [{}, { number: true }, { later: true }]) {
       const w = pairWords(from, { phone: true, signIn: true, local: true, ...o });
       expect(w.strong).toBe(true);
-      if (!(from === 'link' && 'number' in o)) expect(w.extra).toContain('not a website');
+      expect(w.extra).toContain('not a website');
     }
   for (const o of [
     'http://localhost:3000',

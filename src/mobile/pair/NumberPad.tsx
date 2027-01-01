@@ -1,5 +1,7 @@
 import { Delete } from 'lucide-react';
 import { useEffect, useRef } from 'react';
+import { fitAt, LAST_LEVEL } from './fit';
+import { useFit } from './fitCard';
 import { typeDigit } from './pairWords';
 
 /**
@@ -32,22 +34,37 @@ export const NumberPad = ({
     window.addEventListener('keydown', down);
     return () => window.removeEventListener('keydown', down);
   }, []);
+  const fit = useFit();
+  // The boxes have one size, so the digits in them do too.
+  const digit = fitAt(LAST_LEVEL, fit.scale).px(26);
+  const box = fit.slim ? 40 : 48;
   return (
-    <div className="mt-2 w-full">
-      <div className="flex items-center justify-center gap-3">
-        <p className="m-0 max-w-[190px] text-left text-[15px] font-semibold leading-tight text-white">{label}</p>
-        <div className="flex shrink-0 gap-1.5">
+    <div className="w-full" style={{ marginTop: fit.gap(8) }}>
+      <div className="flex items-center justify-center gap-[12px]">
+        <p
+          className="m-0 max-w-[190px] text-left font-semibold leading-tight text-white"
+          style={{ fontSize: fit.px(15) }}
+        >
+          {label}
+        </p>
+        <div className="flex shrink-0 gap-[6px]">
           <div
-            className="flex gap-1.5"
+            className="flex gap-[6px]"
             role="status"
             aria-label={value ? `Typed ${value.split('').join(' ')}` : 'Nothing typed yet'}
             data-testid="pair-number"
+            data-must=""
           >
             {[0, 1].map((i) => (
               <span
                 key={i}
-                className="grid h-12 w-10 place-items-center rounded-xl font-mono text-[28px] font-bold text-white"
-                style={{ border: `2px solid ${i === value.length ? 'var(--bw-accent)' : '#98A2B3'}` }}
+                className="grid place-items-center rounded-[12px] font-mono font-bold text-white"
+                style={{
+                  height: box,
+                  width: 40,
+                  fontSize: digit,
+                  border: `2px solid ${i === value.length ? 'var(--bw-accent)' : '#98A2B3'}`,
+                }}
               >
                 {value[i] ?? ''}
               </span>
@@ -58,22 +75,22 @@ export const NumberPad = ({
             onClick={() => press('Backspace')}
             disabled={!value}
             aria-label="Delete the last digit"
-            className="grid h-12 w-11 place-items-center border-0 bg-transparent p-0 text-white"
-            style={{ opacity: value ? 1 : 0.4 }}
+            className="grid place-items-center border-0 bg-transparent p-0 text-white"
+            style={{ height: box, width: 44, opacity: value ? 1 : 0.4 }}
           >
             <Delete size={24} aria-hidden="true" />
           </button>
         </div>
       </div>
       {['12345', '67890'].map((row) => (
-        <div key={row} className="mt-1.5 flex gap-1.5">
+        <div key={row} className="flex gap-[6px]" style={{ marginTop: fit.slim ? 4 : 6 }} data-must="">
           {[...row].map((d) => (
             <button
               key={d}
               type="button"
               onClick={() => press(d)}
-              className="grid h-12 min-w-0 flex-1 place-items-center rounded-xl bg-[#17191E] p-0 text-[22px] font-bold text-white"
-              style={{ border: '1px solid var(--bw-line, #2A2A2C)' }}
+              className="grid min-w-0 flex-1 place-items-center rounded-[12px] bg-[#17191E] p-0 font-bold leading-none text-white"
+              style={{ height: fit.slim ? 44 : 48, fontSize: digit, border: '1px solid var(--bw-line, #2A2A2C)' }}
               data-digit={d}
             >
               {d}
