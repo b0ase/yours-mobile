@@ -119,7 +119,7 @@ export const FitCard = ({
   useLayoutEffect(() => {
     const b = body.current;
     if (!b) return;
-    if (b.scrollHeight > b.clientHeight + 1 && level < LAST_LEVEL) setLevel(level + 1);
+    if (b.scrollHeight > b.clientHeight && level < LAST_LEVEL) setLevel(level + 1);
     else look();
   });
 
