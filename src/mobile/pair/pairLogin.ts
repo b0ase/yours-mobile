@@ -73,10 +73,12 @@ export const isLoginProtocolCall = (action: string, params: unknown) => isSignIn
  */
 export const PAIRED_HUB_REFUSAL = `${APP_NAME} can't sign you in to id.bwalletx.com over a paired link: it can't confirm which site is asking. Use the ${APP_NAME} extension.`;
 
-export const PAIRED_LINK_REFUSAL = `This can't be linked from a paired phone. Open the page with the ${APP_NAME} extension, or in ${APP_NAME} itself.`;
+export const PAIRED_LINK_REFUSAL = `This can't be done from a paired phone. Open the page in ${APP_NAME}, or use the extension on that computer.`;
 
-const told = (action: string, params: unknown, origin: string, why: string) =>
-  tellSignInRefused(signInRefused(action, params, origin, why), toast);
+const told = (action: string, params: unknown, origin: string, why: string, words?: string) => {
+  const r = signInRefused(action, params, origin, why);
+  tellSignInRefused(r && words ? { ...r, words } : r, (text) => toast(text, 6000));
+};
 
 /** getPublicKey({ identityKey: true }) and nothing that changes what is returned. */
 export const isIdentityKeyCall = (action: string, params: unknown) => {
@@ -225,7 +227,14 @@ export async function handlePairLoginCall(
   // that fit; the checks further in refuse it too.
   if (isBoundSignCall(action, params) && !isLoginProtocolCall(action, params)) {
     const other = signInBindingRefusal(action, params, sessionOrigin, now);
-    if (other) told(action, params, sessionOrigin, other);
+    // Asked properly, it is still refused: the person is told where it does work, or they would see nothing at all.
+    told(
+      action,
+      params,
+      sessionOrigin,
+      other ?? 'service link over a pairing',
+      other ? undefined : PAIRED_LINK_REFUSAL,
+    );
     return { error: { code: 'REJECTED', message: other ?? PAIRED_LINK_REFUSAL } };
   }
   if (isLoginProtocolCall(action, params)) {
