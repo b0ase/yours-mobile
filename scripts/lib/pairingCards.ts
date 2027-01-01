@@ -9,9 +9,11 @@
 import { mkdirSync, rmSync } from 'fs';
 import { join } from 'path';
 import type { Browser, Page } from 'puppeteer';
+import { HOLD_MS } from '../../src/mobile/pair/fit';
 import { buildFixture } from '../../src/testing/siteLookRender';
 
 const LONG = `${'long-name-'.repeat(5)}x.${'long-name-'.repeat(5)}x.example`;
+const LONG_NAME = 'a'.repeat(40);
 type Card = Record<string, unknown> & { mint?: boolean };
 export const PAIRING: Record<string, Card> = {
   scan: { card: 'site', source: 'camera' },
@@ -32,6 +34,8 @@ export const PAIRING: Record<string, Card> = {
   'signin-paste-long': { card: 'login', from: 'paste', host: LONG },
   'signin-link': { card: 'login', from: 'returnLink' },
   'signin-old': { card: 'login' },
+  'signin-long-name': { card: 'login', from: 'camera', name: LONG_NAME },
+  'scan-long-name': { card: 'site', source: 'camera', name: LONG_NAME },
 };
 /** Window, and the bars the phone draws over it (status bar, home bar). */
 const PHONES = [
@@ -49,6 +53,7 @@ const look = (bars: { top: number; bottom: number }): Seen => {
   const problems: string[] = [];
   const [vw, vh] = [innerWidth, innerHeight];
   const body = document.querySelector<HTMLElement>('[data-fit-body]');
+  if (document.querySelector('[data-testid="fit-cut"]')) problems.push('says that part of it is cut off');
   const card = document.querySelector<HTMLElement>('[data-fit-level]');
   if (!body || !card) return { problems: ['no card'], scrolls: false, level: -1, below: '', off: true };
   const scrolls = body.scrollHeight > body.clientHeight + 1;
@@ -132,7 +137,10 @@ export const pairingChecks = async (browser: Browser, failures: string[], opts: 
               } as never,
             );
             await page.evaluateOnNewDocument(
-              (p, t) => {
+              (p, t, hold) => {
+                // "Yes" is held for a moment after a card appears: pairCards.test.ts checks it; here it would only add up.
+                const real = window.setTimeout.bind(window) as (f: () => void, ms?: number) => number;
+                window.setTimeout = ((f: () => void, ms?: number) => real(f, ms === hold ? 0 : ms)) as never;
                 (window as unknown as { __SITE_THEME: unknown }).__SITE_THEME = { pair: p };
                 // As a phone's own text-size setting does it: every font size grows, the window does not.
                 document.addEventListener('DOMContentLoaded', () =>
@@ -141,6 +149,7 @@ export const pairingChecks = async (browser: Browser, failures: string[], opts: 
               },
               { ...pair, phone: true } as never,
               text,
+              HOLD_MS,
             );
             await page.goto(`file://${join(dir, 'index.html')}`);
             await page.waitForFunction(() => {
@@ -153,6 +162,7 @@ export const pairingChecks = async (browser: Browser, failures: string[], opts: 
                 const all = [...document.querySelectorAll<HTMLElement>('[data-testid="pair-scope"]')];
                 all.find((x) => /^Mint/.test(x.getAttribute('aria-label') ?? ''))?.click();
               });
+            await page.waitForSelector('[data-fit-level]:not([data-fit-held])');
             await frame(page);
             const s = await page.evaluate(look, phone);
             count++;

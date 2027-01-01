@@ -50,16 +50,17 @@ export function SiteConfirm({
   const ready = p.number ? isWholeNumber(typed) : !words.tick || ticked;
   return (
     <FitCard
+      what={[p.origin, p.proven, p.code, p.signInAs, p.signIn, p.number, p.from]}
       className="px-[16px]"
       footStyle={{ paddingBottom: 'max(env(safe-area-inset-bottom), 12px)' }}
-      foot={(seen) => (
+      foot={(may) => (
         <>
           {words.tick && <PairTick label={words.tick} on={ticked} onChange={setTicked} />}
           <PairButtons
             words={words}
             onStop={onStop}
             onYes={() => onYes(p, typed)}
-            disabled={!ready || !seen}
+            disabled={!ready || !may}
             yesTestId="pair-yes"
           />
         </>
@@ -101,7 +102,12 @@ function SiteSays({
         {shownHost(new URL(p.origin).host)}
       </p>
       {(p.signInAs || p.signIn) && (
-        <p className="leading-[1.4]" style={{ ...grey, marginTop: fit.gap(4) }} data-testid="pair-sign-in-as">
+        <p
+          className="w-full break-words leading-[1.4]"
+          style={{ ...grey, marginTop: fit.gap(4) }}
+          data-testid="pair-sign-in-as"
+          data-must=""
+        >
           as <span className="font-semibold text-white">{p.signInAs || 'this account'}</span>
         </p>
       )}

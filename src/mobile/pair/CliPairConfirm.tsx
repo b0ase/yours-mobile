@@ -63,15 +63,16 @@ export const CliPairConfirm = ({
   const words = IS_EXTENSION ? cliHereWords(from) : pairWords(from, { phone: true, signIn: true, cli: true });
   return (
     <FitCard
+      what={[code, from, id, account?.name]}
       className="px-[16px]"
       footStyle={{ paddingBottom: 'max(env(safe-area-inset-bottom), 12px)' }}
-      foot={(seen) => (
+      foot={(may) => (
         <>
           {words.tick && <PairTick label={words.tick} on={ticked} onChange={setTicked} />}
           <PairButtons
             words={words}
             onStop={onCancel}
-            disabled={!canPair || !id || !seen || (!!words.tick && !ticked)}
+            disabled={!canPair || !id || !may || (!!words.tick && !ticked)}
             onYes={() =>
               onConnect(
                 makeGrant(id!, account?.name || 'Agent account', scopes, days, Date.now(), mint ? limits : undefined),

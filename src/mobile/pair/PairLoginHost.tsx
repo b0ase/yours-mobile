@@ -4,7 +4,7 @@ import { createPortal } from 'react-dom';
 import { LogIn } from 'lucide-react';
 import { useBackClose } from '../backStack';
 import { Capacitor } from '@capacitor/core';
-import { answerLogin, currentLogin, onLoginAsk, type LoginAsk } from './pairLogin';
+import { answerLogin, currentLogin, onLoginAsk, type LoginAsk, type OpenLogin } from './pairLogin';
 import { pairWords, shownHost, type PairWords } from './pairWords';
 import { FitCard, useFit } from './fitCard';
 import { PairButtons, PairWarning } from './PairWarning';
@@ -68,12 +68,12 @@ function Says({
   );
 }
 
-function Sheet({ host, origin, handle, proven, from, number }: LoginAsk) {
+function Sheet({ id, host, origin, handle, proven, from, number }: OpenLogin) {
   // The same words as its Connect card, and "Stop" ends the pairing (sessions.ts).
   const words = from
     ? pairWords(from, { phone: Capacitor.isNativePlatform(), signIn: true, number, later: true })
     : null;
-  useBackClose(true, () => answerLogin(false));
+  useBackClose(true, () => answerLogin(false, id));
   useKeepOpen(true);
   return createPortal(
     <div
@@ -85,15 +85,16 @@ function Sheet({ host, origin, handle, proven, from, number }: LoginAsk) {
       aria-labelledby="pair-login-title"
     >
       <FitCard
+        what={[id, origin, handle, proven, from, number]}
         sheet
         className="rounded-t-[24px] bg-[var(--bw-bg)] px-[20px] pt-[16px]"
         footStyle={{ paddingBottom: 'max(env(safe-area-inset-bottom), 16px)' }}
-        foot={(seen) => (
+        foot={(may) => (
           <PairButtons
             words={words ?? PLAIN}
-            onStop={() => answerLogin(false)}
-            onYes={() => answerLogin(true)}
-            disabled={!seen}
+            onStop={() => answerLogin(false, id)}
+            onYes={() => answerLogin(true, id)}
+            disabled={!may}
             yesTestId="pair-login-approve"
           />
         )}
@@ -113,7 +114,7 @@ export function PairLoginHost() {
     f();
     return onLoginAsk(f);
   }, []);
-  return ask ? <Sheet {...ask} /> : null;
+  return ask ? <Sheet key={ask.id} {...ask} /> : null;
 }
 
 export default PairLoginHost;

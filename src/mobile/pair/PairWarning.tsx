@@ -110,7 +110,7 @@ export const PairButtons = ({
   const long = words.stop.length > 8;
   const size = { minHeight: fit.slim ? 44 : 48, fontSize: fit.px(15), padding: '3px 8px' };
   return (
-    <div className="flex w-full" style={{ gap: fit.slim ? 8 : 12 }}>
+    <div className="relative flex w-full" style={{ gap: fit.slim ? 8 : 12 }}>
       <button
         type="button"
         onClick={onStop}
@@ -133,6 +133,10 @@ export const PairButtons = ({
       >
         {words.yes}
       </button>
+      {/* "Yes" is off at first: a screen reader hears when it comes on. */}
+      <div role="status" className="sr-only">
+        {disabled ? '' : `You can now press: ${words.yes}`}
+      </div>
     </div>
   );
 };
