@@ -145,21 +145,25 @@ export type LoginAsk = {
   /** The page's number was typed when this pairing was made. */
   number?: boolean;
 };
-type Pending = { ask: LoginAsk; resolve: (ok: boolean) => void };
+/** One request, told apart from every other, the same site's next one too. */
+export type OpenLogin = LoginAsk & { id: number };
+type Pending = { ask: OpenLogin; resolve: (ok: boolean) => void };
 let pending: Pending[] = [];
+let lastId = 0;
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((f) => f());
 
 /** Queue a sign-in sheet (one at a time, oldest first); resolves true on Approve. */
 export const askLogin = (ask: LoginAsk): Promise<boolean> =>
   new Promise((resolve) => {
-    pending.push({ ask, resolve });
+    pending.push({ ask: { ...ask, id: ++lastId }, resolve });
     emit();
   });
-export const currentLogin = (): LoginAsk | null => pending[0]?.ask ?? null;
-export const answerLogin = (ok: boolean) => {
+export const currentLogin = (): OpenLogin | null => pending[0]?.ask ?? null;
+/** Answers the sheet on screen. With `id`, only if it is still that one. */
+export const answerLogin = (ok: boolean, id?: number) => {
   const [p, ...rest] = pending;
-  if (!p) return;
+  if (!p || (id !== undefined && p.ask.id !== id)) return;
   pending = rest;
   p.resolve(ok);
   emit();

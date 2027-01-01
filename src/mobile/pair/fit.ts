@@ -32,3 +32,6 @@ export const fitAt = (level: number, scale: number): Fit => ({
   px: (px, kind = 'main') => (px * Math.min(scale, GROWTH[kind][level])) / scale,
   gap: (px) => Math.round(level >= 4 ? px / 3 : level >= 1 ? px / 2 : px),
 });
+
+/** How long "yes" stays off after a card appears: the second tap of a double tap never answers the card after it. */
+export const HOLD_MS = 600;

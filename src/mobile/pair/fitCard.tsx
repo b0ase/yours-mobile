@@ -3,13 +3,15 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useLayoutEffect,
+  useReducer,
   useRef,
   useState,
   type CSSProperties,
   type ReactNode,
 } from 'react';
-import { fitAt, LAST_LEVEL, type Fit } from './fit';
+import { fitAt, HOLD_MS, LAST_LEVEL, type Fit } from './fit';
 
 /**
  * A card that is all on screen at once, at any text size the phone is set to (RB: every unticked permission visible,
@@ -56,46 +58,77 @@ export const useTextScale = () => {
 
 /**
  * `children`: what the card says. Anything a person must have seen before saying yes has `data-must`.
- * `foot`: the buttons, always on screen; `seen` is false while something marked is still below.
+ * `foot`: the buttons, always on screen; "yes" may only be on when `may` is true: everything marked has been on screen,
+ * none of it is cut off, and the card has been there for a moment (HOLD_MS).
+ * `what`: what is being asked, in full: the site, the account, the code. Another `what` is another card, read from the
+ * start; the same one drawn again is not. What the person does on the card is no part of it.
  * `sheet`: as tall as what it holds, from the bottom of the screen, and never past the top.
  */
-export const FitCard = ({
-  children,
-  foot,
-  sheet,
-  className = '',
-  footStyle,
-}: {
+export const FitCard = ({ what, ...card }: CardProps & { what: unknown[] }) => (
+  <Card key={JSON.stringify(what)} {...card} />
+);
+
+type CardProps = {
   children: ReactNode;
-  foot: (seen: boolean) => ReactNode;
+  foot: (may: boolean) => ReactNode;
   sheet?: boolean;
   className?: string;
   footStyle?: CSSProperties;
-}) => {
+};
+
+/** Whether any of `el` can't be read because it runs out at the side. A box the person types in may scroll. */
+const cutSideways = (el: Element, body: DOMRect) => {
+  const r = el.getBoundingClientRect();
+  if (r.left < body.left - 1 || r.right > body.right + 1) return true;
+  return [el, ...el.querySelectorAll('*')].some(
+    (x) => x instanceof HTMLElement && !x.matches('input') && x.clientWidth > 0 && x.scrollWidth > x.clientWidth + 1,
+  );
+};
+
+const Card = ({ children, foot, sheet, className = '', footStyle }: CardProps) => {
   const { scale, probe } = useTextScale();
   const [level, setLevel] = useState(0);
+  const [, redraw] = useReducer((n: number) => n + 1, 0);
   /** `unseen`: how many marked things have not been on screen yet. `more`: some are below right now. */
-  const [{ unseen, more }, setBelow] = useState({ unseen: 0, more: false });
+  const [{ unseen, more, cut }, setBelow] = useState({ unseen: 0, more: false, cut: false });
+  /** Just appeared. */
+  const [held, setHeld] = useState(true);
   const card = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLDivElement>(null);
-  const seenEls = useRef(new Set<Element>());
+  const seenEls = useRef(new Map<Element, { start: boolean; end: boolean }>());
 
-  /** Counts what is marked and has not been wholly on screen yet. */
+  /** Counts what is marked and has not been on screen yet, start and end. */
   const look = useCallback(() => {
     const b = body.current;
     if (!b) return;
-    const { top, bottom } = b.getBoundingClientRect();
+    const box = b.getBoundingClientRect();
+    const { top, bottom } = box;
     let unseen = 0;
     let more = false;
+    let cut = false;
     for (const el of b.querySelectorAll('[data-must]')) {
       const r = el.getBoundingClientRect();
       const out = r.bottom > bottom + 1;
       more ||= out;
-      // One taller than the room there is has been seen when its end comes by.
-      if (!out && (r.top >= top - 1 || r.height > bottom - top)) seenEls.current.add(el);
-      if (!seenEls.current.has(el)) unseen++;
+      cut ||= cutSideways(el, box);
+      // Seen when its start and its end have both been on screen, together or one after the other.
+      const seen = seenEls.current.get(el) ?? { start: false, end: false };
+      seen.start ||= r.top >= top - 1 && r.top < bottom;
+      seen.end ||= !out && r.bottom > top;
+      seenEls.current.set(el, seen);
+      if (!seen.start || !seen.end) unseen++;
     }
-    setBelow((was) => (was.unseen === unseen && was.more === more ? was : { unseen, more }));
+    setBelow((was) => (was.unseen === unseen && was.more === more && was.cut === cut ? was : { unseen, more, cut }));
+  }, []);
+
+  // Counted from when it is painted, once: a redraw of the same card doesn't start it again.
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const painted = requestAnimationFrame(() => (timer = setTimeout(() => setHeld(false), HOLD_MS)));
+    return () => {
+      cancelAnimationFrame(painted);
+      clearTimeout(timer);
+    };
   }, []);
 
   // Another window size, or another text size: start again from the card as designed.
@@ -108,6 +141,7 @@ export const FitCard = ({
       if (now === was) return;
       was = now;
       setLevel(0);
+      redraw(); // already as designed: measured again all the same
     });
     o.observe(el);
     return () => o.disconnect();
@@ -119,7 +153,11 @@ export const FitCard = ({
   useLayoutEffect(() => {
     const b = body.current;
     if (!b) return;
-    if (b.scrollHeight > b.clientHeight && level < LAST_LEVEL) setLevel(level + 1);
+    const fits = () =>
+      b.scrollHeight <= b.clientHeight &&
+      ![...b.querySelectorAll('[data-must]')].some((el) => cutSideways(el, b.getBoundingClientRect()));
+    // Nothing counts as seen before the level that is painted.
+    if (level < LAST_LEVEL && !fits()) setLevel(level + 1);
     else look();
   });
 
@@ -129,6 +167,7 @@ export const FitCard = ({
       <div
         ref={card}
         data-fit-level={level}
+        data-fit-held={held || undefined}
         className={`relative mx-auto flex min-h-0 w-full max-w-md flex-col ${sheet ? 'max-h-full' : 'flex-1'} ${className}`}
       >
         {probe}
@@ -152,7 +191,17 @@ export const FitCard = ({
               {unseen ? `${unseen} more below ↓` : 'More below ↓'}
             </button>
           )}
-          {foot(unseen === 0)}
+          {cut && (
+            <div
+              role="alert"
+              className="mb-[6px] w-full text-center font-bold"
+              style={{ color: '#F5A524', fontSize: fit.px(15) }}
+              data-testid="fit-cut"
+            >
+              Part of this is cut off. Turn your phone, or make its text smaller.
+            </div>
+          )}
+          {foot(unseen === 0 && !cut && !held)}
         </div>
       </div>
     </FitContext.Provider>

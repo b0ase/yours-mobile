@@ -29,6 +29,10 @@ type Shown = {
   nm?: boolean;
   agent?: boolean;
   from?: PairFrom;
+  /** The account's name; 'sam' unless given. */
+  name?: string;
+  /** More sites that ask to sign in, waiting behind the first. */
+  queue?: string[];
   /** A confirmed address. No pairing has one today (sessions.ts), so the card is drawn by itself. */
   proven?: boolean;
   /** As in the phone app ("this phone"); otherwise as in a browser ("this device"). */
@@ -41,13 +45,16 @@ const w = window as unknown as {
   /** What the page got from the wallet, and the number it would show. */
   __SENT: string[];
   __NUMBER?: string;
+  /** What was answered on each sign-in sheet, in order. */
+  __ANSWERS: string[];
 };
 const { pack, pair } = w.__SITE_THEME;
 const ADDRESS = '1BoatSLRHtKNngkdXEeobR76b53LETtpyT';
 w.__SENT = [];
+w.__ANSWERS = [];
 if (pair.phone) Capacitor.isNativePlatform = () => true;
 window.fetch = () => Promise.reject(new Error('offline fixture'));
-localStorage.setItem(`bwallet.name.${ADDRESS}`, 'sam');
+localStorage.setItem(`bwallet.name.${ADDRESS}`, pair.name ?? 'sam');
 localStorage.setItem('bwx.region.v1', JSON.stringify({ country: 'US', at: Date.now() }));
 localStorage.removeItem('bwallet.agentAccounts');
 localStorage.removeItem('bwallet.pair.sessions');
@@ -139,14 +146,15 @@ const App = () =>
 
 if (pack) wearConnectedSiteTheme(pack);
 if (pair.card === 'login')
-  void askLogin({
-    host: new URL(origin).host,
-    origin,
-    handle: 'sam',
-    proven: false,
-    from: pair.from,
-    number: pair.nm,
-  });
+  for (const o of [origin, ...(pair.queue ?? []).map((h) => `https://${h}`)])
+    void askLogin({
+      host: new URL(o).host,
+      origin: o,
+      handle: pair.name ?? 'sam',
+      proven: false,
+      from: pair.from,
+      number: pair.nm,
+    }).then((ok) => w.__ANSWERS.push(`${new URL(o).host}: ${ok ? 'yes' : 'no'}`));
 createRoot(document.getElementById('root') as HTMLElement).render(
   <ServiceContext.Provider value={services}>
     <App />
