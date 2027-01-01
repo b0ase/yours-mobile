@@ -1,13 +1,20 @@
 import { formatPairCode } from '../../pair/protocol';
 import { MARKET_ENABLED } from '../storeBuild';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { IS_EXTENSION } from '../extension';
-import { PairButtons, PairTick, PairWarning } from './PairWarning';
+import { PairButtons, PairTick, PairWarning, TickBox } from './PairWarning';
+import { FitCard, useFit } from './fitCard';
 import { cliHereWords, pairWords, type PairFrom } from './pairWords';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { isPairableAgent } from '../agents/agentAccounts';
 import { makeGrant, type AgentGrant, type AgentScope } from './agentPairing';
-import { describeMintLimits, makeMintLimits, MAX_MINT_ITEMS, MAX_MINT_USD } from './mintScope';
+import {
+  describeMintLimits,
+  type MintLimits as MintLimitsGiven,
+  makeMintLimits,
+  MAX_MINT_ITEMS,
+  MAX_MINT_USD,
+} from './mintScope';
 import { useMarketAllowed } from '../region/useRegion';
 
 const GOLD = 'var(--bw-accent)';
@@ -54,18 +61,179 @@ export const CliPairConfirm = ({
   ];
   const canPair = agent || mint;
   const words = IS_EXTENSION ? cliHereWords(from) : pairWords(from, { phone: true, signIn: true, cli: true });
-  const numberField = (
-    label: string,
-    value: number,
-    set: (n: number) => void,
-    max: number,
-    step: number,
-    prefix = '',
-  ) => (
-    <label className="flex flex-1 flex-col text-left text-xs" style={{ color: MUTED }}>
+  return (
+    <FitCard
+      className="px-[16px]"
+      footStyle={{ paddingBottom: 'max(env(safe-area-inset-bottom), 12px)' }}
+      foot={(seen) => (
+        <>
+          {words.tick && <PairTick label={words.tick} on={ticked} onChange={setTicked} />}
+          <PairButtons
+            words={words}
+            onStop={onCancel}
+            disabled={!canPair || !id || !seen || (!!words.tick && !ticked)}
+            onYes={() =>
+              onConnect(
+                makeGrant(id!, account?.name || 'Agent account', scopes, days, Date.now(), mint ? limits : undefined),
+              )
+            }
+            yesTestId="pair-yes"
+          />
+        </>
+      )}
+    >
+      <PairWarning words={words} />
+      <About code={code} name={account?.name || 'this account'} agent={agent} />
+      <Scopes>
+        {agent && MARKET_ENABLED && market && (
+          <Scope
+            on={trade}
+            set={setTrade}
+            label={MARKET_ENABLED ? 'Buy tokens' : ''}
+            hint={MARKET_ENABLED ? 'Within its limits and rules. No percent stop yet' : ''}
+          />
+        )}
+        {agent && MARKET_ENABLED && (
+          <Scope
+            on={strategy}
+            set={setStrategy}
+            label="Suggest strategies"
+            hint="You read and approve each one here first"
+          />
+        )}
+        {agent && (
+          <Scope
+            on={send}
+            set={setSend}
+            label="Send BSV"
+            alone="Send BSV to anyone"
+            hint="To anyone, up to the account's daily cap"
+          />
+        )}
+        <Scope on={mint} set={setMint} label="Mint NFTs" hint="Photos, music, video, PDFs, within your limits" />
+      </Scopes>
+      {mint && <MintLimits items={maxItems} setItems={setMaxItems} usd={maxUsd} setUsd={setMaxUsd} says={limits} />}
+      {!canPair && <CantPair />}
+      <Lasts days={days} set={setDays} />
+    </FitCard>
+  );
+};
+
+const About = ({ code, name, agent }: { code: string; name: string; agent: boolean }) => {
+  const fit = useFit();
+  const grey = { color: MUTED, fontSize: fit.px(13, 'small'), marginBottom: 0 };
+  return (
+    <>
+      <p className="leading-snug" style={{ ...grey, marginTop: fit.gap(8) }}>
+        For <b className="text-white">{name}</b> only.{' '}
+        {agent ? 'Its balance is the budget. ' : 'Not an agent account, so it may only mint. '}
+        It always sees balances, prices and activity.
+      </p>
+      <p
+        className="flex flex-wrap items-center justify-center gap-x-[8px]"
+        style={{ ...grey, marginTop: fit.gap(6) }}
+        data-must=""
+      >
+        Does the terminal show
+        <span
+          className="whitespace-nowrap font-mono font-bold leading-none tracking-[0.12em]"
+          style={{ color: GOLD, fontSize: fit.px(24) }}
+          data-testid="pair-code"
+        >
+          {formatPairCode(code)}
+        </span>
+        ?
+      </p>
+    </>
+  );
+};
+
+/** One under the other with what each means, or two by two when there is no room for that. */
+const Scopes = ({ children }: { children: ReactNode }) => {
+  const fit = useFit();
+  return (
+    <div
+      className={`grid w-full gap-[4px] ${fit.slim ? 'grid-cols-2' : 'grid-cols-1'}`}
+      style={{ marginTop: fit.gap(6) }}
+      role="group"
+      aria-label="What it may do"
+    >
+      {children}
+    </div>
+  );
+};
+
+const Scope = ({
+  on,
+  set,
+  label,
+  alone,
+  hint,
+}: {
+  on: boolean;
+  set: (v: boolean) => void;
+  label: string;
+  /** The label when the hint isn't drawn, if the short one would say too little. */
+  alone?: string;
+  hint: string;
+}) => {
+  const fit = useFit();
+  return (
+    <button
+      type="button"
+      role="checkbox"
+      aria-checked={on}
+      aria-label={`${label}. ${hint}`}
+      onClick={() => set(!on)}
+      className={`flex w-full items-center rounded-[12px] border-0 text-left last:odd:col-span-full ${fit.slim ? 'gap-[7px]' : 'gap-[12px]'}`}
+      style={{ background: PANEL, minHeight: fit.slim ? 44 : 40, padding: fit.slim ? '3px 8px' : '4px 12px' }}
+      data-must=""
+      data-testid="pair-scope"
+    >
+      <TickBox on={on} size={20} />
+      <span className="min-w-0 flex-1">
+        <span className="block font-semibold leading-[1.2] text-white" style={{ fontSize: fit.px(14) }}>
+          {fit.slim ? (alone ?? label) : label}
+        </span>
+        {!fit.slim && (
+          <span className="block leading-tight" style={{ color: MUTED, fontSize: fit.px(12, 'small') }}>
+            {hint}
+          </span>
+        )}
+      </span>
+    </button>
+  );
+};
+
+const MintLimits = ({
+  items,
+  setItems,
+  usd,
+  setUsd,
+  says,
+}: {
+  items: number;
+  setItems: (n: number) => void;
+  usd: number;
+  setUsd: (n: number) => void;
+  says: MintLimitsGiven;
+}) => {
+  const fit = useFit();
+  const field = (label: string, value: number, set: (n: number) => void, max: number, step: number, prefix = '') => (
+    <label
+      className={`flex min-w-0 text-left leading-tight ${fit.slim ? 'items-center gap-[6px]' : 'flex-1 flex-col'}`}
+      style={{ color: MUTED, fontSize: fit.px(12, 'small') }}
+    >
       {label}
-      <span className="mt-1 flex items-center rounded-lg px-2" style={{ background: '#0f1115' }}>
-        {prefix && <span className="text-sm text-white">{prefix}</span>}
+      <span
+        className="flex items-center rounded-[8px] px-[8px]"
+        style={{ background: '#0f1115', marginTop: fit.slim ? 0 : 4, width: fit.slim ? 64 : undefined }}
+      >
+        {prefix && (
+          <span className="text-white" style={{ fontSize: fit.px(14, 'small') }}>
+            {prefix}
+          </span>
+        )}
         <input
           type="number"
           inputMode="decimal"
@@ -74,121 +242,82 @@ export const CliPairConfirm = ({
           step={step}
           value={value}
           onChange={(e) => set(Number(e.target.value))}
-          className="w-full bg-transparent py-1.5 text-sm text-white outline-none border-0"
+          className="w-full border-0 bg-transparent px-0 text-white outline-none"
+          style={{ fontSize: fit.px(14, 'small'), paddingTop: fit.tight ? 3 : 6, paddingBottom: fit.tight ? 3 : 6 }}
         />
       </span>
     </label>
   );
-
-  const toggle = (on: boolean, set: (v: boolean) => void, label: string, hint: string) => (
-    <button
-      type="button"
-      onClick={() => set(!on)}
-      className="flex w-full items-center gap-3 rounded-xl px-3 py-1 text-left border-0"
-      style={{ background: PANEL }}
-    >
-      <span
-        className="grid h-5 w-5 place-items-center rounded text-xs font-bold"
-        style={{ background: on ? GOLD : 'transparent', border: `2px solid ${on ? GOLD : MUTED}`, color: '#000' }}
-      >
-        {on ? '✓' : ''}
-      </span>
-      <span className="flex-1">
-        <span className="block text-sm font-semibold text-white">{label}</span>
-        <span className="block text-xs leading-tight" style={{ color: MUTED }}>
-          {hint}
-        </span>
-      </span>
-    </button>
-  );
-
   return (
-    <div className="mx-auto flex min-h-0 w-full max-w-md flex-1 flex-col px-4">
-      <div className="flex min-h-0 flex-1 flex-col items-center overflow-y-auto text-center sm:flex-initial">
-        <PairWarning words={words} />
-        <p className="mb-0 mt-2 text-[13px] leading-snug" style={{ color: MUTED }}>
-          For <b className="text-white">{account?.name || 'this account'}</b> only.{' '}
-          {agent ? 'Its balance is the budget. ' : 'Not an agent account, so it may only mint. '}
-          It always sees balances, prices and activity.
-        </p>
-        <p
-          className="mb-0 mt-1.5 flex flex-wrap items-center justify-center gap-x-2 text-[13px]"
-          style={{ color: MUTED }}
+    <div
+      className="w-full rounded-[12px]"
+      style={{ background: PANEL, marginTop: 4, padding: fit.tight ? '4px 8px' : '8px 12px' }}
+      data-must=""
+    >
+      <div className={`flex gap-[8px] ${fit.slim ? 'justify-between' : ''}`}>
+        {field('Most items', items, setItems, MAX_MINT_ITEMS, 1)}
+        {field(fit.slim ? 'Most USD' : 'Most to spend (USD)', usd, setUsd, MAX_MINT_USD, 0.5, '$')}
+      </div>
+      <p
+        className="font-semibold leading-[1.3]"
+        style={{ color: GOLD, fontSize: fit.px(13, 'small'), marginTop: fit.gap(6), marginBottom: 0 }}
+      >
+        {describeMintLimits(says)} Fees included.
+      </p>
+    </div>
+  );
+};
+
+const CantPair = () => {
+  const fit = useFit();
+  return (
+    <p
+      className="leading-snug"
+      style={{
+        color: 'var(--bw-lt-danger, #FDA29B)',
+        fontSize: fit.px(14, 'small'),
+        marginTop: fit.gap(12),
+        marginBottom: 0,
+      }}
+      data-must=""
+    >
+      {/* Store wording (CTO decision 8, 16 Nov 2026): no trading in the store edition. */}
+      {MARKET_ENABLED
+        ? 'Trading and sending need an agent account (Settings › Agents). Turn on Mint NFTs to pair this account for minting only.'
+        : 'Sending needs an agent account (Settings › Agents). Turn on Mint NFTs to pair this account for minting only.'}
+    </p>
+  );
+};
+
+const Lasts = ({ days, set }: { days: number; set: (d: number) => void }) => {
+  const fit = useFit();
+  return (
+    <div
+      className="flex w-full flex-wrap items-center gap-x-[8px] gap-y-[4px]"
+      style={{ color: MUTED, fontSize: fit.px(14), marginTop: fit.slim ? 4 : fit.gap(8) }}
+      role="radiogroup"
+      aria-label="Lasts"
+      data-must=""
+    >
+      Lasts
+      {[1, 7, 30].map((d) => (
+        <button
+          key={d}
+          type="button"
+          role="radio"
+          aria-checked={days === d}
+          onClick={() => set(d)}
+          className="whitespace-nowrap rounded-full border-0 px-[12px] py-[4px] font-semibold leading-[1.4]"
+          style={{
+            minHeight: 32,
+            background: days === d ? GOLD : PANEL,
+            color: days === d ? '#000' : MUTED,
+            fontSize: fit.px(14),
+          }}
         >
-          Does the terminal show
-          <span
-            className="whitespace-nowrap font-mono text-2xl font-bold leading-none tracking-[0.12em]"
-            style={{ color: GOLD }}
-            data-testid="pair-code"
-          >
-            {formatPairCode(code)}
-          </span>
-          ?
-        </p>
-        <div className="mt-1.5 flex w-full flex-col gap-1">
-          {agent &&
-            MARKET_ENABLED &&
-            market &&
-            toggle(
-              trade,
-              setTrade,
-              MARKET_ENABLED ? 'Buy tokens' : '',
-              MARKET_ENABLED ? 'Within its limits and rules. No percent stop yet' : '',
-            )}
-          {agent &&
-            MARKET_ENABLED &&
-            toggle(strategy, setStrategy, 'Suggest strategies', 'You read and approve each one here first')}
-          {agent && toggle(send, setSend, 'Send BSV', "To anyone, up to the account's daily cap")}
-          {toggle(mint, setMint, 'Mint NFTs', 'Photos, music, video, PDFs, within your limits')}
-          {mint && (
-            <div className="rounded-xl px-3 py-2" style={{ background: PANEL }}>
-              <div className="flex gap-2">
-                {numberField('Most items', maxItems, setMaxItems, MAX_MINT_ITEMS, 1)}
-                {numberField('Most to spend (USD)', maxUsd, setMaxUsd, MAX_MINT_USD, 0.5, '$')}
-              </div>
-              <p className="mb-0 mt-1.5 text-[13px] font-semibold" style={{ color: GOLD }}>
-                {describeMintLimits(limits)} Fees included.
-              </p>
-            </div>
-          )}
-        </div>
-        {!canPair && (
-          <p className="mt-4 text-sm" style={{ color: 'var(--bw-lt-danger, #FDA29B)' }}>
-            {/* Store wording (CTO decision 8, 16 Nov 2026): no trading in the store edition. */}
-            {MARKET_ENABLED
-              ? 'Trading and sending need an agent account (Settings › Agents). Turn on Mint NFTs to pair this account for minting only.'
-              : 'Sending needs an agent account (Settings › Agents). Turn on Mint NFTs to pair this account for minting only.'}
-          </p>
-        )}
-        <div className="mt-2 flex w-full items-center gap-2 text-sm" style={{ color: MUTED }}>
-          Lasts
-          {[1, 7, 30].map((d) => (
-            <button
-              key={d}
-              type="button"
-              onClick={() => setDays(d)}
-              className="rounded-full border-0 px-3 py-1 text-sm font-semibold"
-              style={{ background: days === d ? GOLD : PANEL, color: days === d ? '#000' : MUTED }}
-            >
-              {d === 1 ? '1 day' : `${d} days`}
-            </button>
-          ))}
-        </div>
-      </div>
-      <div className="pt-2" style={{ paddingBottom: 'max(env(safe-area-inset-bottom), 12px)' }}>
-        {words.tick && <PairTick label={words.tick} on={ticked} onChange={setTicked} />}
-        <PairButtons
-          words={words}
-          onStop={onCancel}
-          disabled={!canPair || !id || (!!words.tick && !ticked)}
-          onYes={() =>
-            onConnect(
-              makeGrant(id!, account?.name || 'Agent account', scopes, days, Date.now(), mint ? limits : undefined),
-            )
-          }
-          yesTestId="pair-yes"
-        />
-      </div>
+          {d === 1 ? '1 day' : `${d} days`}
+        </button>
+      ))}
     </div>
   );
 };

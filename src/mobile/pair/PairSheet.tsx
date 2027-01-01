@@ -1,6 +1,8 @@
 import { useKeepOpen } from '../../services/keepOpen';
 import { formatPairCode } from '../../pair/protocol';
-import { isWholeNumber, pairWords, shownHost, type PairSource } from './pairWords';
+import { isWholeNumber, pairWords, shownHost, type PairSource, type PairWords } from './pairWords';
+import { fitAt, LAST_LEVEL } from './fit';
+import { FitCard, useFit, useTextScale } from './fitCard';
 import { PairButtons, PairTick, PairWarning } from './PairWarning';
 import { NumberPad } from './NumberPad';
 import { useEffect, useRef, useState } from 'react';
@@ -47,53 +49,85 @@ export function SiteConfirm({
   const words = pairWords(p.from, { phone: Capacitor.isNativePlatform(), signIn: p.signIn, number: p.number });
   const ready = p.number ? isWholeNumber(typed) : !words.tick || ticked;
   return (
-    <div className="mx-auto flex min-h-0 w-full max-w-md flex-1 flex-col px-4">
-      <div className="flex min-h-0 flex-1 flex-col items-center overflow-y-auto text-center sm:flex-initial">
-        <PairWarning words={words} />
-        <p className="mb-0 mt-3 text-sm" style={{ color: MUTED }}>
-          {p.signIn ? 'Sign in to' : 'Connect to'}
-          {p.proven ? '' : ' a site that claims to be'}
+    <FitCard
+      className="px-[16px]"
+      footStyle={{ paddingBottom: 'max(env(safe-area-inset-bottom), 12px)' }}
+      foot={(seen) => (
+        <>
+          {words.tick && <PairTick label={words.tick} on={ticked} onChange={setTicked} />}
+          <PairButtons
+            words={words}
+            onStop={onStop}
+            onYes={() => onYes(p, typed)}
+            disabled={!ready || !seen}
+            yesTestId="pair-yes"
+          />
+        </>
+      )}
+    >
+      <SiteSays p={p} words={words} typed={typed} onType={setTyped} />
+    </FitCard>
+  );
+}
+
+function SiteSays({
+  p,
+  words,
+  typed,
+  onType,
+}: {
+  p: PendingPair;
+  words: PairWords;
+  typed: string;
+  onType: (v: string) => void;
+}) {
+  const fit = useFit();
+  const grey = { color: MUTED, fontSize: fit.px(14, 'small'), marginBottom: 0 };
+  const long = p.code.length > 4;
+  return (
+    <>
+      <PairWarning words={words} />
+      <p className="leading-[1.4]" style={{ ...grey, marginTop: fit.gap(12) }}>
+        {p.signIn ? 'Sign in to' : 'Connect to'}
+        {p.proven ? '' : ' a site that claims to be'}
+      </p>
+      {/* Always the address the relay saw, never the link's. Not proven, it is only what the other side says it is. */}
+      <p
+        className="m-0 w-full break-all font-bold leading-tight text-white"
+        style={{ fontSize: fit.px(20) }}
+        data-testid="pair-claimed-host"
+        data-must=""
+      >
+        {shownHost(new URL(p.origin).host)}
+      </p>
+      {(p.signInAs || p.signIn) && (
+        <p className="leading-[1.4]" style={{ ...grey, marginTop: fit.gap(4) }} data-testid="pair-sign-in-as">
+          as <span className="font-semibold text-white">{p.signInAs || 'this account'}</span>
         </p>
-        {/* Always the address the relay saw, never the link's. Not proven, it is only what the other side says it is. */}
-        <p className="m-0 break-all text-xl font-bold leading-tight text-white" data-testid="pair-claimed-host">
-          {shownHost(new URL(p.origin).host)}
-        </p>
-        {(p.signInAs || p.signIn) && (
-          <p className="mb-0 mt-1 text-sm" style={{ color: MUTED }} data-testid="pair-sign-in-as">
-            as <span className="font-semibold text-white">{p.signInAs || 'this account'}</span>
+      )}
+      {p.number ? (
+        <NumberPad label={words.digits ?? ''} value={typed} onChange={onType} />
+      ) : (
+        <>
+          <p className="leading-[1.4]" style={{ ...grey, marginTop: fit.gap(12) }}>
+            Does the website show this code?
           </p>
-        )}
-        {p.number ? (
-          <NumberPad label={words.digits ?? ''} value={typed} onChange={setTyped} />
-        ) : (
-          <>
-            <p className="mb-0 mt-3 text-sm" style={{ color: MUTED }}>
-              Does the website show this code?
-            </p>
-            <p
-              className={`m-0 whitespace-nowrap font-mono font-bold ${p.code.length > 4 ? 'text-3xl tracking-[0.15em]' : 'text-4xl tracking-[0.3em]'}`}
-              style={{ color: GOLD }}
-              data-testid="pair-code"
-            >
-              {formatPairCode(p.code)}
-            </p>
-          </>
-        )}
-        <p className="mb-0 mt-3 text-[13px] leading-snug" style={{ color: MUTED }}>
+          <p
+            className={`m-0 whitespace-nowrap font-mono font-bold leading-[1.1] ${long ? 'tracking-[0.15em]' : 'tracking-[0.3em]'}`}
+            style={{ color: GOLD, fontSize: fit.px(long ? 30 : 36) }}
+            data-testid="pair-code"
+            data-must=""
+          >
+            {formatPairCode(p.code)}
+          </p>
+        </>
+      )}
+      {!fit.slim && (
+        <p className="leading-snug" style={{ ...grey, fontSize: fit.px(13, 'small'), marginTop: fit.gap(12) }}>
           The site can ask for approvals, which you&apos;ll see here. It can&apos;t move anything without your OK.
         </p>
-      </div>
-      <div className="pt-3" style={{ paddingBottom: 'max(env(safe-area-inset-bottom), 16px)' }}>
-        {words.tick && <PairTick label={words.tick} on={ticked} onChange={setTicked} />}
-        <PairButtons
-          words={words}
-          onStop={onStop}
-          onYes={() => onYes(p, typed)}
-          disabled={!ready}
-          yesTestId="pair-yes"
-        />
-      </div>
-    </div>
+      )}
+    </>
   );
 }
 
@@ -192,13 +226,22 @@ export default function PairSheet({
       });
   };
 
+  // The bar above a card is one short line, whatever the text size: the card needs the room.
+  const { scale, probe } = useTextScale();
   return createPortal(
     <div className="fixed inset-0 z-[420] flex flex-col" style={{ background: 'var(--bw-bg)' }}>
-      <div className="flex items-center gap-2 px-2 pb-2" style={{ paddingTop: 'max(env(safe-area-inset-top), 12px)' }}>
-        <button onClick={close} aria-label="Back" className="p-2">
+      {probe}
+      <div
+        className="flex shrink-0 items-center gap-[8px] px-[8px] pb-[6px]"
+        style={{ paddingTop: 'max(env(safe-area-inset-top), 8px)' }}
+      >
+        <button onClick={close} aria-label="Back" className="p-[8px]">
           <ArrowLeft size={20} color="white" />
         </button>
-        <span className="text-[16px] font-bold text-white">
+        <span
+          className="min-w-0 font-bold leading-tight text-white"
+          style={{ fontSize: fitAt(LAST_LEVEL, scale).px(16) }}
+        >
           {stage.k === 'confirm' && stage.p.cli
             ? `Pair the ${APP_NAME} CLI`
             : IS_EXTENSION
