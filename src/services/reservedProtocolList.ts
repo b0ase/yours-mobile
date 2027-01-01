@@ -105,6 +105,11 @@ export const EXTERNAL_OK: readonly (readonly [number, string, string])[] = [
   [2, 'bwallet sign in', 'Sign in with bWalletX (bwalletx-connect, bit-sign, bChatX): origin-bound (signInBinding.ts)'],
   [
     2,
+    'bwallet service link',
+    'Linking a partner service (bit-sign b-service-rules.ts): origin-bound (signInBinding.ts)',
+  ],
+  [
+    2,
     'bwalletx id sign in',
     'The b*X sign-on hub: pinned to id.bwalletx.com only (pinnedProtocols.ts, signInBinding.ts)',
   ],

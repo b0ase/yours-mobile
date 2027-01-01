@@ -77,6 +77,8 @@ import {
   FramePairs,
   FramedContext,
   framePolicy,
+  frameSignInRefusal,
+  FRAMED_SIGN_IN_REFUSAL,
   isFamilyPair,
   isTopPageOnly,
   needsPairApproval,
@@ -595,7 +597,8 @@ import {
   type MintSheet,
 } from './services/pinnedMint';
 import { oneUseGrant } from './services/oneShotGrant';
-import { signInBindingRefusal } from './services/signInBinding';
+import { isBoundSignCall, signInBindingRefusal } from './services/signInBinding';
+import { signInRefused, tellSignInRefused, type SignInRefused } from './services/signInRefused';
 import { answerWithoutSheet, type SheetlessRequest } from './services/sheetlessAnswer';
 import { isOneUseRequestID } from './services/sharedKeySigning';
 import {
@@ -2457,6 +2460,17 @@ let framePairCounter = 0;
  * "Let <frame> use your wallet inside <top>?" The first spend/sign from a new (frame, top) pair. Rides the reconnect
  * request plumbing (RECONNECT_ID_PREFIX: answered here, never sent to the permission manager, never a grant).
  */
+/** A refused sign-in: logged, and one line to the person (services/signInRefused.ts). */
+const noteSignInRefused = (r: SignInRefused | null) =>
+  tellSignInRefused(r, (message) => {
+    void chrome.notifications?.create('bwx-sign-in-refused', {
+      type: 'basic',
+      iconUrl: 'icons/icon128.png',
+      title: APP_NAME,
+      message,
+    });
+  });
+
 const askFramePair = (originator: string, topHost: string): Promise<void> =>
   new Promise<void>((resolve, reject) => {
     const requestID = `${RECONNECT_ID_PREFIX}frame-${Date.now().toString(36)}-${(framePairCounter++).toString(36)}`;
@@ -4701,6 +4715,7 @@ if (!(
     if (!isFromExtension && message?.originator !== ADMIN_ORIGINATOR) {
       const refusal = signInBindingRefusal(String(message?.action ?? ''), message?.params, sender.origin);
       if (refusal) {
+        noteSignInRefused(signInRefused(String(message?.action ?? ''), message?.params, sender.origin, refusal));
         sendResponse({ type: message?.action, success: false, error: refusal, code: refusalCode(refusal) });
         return true;
       }
@@ -4719,6 +4734,15 @@ if (!(
       const frame = framePolicy(sender);
       if (!frame.ok) {
         sendResponse({ type: message?.action, success: false, error: frame.error, code: ORIGIN_CODE });
+        return true;
+      }
+      // A framed page signs nobody in, but for the exact cases in frameAccess.ts. Before the pair sheet.
+      const signInTop = isBoundSignCall(String(message?.action ?? ''), message?.params) ? frameSignInRefusal(sender) : null;
+      if (signInTop) {
+        noteSignInRefused(
+          signInRefused(message.action, message.params, sender.origin, FRAMED_SIGN_IN_REFUSAL, signInTop),
+        );
+        sendResponse({ type: message.action, success: false, error: FRAMED_SIGN_IN_REFUSAL, code: ORIGIN_CODE });
         return true;
       }
       if (frame.framed) {

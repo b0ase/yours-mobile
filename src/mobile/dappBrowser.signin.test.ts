@@ -95,6 +95,33 @@ describe('handleSiteCall binds sign-ins to the calling origin', () => {
     expect(reached).toEqual([]);
   });
 
+  test('a service link is held to the calling origin too, and a parent or subdomain is another site', async () => {
+    const text = (origin: string) =>
+      [
+        'Link Shop to your bWalletX',
+        '',
+        'Shop may take its fees from your balance: at most $1 a charge and $20 a day.',
+        'You can unlink it at any time.',
+        '',
+        'Service: shop',
+        `Origin: ${origin}`,
+        `Identity: 02${'ab'.repeat(32)}`,
+        `Nonce: ${NONCE}`,
+        `Expires: ${soon()}`,
+      ].join('\n');
+    const ask = (page: string) =>
+      handleSiteCall(page, `${page}/`, 'createSignature', sig('bwallet service link', text(GOOD)));
+    for (const page of [EVIL, 'https://sub.good-signin.example', 'https://example']) {
+      reset();
+      expect(await ask(page)).toMatchObject({ success: false, code: 'ERR_PROTOCOL_REFUSED' });
+      expect(gateCalls).toEqual([]);
+      expect(reached).toEqual([]);
+    }
+    reset();
+    expect(await ask(GOOD)).toMatchObject({ success: true });
+    expect(reached).toEqual([{ action: 'createSignature', originator: 'good-signin.example' }]);
+  });
+
   test("the site's own challenge goes on to the gate and the wallet (whose sheet then asks)", async () => {
     reset();
     const r = await handleSiteCall(

@@ -3,6 +3,7 @@ import { decrypt } from '../utils/crypto';
 import type { PlatformHooks } from '../platform';
 import { YoursNative, isNative, type BiometryType } from './native';
 import { IS_TAURI } from './desktop/ipc';
+import { toast } from './toast';
 import { afterUnlockRead, enrolmentOffer, lockScreenMode, type UnlockRead } from './biometricDecision';
 
 /**
@@ -71,14 +72,6 @@ export const sheet = (title: string, body: string, primary: string, secondary: s
     no.addEventListener('click', () => done(false));
     document.body.appendChild(el);
   });
-
-const toast = (text: string) => {
-  const el = document.createElement('div');
-  el.className = 'yours-toast';
-  el.textContent = text;
-  document.body.appendChild(el);
-  setTimeout(() => el.remove(), 3500);
-};
 
 // Enrolment -----------------------------------------------------------------
 

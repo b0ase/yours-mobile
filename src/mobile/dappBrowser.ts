@@ -12,6 +12,8 @@ import { refusalCode } from '../services/reservedProtocols';
 import { NOT_READY, ORIGIN_CODE, UNSUPPORTED_CODE, answerLost } from '../services/failureClass';
 import { siteFailure, withFailureFields } from '../services/siteError';
 import { signInBindingRefusal } from '../services/signInBinding';
+import { signInRefused, tellSignInRefused } from '../services/signInRefused';
+import { toast } from './toast';
 import { isPairedHost, originatorForOrigin } from '../services/originKey';
 import { liveBchatUrl } from '../services/bchatOrigin';
 import {
@@ -118,6 +120,13 @@ export const sheetOverBrowser = (on: boolean) => {
   onOverlayCountChanged(overlayCount);
 };
 
+/** One line from the wallet about the site on screen. The full-screen browser covers the wallet, so it steps aside. */
+const showOverSite = (words: string) => {
+  sheetOverBrowser(true);
+  toast(words, 4500);
+  setTimeout(() => sheetOverBrowser(false), 4500);
+};
+
 /** Approval prompts render in the wallet WebView, under the browser: step it aside. */
 export const onOverlayCountChanged = (raw: number) => {
   overlayCount = raw;
@@ -190,7 +199,10 @@ export const handleSiteCall = async (
   // SSO hub's protocol from anywhere but the hub, is refused here, before the Face ID gate and any sheet. background.ts
   // checks again with the sender origin this call carries.
   const signIn = signInBindingRefusal(type, params, o.origin);
-  if (signIn) return { success: false, error: signIn, code: refusalCode(signIn) };
+  if (signIn) {
+    tellSignInRefused(signInRefused(type, params, o.origin, signIn), showOverSite);
+    return { success: false, error: signIn, code: refusalCode(signIn) };
+  }
   const chrome = contextFor(o, url);
   // Store edition (CTO, A9): a site's purchase, listing or cancelled listing is refused BEFORE Face ID, by the same
   // check the wallet-side backstop runs (services/storeMarketGate.ts storeMarketRefusal). SITE_MARKET_ACTIONS_ENABLED is

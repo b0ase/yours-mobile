@@ -18,6 +18,7 @@ import {
   type LoginAsk,
   type PairLoginDeps,
   PAIRED_HUB_REFUSAL,
+  PAIRED_LINK_REFUSAL,
 } from './pairLogin';
 
 const ORIGIN = 'https://www.bchatx.com';
@@ -98,6 +99,53 @@ describe('login signature', () => {
       expect(r && 'error' in r && r.error.code).toBe('REJECTED');
       expect(asks).toHaveLength(0);
       expect(calls).toHaveLength(0);
+    }
+  });
+
+  test('a service link is never signed over a pairing, not even for the paired site', async () => {
+    const { d, asks, calls } = deps();
+    for (const data of ['anything', loginMessage(ORIGIN, NONCE, EXP)]) {
+      const p = { ...login({}, data), protocolID: [2, ' Bwallet service link'] };
+      const r = await handlePairLoginCall('CHL', ORIGIN, 'createSignature', p, d, NOW);
+      expect(r && 'error' in r && r.error.code).toBe('REJECTED');
+    }
+    expect(asks).toHaveLength(0);
+    expect(calls).toHaveLength(0);
+  });
+
+  test('a proper service link over a pairing: the phone says where it can be done', async () => {
+    const site = 'https://shop.example';
+    const text = [
+      'Link Shop to your bWalletX',
+      '',
+      'Shop may take its fees from your balance: at most $1 a charge and $20 a day.',
+      'You can unlink it at any time.',
+      '',
+      'Service: shop',
+      `Origin: ${site}`,
+      `Identity: 02${'ab'.repeat(32)}`,
+      `Nonce: ${NONCE}`,
+      `Expires: ${EXP}`,
+    ].join('\n');
+    const shown: string[] = [];
+    const g = globalThis as { document?: unknown };
+    const was = Object.getOwnPropertyDescriptor(g, 'document');
+    const el = { className: '', textContent: '', setAttribute: () => undefined, remove: () => undefined };
+    Object.defineProperty(g, 'document', {
+      configurable: true,
+      value: { createElement: () => el, body: { appendChild: () => void shown.push(el.textContent) } },
+    });
+    try {
+      const { d, asks, calls } = deps();
+      const p = { ...login({}, text), protocolID: [2, 'bwallet service link'] };
+      const r = await handlePairLoginCall('CHL2', site, 'createSignature', p, d, NOW);
+      expect(r).toEqual({ error: { code: 'REJECTED', message: PAIRED_LINK_REFUSAL } });
+      expect(shown).toEqual([PAIRED_LINK_REFUSAL]);
+      expect(PAIRED_LINK_REFUSAL).toMatch(/^This can't be done from a paired phone\. Open the page in \w+, or use the/);
+      expect([...asks, ...calls]).toEqual([]);
+    } finally {
+      if (was) Object.defineProperty(g, 'document', was);
+      else delete g.document;
     }
   });
 

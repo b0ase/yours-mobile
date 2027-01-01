@@ -167,7 +167,15 @@ may then be remembered for that site; a remembered answer only ever signs that s
 every time, and its sheet says the site only "claims to be" the host, because a pairing can't prove it.
 
 Site owners: build the challenge from the page's exact origin (scheme, host and port, e.g. `https://www.example.com`,
-not `https://example.com`), or the wallet refuses it.
+not `https://example.com`), or the wallet refuses it. The nonce is 8 to 128 letters, digits, `-` or `_`. On your own
+machine `http://localhost:3000` signs in to itself; `127.0.0.1` and other ports are different origins. A page inside
+another site's page can't ask for a sign-in: open it on its own.
+
+`[2, 'bwallet service link']` (linking a partner service) follows the same rule: bit-sign's exact link text, naming the
+page's own origin. It is not signed over a paired phone.
+
+When a sign-in is refused, the person sees one line ("This page asked to sign you in to a different site. Nothing was
+signed.") and the page gets the error, so show your own message too.
 
 The b\*X sign-on hub has its own protocol, `[2, 'bwalletx id sign in']`, pinned to `https://id.bwalletx.com`
 (plus `http://localhost:3400` in dev builds); any other site is refused for it. Its text is
