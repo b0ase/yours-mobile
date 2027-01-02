@@ -18,24 +18,37 @@ let sheet: typeof import('./SendConfirmation');
 const g = globalThis as { SVGElement?: unknown };
 const hadSvg = 'SVGElement' in g;
 beforeAll(async () => {
+  performance.now = () => realNow() + ahead;
   dom = miniDom();
   if (!hadSvg) g.SVGElement = class {};
   sheet = await import('./SendConfirmation');
 });
 afterEach(() => dom.clear());
 afterAll(async () => {
+  performance.now = realNow;
   await dom.restore();
   if (!hadSvg) delete g.SVGElement;
 });
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const read = () => wait(sheet.SHEET_READ_MS + 20);
+const realNow = performance.now.bind(performance);
+let ahead = 0;
+/** The sheet is on the screen, and there long enough to be read. The clock is moved, so a slow machine is no different. */
+const read = async () => {
+  for (let i = 0; i < 2; i++) await dom.run(() => new Promise<unknown>((r) => requestAnimationFrame(r)));
+  ahead += sheet.SHEET_READ_MS;
+};
+/** Nothing else runs for this long: a slow phone. */
+const busy = (ms: number) => {
+  for (const until = realNow() + ms; realNow() < until; );
+};
 
 /** A page that pays: the sheet closes as soon as it is confirmed, as the Send page's does. */
-const page = (o: { guard?: boolean; stays?: boolean; pay?: () => Promise<void> } = {}) => {
+const page = (o: { guard?: boolean; stays?: boolean; slow?: number; pay?: () => Promise<void> } = {}) => {
   const log: string[] = [];
   const Page = () => {
     const [open, setOpen] = useState(false);
     const once = useOneAtATime();
+    if (open && o.slow) busy(o.slow);
     const pay = async () => {
       if (!o.stays) setOpen(false);
       log.push('pay');
@@ -68,7 +81,7 @@ describe('the sheet', () => {
       await dom.click('Review');
       await read();
       const send = dom.grab('Send');
-      await Promise.all([send(), wait(gap).then(send)]);
+      await Promise.all([send(), wait(gap).then(() => send())]);
       await send(); // and once more, whatever is left of it on the page
       expect(p.log).toEqual(['pay']);
     });
@@ -78,14 +91,29 @@ describe('the sheet', () => {
     await dom.click('Review');
     await read();
     const send = dom.grab('Send');
-    await Promise.all([send(), wait(30).then(send)]);
+    await Promise.all([send(), wait(30).then(() => send())]);
     expect(p.log).toEqual(['pay']);
   });
   test('the second tap on the button that opened it is not an answer to it', async () => {
     const p = page();
     await p.show();
+    const first = performance.now();
     await dom.click('Review');
+    // However long the page took to open it, and to hear of this.
+    await dom.grab('Send')(first + 200);
+    expect(p.log).toEqual([]);
+    await read();
+    await dom.grab('Send')(first + 200);
+    expect(p.log).toEqual([]);
     await dom.grab('Send')();
+    expect(p.log).toEqual(['pay']);
+  });
+  test('nor where the phone takes longer to draw it than the finger to tap twice', async () => {
+    const p = page({ slow: 400 });
+    await p.show();
+    const first = performance.now();
+    await dom.click('Review');
+    await dom.grab('Send')(first + 200);
     expect(p.log).toEqual([]);
     await read();
     await dom.grab('Send')();

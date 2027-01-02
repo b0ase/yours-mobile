@@ -53,7 +53,12 @@ type Props = {
   /** What the box is doing, plus the resolved name when there is one. */
   /** Send card: a taller box with larger text (phone-first, big tap target). */
   big?: boolean;
-  onStatus?: (status: 'empty' | 'typing' | 'loading' | 'error' | 'ready', resolved?: Resolved) => void;
+  /** `address`: ready as a bare address, which has no name. */
+  onStatus?: (
+    status: 'empty' | 'typing' | 'loading' | 'error' | 'ready',
+    resolved?: Resolved,
+    address?: string,
+  ) => void;
 };
 
 /** The domain of a typed name@domain that is NOT ours (the picker shows it), else '' (= bWalletX). */
@@ -123,7 +128,8 @@ export const NameInput = ({ theme, value, onChange, asset, placeholder, style, a
     if (p.kind === 'empty' || p.kind === 'address') {
       setState({ s: 'idle' });
       emit(p.kind === 'address' ? p.address : '');
-      status.current?.(p.kind === 'empty' ? 'empty' : 'ready');
+      if (p.kind === 'address') status.current?.('ready', undefined, p.address);
+      else status.current?.('empty');
       return;
     }
     // Invalid input is never handed upstream as an address, and the message shown here is the same

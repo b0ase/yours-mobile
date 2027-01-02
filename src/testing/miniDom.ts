@@ -239,7 +239,8 @@ export const miniDom = (url = 'https://wallet.test/') => {
         (is(n.textContent.trim()) || is(n.attrs['aria-label'] ?? '') || is(n.attrs.placeholder ?? '')),
     );
   };
-  const event = (target: unknown) => ({
+  const event = (target: unknown, timeStamp = performance.now()) => ({
+    timeStamp,
     target,
     currentTarget: target,
     stopPropagation: nothing,
@@ -277,12 +278,15 @@ export const miniDom = (url = 'https://wallet.test/') => {
       await dom.run(() => void handler(hit[0], 'onClick')?.(event(hit[0])));
       await dom.settle();
     },
-    /** A button as it is drawn now, to press later: what a finger hits while the page is still changing. */
+    /**
+     * A button as it is drawn now, to press later: what a finger hits while the page is still changing. `at`: when the
+     * finger came down, where the page hears of it only later.
+     */
     grab: (label: Label, tag?: string) => {
       const n = find(label, tag)[0];
       if (!n) throw new Error(`Nothing called ${label}. On the page: ${dom.text()}`);
       const press = handler(n, 'onClick');
-      return () => dom.run(() => void press?.(event(n)));
+      return (at?: number) => dom.run(() => void press?.(event(n, at)));
     },
     type: async (label: Label, value: string, tag = 'INPUT') => {
       const hit = find(label, tag);

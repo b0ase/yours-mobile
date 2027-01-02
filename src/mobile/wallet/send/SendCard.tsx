@@ -17,6 +17,7 @@ import {
   balanceLine,
   fmtUsd,
   loadRecents,
+  forgetPending,
   notePending,
   parseAmount,
   pastedRecipient,
@@ -250,7 +251,7 @@ export const SendCard = (p: Props) => {
               big
               value={r.address}
               onChange={(v) => p.onUpdate(r.id, 'address', v)}
-              onStatus={(s, resolved) => {
+              onStatus={(s, resolved, address) => {
                 setStatus((m) => ({ ...m, [r.id]: s }));
                 const label = resolved
                   ? resolved.input.startsWith('$')
@@ -258,9 +259,8 @@ export const SendCard = (p: Props) => {
                     : (resolved.displayName ?? resolved.input)
                   : '';
                 setNames((n) => ({ ...n, [r.id]: label }));
-                if (s === 'ready' && resolved) {
-                  notePending(resolved.target, sendPayeeMeta(resolved, label));
-                }
+                if (s === 'ready' && resolved) notePending(resolved.target, sendPayeeMeta(resolved, label));
+                else if (address) forgetPending(address);
               }}
               style={{ width: '100%', margin: '0' }}
             />

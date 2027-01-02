@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, test } from 'bun:test';
 import {
   canonPaymail,
   canonPayee,
@@ -11,7 +11,7 @@ import {
   sendPayeeMeta,
   shape,
 } from './payee';
-import { loadRecents, notePending, pendingMeta, rememberSent } from './sendLogic';
+import { forgetPending, loadRecents, notePending, pendingMeta, rememberSent } from './sendLogic';
 
 const mem = () => {
   const m = new Map<string, string>();
@@ -208,6 +208,8 @@ describe('OpNS names get the same warnings (b-Aware 899)', () => {
   };
   const A = '1BoatSLRHtKNngkdXEeobR76b53LETtpyT';
   const B = '1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa';
+  // What a name led to is kept for the session: other test files run in this same one.
+  afterAll(() => [A, B].forEach(forgetPending));
   const opns = (input: string, target: string) => ({ input, target, via: 'opns-owner' as const });
 
   test('paying a name by its address warns of a look-alike, and the name paid is remembered', () => {

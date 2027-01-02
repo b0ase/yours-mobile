@@ -23,6 +23,39 @@ const txidOf = (n: number) => n.toString(16).padStart(64, '0');
 const never = () => new Promise<never>(() => undefined);
 type How = 'fine' | 'refuses' | 'hangs' | 'fails';
 
+/**
+ * Runs `f` on a clock that moves only when nothing is left to do but wait, straight to the next timer: what is measured
+ * is what the code waits for, the same on any machine.
+ */
+const onItsOwnClock = async <T>(f: () => Promise<T>): Promise<{ got: T; ms: number }> => {
+  const real = { setTimeout, clearTimeout, date: Date.now, perf: performance.now };
+  const [date, perf] = [Date.now(), performance.now()];
+  const waiting = new Map<number, { at: number; run: () => void }>();
+  let [now, ids, over] = [0, 0, false];
+  const g = globalThis as { setTimeout: unknown; clearTimeout: unknown };
+  g.setTimeout = (run: () => void, ms = 0) => (waiting.set(++ids, { at: now + Math.max(0, ms), run }), ids);
+  g.clearTimeout = (id: number) => void waiting.delete(id);
+  Date.now = () => date + now;
+  performance.now = () => perf + now;
+  try {
+    const got = f().finally(() => void (over = true));
+    got.catch(() => undefined);
+    for (;;) {
+      for (let i = 0; i < 20 && !over; i++) await new Promise((r) => setImmediate(r));
+      if (over) return { got: await got, ms: now };
+      const next = [...waiting].sort(([a, x], [b, y]) => x.at - y.at || a - b)[0];
+      if (!next) throw new Error('It waits for something that will never come');
+      waiting.delete(next[0]);
+      now = Math.max(now, next[1].at);
+      next[1].run();
+    }
+  } finally {
+    Object.assign(g, { setTimeout: real.setTimeout, clearTimeout: real.clearTimeout });
+    Date.now = real.date;
+    performance.now = real.perf;
+  }
+};
+
 /** A wallet of `size` coins behind the real check, with what each source does. Times are a twentieth of the real ones. */
 const wallet = (
   size: number,
@@ -100,12 +133,13 @@ const wallet = (
   );
   expect(ok).toBe(true);
   const pay = async (args: object = { bwxWalletOriginated: false }) => {
-    const t0 = performance.now();
-    const r = await (storage.createAction as unknown as (a: object) => Promise<{ reference: string }>)(args).then(
-      (plan) => plan.reference,
-      (e: unknown) => e as Error,
+    const { got: r, ms } = await onItsOwnClock(() =>
+      (storage.createAction as unknown as (a: object) => Promise<{ reference: string }>)(args).then(
+        (plan) => plan.reference,
+        (e: unknown) => e as Error,
+      ),
     );
-    return { r, seconds: ((performance.now() - t0) * 20) / 1000 };
+    return { r, seconds: (ms * 20) / 1000 };
   };
   return Object.assign(w, { pay });
 };

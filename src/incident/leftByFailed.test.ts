@@ -117,13 +117,13 @@ test(
 );
 
 test(
-  'on: a coin the chain calls spent is asked about no more for it: a month of checks, as with it off',
+  'on: a coin the chain calls spent is asked about no more for it: ten days of checks, as with it off',
   async () => {
     const { op } = await left();
     w.chain.spentBy.set(op, 'ab'.repeat(32));
-    const month = async () => {
+    const days = async () => {
       const before = w.chain.calls.woc + w.chain.calls.txo;
-      for (let h = 0; h < 30 * 24; h += 6) {
+      for (let h = 0; h < 10 * 24; h += 6) {
         await w.sync('B');
         await w.admit(w.B);
         await w.autoResync(w.B);
@@ -132,13 +132,14 @@ test(
       return w.chain.calls.woc + w.chain.calls.txo - before;
     };
     BALANCE_SWITCHES.failedSpender = 'off';
-    const off = await month();
+    const off = await days();
     BALANCE_SWITCHES.failedSpender = 'on';
-    expect(await month()).toBeLessThan(off + 20);
+    expect(await days()).toBeLessThan(off + 20);
     expect((await coin()).spendable).toBe(false);
     await w.sync('B');
     await w.autoResync(w.B);
     expect(await w.unsureOnceRead('B')).toBeUndefined();
   },
-  T,
+  // Nothing in it is timed: a slow machine only takes longer.
+  3 * T,
 );

@@ -1,5 +1,6 @@
 import { useRef } from 'react';
 import { useAboutToPay } from '../hooks/useAboutToPay';
+import { pressedAt, useOnScreen } from '../hooks/useOnScreen';
 import { useKeepOpen } from '../services/keepOpen';
 import { motion, AnimatePresence } from 'framer-motion';
 import { AlertTriangle, Send } from 'lucide-react';
@@ -62,7 +63,7 @@ export type SendConfirmationProps = {
   onCancel: () => void;
 };
 
-/** A press this soon after the sheet opens was meant for the button that opened it, not for what the sheet says. */
+/** A press this soon after the sheet is there to be read was meant for the button that opened it, not for what the sheet says. */
 export const SHEET_READ_MS = 300;
 
 export const SendConfirmation = (props: SendConfirmationProps) => {
@@ -89,14 +90,14 @@ export const SendConfirmation = (props: SendConfirmationProps) => {
   // One opened sheet confirms at most once. It is still on screen for a moment while it fades out, with this payment's
   // button on it, so what counts is kept here and read at the press itself, not at the last render. Only opening the
   // sheet again starts over: a payment that was refused closes it, and the next Send opens a new one.
-  const sheet = useRef({ open: false, openedAt: 0, confirmed: false, approval: '' });
-  if (show && !sheet.current.open)
-    sheet.current = { open: true, openedAt: Date.now(), confirmed: false, approval: newApproval() };
+  const sheet = useRef({ open: false, confirmed: false, approval: '' });
+  const since = useOnScreen(show);
+  if (show && !sheet.current.open) sheet.current = { open: true, confirmed: false, approval: newApproval() };
   else if (!show) sheet.current.open = false;
-  const confirmOnce = () => {
+  const confirmOnce = (e?: { timeStamp?: number }) => {
     const s = sheet.current;
-    const age = Date.now() - s.openedAt;
-    if (!s.open || s.confirmed || problem || (age >= 0 && age < SHEET_READ_MS)) return;
+    if (!s.open || s.confirmed || problem) return;
+    if (since.current === undefined || pressedAt(e) - since.current < SHEET_READ_MS) return;
     s.confirmed = true;
     onConfirm(s.approval);
   };

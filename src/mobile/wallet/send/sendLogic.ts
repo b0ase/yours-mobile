@@ -171,6 +171,9 @@ export const notePending = (target: string, meta: PendingMeta) => {
   if (target) pending.set(target, meta);
 };
 
+/** A bare address was typed or pasted: a name that led to it earlier isn't who is paid now. */
+export const forgetPending = (target: string) => void pending.delete(target);
+
 /** The resolved name seen for a destination in this session (confirm sheet). */
 export const pendingMeta = (target: string) => pending.get(target);
 
