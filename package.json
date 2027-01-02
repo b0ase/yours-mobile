@@ -84,7 +84,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json",
-    "test": "bun test src site/test relay/e2e && node --test relay/relay.node-test.mjs",
+    "test": "bun test --parallel=4 --timeout=30000 src site/test relay/e2e && node --test relay/relay.node-test.mjs",
     "verify:build": "tsx scripts/verify-build.ts",
     "package": "tsx scripts/package.ts",
     "release": "tsx scripts/release.ts",
