@@ -237,9 +237,16 @@ describe('following is never automatic', () => {
 
   test('the only follow call in the wallet is the Follow button’s handler', () => {
     const src = (p: string) => readFileSync(join(import.meta.dir, p), 'utf8');
-    const files = ['ChannelScreen.tsx', 'ChannelLinks.tsx', 'channels.ts', 'nav.ts', '../tabs/ChatPage.tsx'];
+    const files = [
+      'ChannelScreen.tsx',
+      'ChannelLinks.tsx',
+      'channels.ts',
+      'nav.ts',
+      '../tabs/ChatPage.tsx',
+      '../tabs/RoomSheets.tsx',
+    ];
     const counts = files.map((f) => (src(f).match(/\.follow\(/g) ?? []).length);
-    expect(counts).toEqual([1, 0, 0, 0, 0]);
+    expect(counts).toEqual([1, 0, 0, 0, 0, 0]);
     const screen = src('ChannelScreen.tsx');
     const at = screen.indexOf('.follow(');
     const handler = screen.lastIndexOf('const onFollowTap', at);

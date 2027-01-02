@@ -1,3 +1,4 @@
+import { usePayments } from '../../hooks/usePayments';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import validate from 'bitcoin-address-validation';
@@ -92,6 +93,7 @@ export const NftDetail = ({
 }) => {
   useBackClose(true, onClose);
   const { apiContext, chromeStorageService } = useServiceContext();
+  const payOnce = usePayments(apiContext);
   const { theme } = useTheme();
   const origin = normalizeOutpoint(item.origin) || normalizeOutpoint(item.output.outpoint);
   const collection = getTagValue(item.output.tags, 'collection') || getTagValue(item.output.tags, 'collectionId');
@@ -161,23 +163,24 @@ export const NftDetail = ({
   };
   useEffect(() => endHold, []);
   const canBurn = burnConfirmEnabled({ typed, held, busy: burnBusy, done: !!burned });
-  const burn = async () => {
-    if (!canBurn) return;
-    setBurnBusy(true);
-    setBurnErr('');
-    try {
-      const r = await burnNft(apiContext, item.output);
-      if ('error' in r) return setBurnErr(r.error);
-      setBurned(r.txid);
-      setBurning(false);
-      onSent();
-    } catch (e) {
-      setBurnErr(`Not confirmed: ${e instanceof Error ? e.message : String(e)}. Check History before burning again.`);
-    } finally {
-      setBurnBusy(false);
-      setHeld(false);
-    }
-  };
+  const burn = () =>
+    payOnce('item', async (apiContext) => {
+      if (!canBurn) return;
+      setBurnBusy(true);
+      setBurnErr('');
+      try {
+        const r = await burnNft(apiContext, item.output);
+        if ('error' in r) return setBurnErr(r.error);
+        setBurned(r.txid);
+        setBurning(false);
+        onSent();
+      } catch (e) {
+        setBurnErr(`Not confirmed: ${e instanceof Error ? e.message : String(e)}. Check History before burning again.`);
+      } finally {
+        setBurnBusy(false);
+        setHeld(false);
+      }
+    });
   const copyOutpoint = async () => {
     try {
       await navigator.clipboard.writeText(outpoint);
@@ -205,82 +208,83 @@ export const NftDetail = ({
     }
   };
 
-  const send = async () => {
-    const assetId = readAssetIdTag(item.output.tags);
-    if (!assetId) return setFailed('This NFT is missing a tracking id and cannot be sent yet. Try Refresh.');
-    // sendOrdinals spends what the id loads: it must be this NFT and no other (review 16b, R2).
-    if (!(await assetIdIsOnly(apiContext.wallet as never, assetId, item.output.outpoint).catch(() => false)))
-      return setFailed(ASSET_ID_MISMATCH);
-    setBusy(true);
-    setFailed('');
-    try {
-      const viaWallet = !!toKey && keyMode === 'wallet';
-      const memo = note.trim().slice(0, NOTE_MAX);
-      const transfer = !toKey
-        ? { id: assetId, address: to }
-        : viaWallet
-          ? { id: assetId, counterparty: toKey.pubkey }
-          : {
-              id: assetId,
-              address: toKey.address,
-              ...(memo ? { map: noteMap(encryptNoteForKey(memo, toKey.raw)) } : {}),
-            };
-      const res = await sendOrdinals.execute(apiContext, { transfers: [transfer] });
-      if (!res.txid || res.error) {
-        // Known codes keep their wording; anything else shows the real message, never a bare "unknown error, try
-        // again" (vexvoid, 12 Oct 2026: that hid why sends failed and invited repeats).
-        const known = getErrorMessage(res.error);
-        throw new Error(
-          known.startsWith('An unknown error')
-            ? `Not sent: ${String(res.error || 'the wallet returned no transaction')}. Check History before sending again.`
-            : known,
-        );
-      }
-      if (toKey) {
-        if (viaWallet) {
-          // The derivation details (and note, BRC-2 to the identity key) go as a bMail so their wallet can read it.
-          try {
-            await sendMail(apiContext.wallet as unknown as WalletInterface, {
-              to: toKey.pubkey,
-              toLabel: toName ?? shortKey(toKey.raw),
-              sealed: {
-                subject: `An NFT for you: ${item.name}`.slice(0, 120),
-                body: memo || `${item.name} is on its way to your wallet.`,
-                ordinal: {
-                  txid: res.txid,
-                  deliveries: res.deliveries ?? [],
-                  name: item.name,
-                  tags: receiptTags(item.output.tags),
-                },
-              },
-              sats: 0,
-              replyPaidSats: 0,
-            });
-          } catch (e) {
-            console.warn('[send to key] NFT sent; the delivery letter did not go', e);
-          }
+  const send = () =>
+    payOnce('item', async (apiContext) => {
+      const assetId = readAssetIdTag(item.output.tags);
+      if (!assetId) return setFailed('This NFT is missing a tracking id and cannot be sent yet. Try Refresh.');
+      // sendOrdinals spends what the id loads: it must be this NFT and no other (review 16b, R2).
+      if (!(await assetIdIsOnly(apiContext.wallet as never, assetId, item.output.outpoint).catch(() => false)))
+        return setFailed(ASSET_ID_MISMATCH);
+      setBusy(true);
+      setFailed('');
+      try {
+        const viaWallet = !!toKey && keyMode === 'wallet';
+        const memo = note.trim().slice(0, NOTE_MAX);
+        const transfer = !toKey
+          ? { id: assetId, address: to }
+          : viaWallet
+            ? { id: assetId, counterparty: toKey.pubkey }
+            : {
+                id: assetId,
+                address: toKey.address,
+                ...(memo ? { map: noteMap(encryptNoteForKey(memo, toKey.raw)) } : {}),
+              };
+        const res = await sendOrdinals.execute(apiContext, { transfers: [transfer] });
+        if (!res.txid || res.error) {
+          // Known codes keep their wording; anything else shows the real message, never a bare "unknown error, try
+          // again" (vexvoid, 12 Oct 2026: that hid why sends failed and invited repeats).
+          const known = getErrorMessage(res.error);
+          throw new Error(
+            known.startsWith('An unknown error')
+              ? `Not sent: ${String(res.error || 'the wallet returned no transaction')}. Check History before sending again.`
+              : known,
+          );
         }
-        if (memo)
-          saveSentKeyNote({
-            at: Date.now(),
-            key: toKey.raw,
-            address: toKey.address,
-            mode: keyMode,
-            txid: res.txid,
-            note: memo,
-          });
+        if (toKey) {
+          if (viaWallet) {
+            // The derivation details (and note, BRC-2 to the identity key) go as a bMail so their wallet can read it.
+            try {
+              await sendMail(apiContext.wallet as unknown as WalletInterface, {
+                to: toKey.pubkey,
+                toLabel: toName ?? shortKey(toKey.raw),
+                sealed: {
+                  subject: `An NFT for you: ${item.name}`.slice(0, 120),
+                  body: memo || `${item.name} is on its way to your wallet.`,
+                  ordinal: {
+                    txid: res.txid,
+                    deliveries: res.deliveries ?? [],
+                    name: item.name,
+                    tags: receiptTags(item.output.tags),
+                  },
+                },
+                sats: 0,
+                replyPaidSats: 0,
+              });
+            } catch (e) {
+              console.warn('[send to key] NFT sent; the delivery letter did not go', e);
+            }
+          }
+          if (memo)
+            saveSentKeyNote({
+              at: Date.now(),
+              key: toKey.raw,
+              address: toKey.address,
+              mode: keyMode,
+              txid: res.txid,
+              note: memo,
+            });
+        }
+        const name = toName && toName !== to ? toName : shortAddr(to);
+        setSent({ txid: res.txid, name });
+        celebrateSend(res, { amount: { kind: 'nft', count: 1, name: item.name }, recipients: [to] });
+        setSending(false);
+        onSent();
+      } catch (e) {
+        setFailed(e instanceof Error ? e.message : 'Not sent. Check History before sending again.');
+      } finally {
+        setBusy(false);
       }
-      const name = toName && toName !== to ? toName : shortAddr(to);
-      setSent({ txid: res.txid, name });
-      celebrateSend(res, { amount: { kind: 'nft', count: 1, name: item.name }, recipients: [to] });
-      setSending(false);
-      onSent();
-    } catch (e) {
-      setFailed(e instanceof Error ? e.message : 'Not sent. Check History before sending again.');
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
 
   const validTo = !!to && validate(to);
   const account = chromeStorageService.getCurrentAccountObject().account;

@@ -286,6 +286,29 @@ describe('receipt on payment', () => {
     expect(notes.length).toBe(2); // the director hears about the extra payment too
   });
 
+  test('two full payments recorded at the same moment: the first stands, the other is marked as extra', async () => {
+    const { h, st } = await setup();
+    await h['offer-register']({}, await signed(company, 'offer-register', fields()));
+    st.markDuplicateReceipt = async (txid, record) => {
+      const r = st.receipts.get(txid);
+      if (r.status === 'received_pending_allotment') Object.assign(r, { status: 'received_duplicate', record });
+    };
+    // Each looks before the other is written.
+    const insert = st.insertReceipt;
+    let waiting = [];
+    st.insertReceipt = async (row) => {
+      await new Promise((go) => {
+        waiting.push(go);
+        if (waiting.length === 2) waiting.splice(0).forEach((f) => f());
+      });
+      return insert(row);
+    };
+    await Promise.all([pay(h, 200_000_000, await meta()), pay(h, 200_000_000, await meta())]);
+    const rows = [...st.receipts.values()];
+    expect(rows.map((r) => r.status)).toEqual(['received_pending_allotment', 'received_duplicate']);
+    expect(rows[1].record).toMatchObject({ status: 'received_duplicate', duplicateOf: rows[0].txid });
+  });
+
   test('a top-up after a short payment is not a duplicate', async () => {
     const { h, st } = await setup();
     await h['offer-register']({}, await signed(company, 'offer-register', fields()));

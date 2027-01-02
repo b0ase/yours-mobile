@@ -1,3 +1,4 @@
+import { usePayments } from '../../hooks/usePayments';
 import { useEffect, useState } from 'react';
 import { Clapperboard, Film } from 'lucide-react';
 import type { SwipeAction } from '../swipe/SwipeRow';
@@ -161,6 +162,7 @@ const MovieCard = (p: {
 
 export const MoviesMarket = ({ rate }: { rate: number }) => {
   const { apiContext } = useServiceContext();
+  const payOnce = usePayments(apiContext);
   const navigate = useNavigate();
   const rows = useTokenRowActions();
   const [movies, setMovies] = useState<Original[] | null>(null);
@@ -177,33 +179,34 @@ export const MoviesMarket = ({ rate }: { rate: number }) => {
     };
   }, []);
 
-  const purchase = async (movie: Original, clip: MovieClip) => {
-    setBuy(null);
-    if (!apiContext) return;
-    setBusy(clip.outpoint);
-    setMsg('');
-    try {
-      const outpoint = walletOutpoint(clip.outpoint);
-      await assertOrdLockV2(outpoint);
-      // Checked before signing: the wallet pays exactly the price on the sheet, or nothing.
-      const checked = await checkedOrdinalPurchaseContext(apiContext, {
-        outpoint,
-        priceSats: clip.price ?? 0,
-      });
-      const res = await buyOrdinal.execute(purchaseContext(checked, outpoint), {
-        outpoint,
-        name: clip.title.slice(0, 64),
-        contentType: clip.contentType,
-        ...MODULE_FINISHES,
-      });
-      if (res.error || !res.txid) throw res.error ?? 'Purchase failed';
-      setMsg(`You own “${clip.title}” from ${movie.title}. It plays in your media player once indexed.`);
-    } catch (e) {
-      setMsg(purchaseError(e));
-    } finally {
-      setBusy('');
-    }
-  };
+  const purchase = (movie: Original, clip: MovieClip) =>
+    payOnce(clip.outpoint, async (apiContext) => {
+      setBuy(null);
+      if (!apiContext) return;
+      setBusy(clip.outpoint);
+      setMsg('');
+      try {
+        const outpoint = walletOutpoint(clip.outpoint);
+        await assertOrdLockV2(outpoint);
+        // Checked before signing: the wallet pays exactly the price on the sheet, or nothing.
+        const checked = await checkedOrdinalPurchaseContext(apiContext, {
+          outpoint,
+          priceSats: clip.price ?? 0,
+        });
+        const res = await buyOrdinal.execute(purchaseContext(checked, outpoint), {
+          outpoint,
+          name: clip.title.slice(0, 64),
+          contentType: clip.contentType,
+          ...MODULE_FINISHES,
+        });
+        if (res.error || !res.txid) throw res.error ?? 'Purchase failed';
+        setMsg(`You own “${clip.title}” from ${movie.title}. It plays in your media player once indexed.`);
+      } catch (e) {
+        setMsg(purchaseError(e));
+      } finally {
+        setBusy('');
+      }
+    });
 
   return (
     <div className="flex flex-col gap-3 w-full">

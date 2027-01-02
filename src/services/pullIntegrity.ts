@@ -35,6 +35,7 @@
  * syncHealth (services/syncHealth.ts) shows what is still missing.
  */
 import { Transaction } from '@bsv/sdk';
+import { markPullEnd } from './inboundSync';
 import {
   markOf,
   passFromStart,
@@ -244,6 +245,14 @@ type Verdict =
  * again later).
  */
 export async function afterPull(o: AfterPull): Promise<IntegrityReport> {
+  const report = await checkAfterPull(o);
+  // Everything the backup holds is here only once no pass is under way and no payment waits for its coins.
+  const sik = (o.store as { getSettings?: () => { storageIdentityKey?: string } }).getSettings?.()?.storageIdentityKey;
+  if (sik) await markPullEnd(sik, o.identityKey, report.caughtUp && !report.awaiting, o.now).catch(() => undefined);
+  return report;
+}
+
+async function checkAfterPull(o: AfterPull): Promise<IntegrityReport> {
   const now = o.now ?? Date.now();
   const log = o.log ?? ((m: string) => console.warn(m));
   const report: IntegrityReport = {

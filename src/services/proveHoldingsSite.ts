@@ -22,6 +22,8 @@ export type ProveHoldingsDeps = {
   ask: (host: string) => Promise<boolean>;
   /** Signs in to bit-sign as this wallet and posts the proofs. Resolves with how many addresses were accepted. */
   prove: () => Promise<number>;
+  /** USB security on: the key must be there. Allow is remembered, so later calls show no sheet that would check it. */
+  present?: (host: string) => Promise<void>;
 };
 
 export type ProveHoldingsResult =
@@ -41,6 +43,7 @@ export async function runSiteProveHoldings(
       if (!allow) return { success: false, error: 'Declined', code: 'ERR_PERMISSION_DENIED' };
       await deps.grant(origin);
     }
+    await deps.present?.(new URL(origin).host);
     return { success: true, data: { linked: await deps.prove() } };
   } catch (e) {
     return { success: false, error: e instanceof Error ? e.message : String(e), code: 'ERROR' };

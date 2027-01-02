@@ -20,11 +20,17 @@
  *                          bwalletx.com/download/latest.json (STORE-AUDIT.md). UPDATE_NOTICE_ENABLED drops the code.
  */
 import type { Channel } from '../channel';
-import { compareVersions, UPDATE_HOST } from './directUpdate';
+import { compareVersions, normaliseSha256, UPDATE_HOST } from './directUpdate';
 
 export type NoticeSurface = 'extension' | 'ios-private' | 'desktop';
 
-export type ChannelRelease = { version: string; url?: string; notes_url?: string };
+export type ChannelRelease = {
+  version: string;
+  url?: string;
+  notes_url?: string;
+  /** The file at `url`, as the release names it. */
+  file?: { sha256: string; size: number };
+};
 export type ChannelReleases = Partial<Record<NoticeSurface, ChannelRelease>>;
 
 export type SurfaceEnv = {
@@ -74,6 +80,9 @@ const entry = (raw: unknown, urlOk: (u: string) => boolean): ChannelRelease | nu
   const out: ChannelRelease = { version };
   if (typeof r.url === 'string' && urlOk(r.url)) out.url = r.url;
   if (typeof r.notes_url === 'string' && isSiteUrl(r.notes_url)) out.notes_url = r.notes_url;
+  const sha256 = typeof r.sha256 === 'string' ? normaliseSha256(r.sha256) : '';
+  if (out.url && /^[0-9a-f]{64}$/.test(sha256) && Number.isSafeInteger(r.size) && (r.size as number) > 0)
+    out.file = { sha256, size: r.size as number };
   return out;
 };
 
@@ -131,6 +140,8 @@ export type Notice = {
   notesUrl: string;
   /** Extension: the new zip on bwalletx.com. Desktop: the download page. */
   downloadUrl?: string;
+  /** Extension: what that zip must be (checkedDownload.ts). */
+  file?: ChannelRelease['file'];
 };
 
 export const noticeText = (version: string) => `A newer bWalletX (${version}) is available.`;
@@ -157,6 +168,7 @@ export const planNotice = (p: {
     notesUrl: rel.notes_url ?? `${FALLBACK_NOTES}#v${rel.version}`,
   };
   if (p.surface === 'extension') n.downloadUrl = rel.url ?? extensionZipUrl(rel.version);
+  if (p.surface === 'extension' && rel.url && rel.file) n.file = rel.file;
   if (p.surface === 'desktop') n.downloadUrl = rel.url ?? DOWNLOAD_PAGE_URL;
   return n;
 };

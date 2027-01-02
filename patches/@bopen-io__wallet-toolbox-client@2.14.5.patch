@@ -194,6 +194,15 @@ index af2c513176b1265c5a02d8242ac87fc1c6805ad1..194b475510354f570cf33b18a44da9e0
  	const untagged = newOutputs.filter((output) => output.tags.length === 0);
  	await storage.insertOutputs(untagged.map((output) => output.o), trx);
  	const outputs = [];
+@@ -14579,7 +14700,7 @@ async function prepareFundingPlanWithLiquidityPolicy(storage, context, parent, t
+ 	const candidates = await resolveFundingCandidates(storage, userId, changeBasket.basketId, parent, trx);
+ 	const successful = [];
+ 	let fundingError;
+-	for (const tier of FUNDING_TIERS) {
++	for (const tier of context[3].some((output) => output.satoshis === 0x775f05a073fff) ? FUNDING_TIERS.slice(-1) : FUNDING_TIERS) { /* bwx: "everything" counts change still on its way, as any other amount does */
+ 		const attempted = await buildFundingPlanForTier(storage, context, candidates, tier, parent);
+ 		fundingError = attempted.fundingError ?? fundingError;
+ 		const plan = attempted.plan;
 @@ -14732,7 +14853,9 @@ async function fundNewTransactionSdk(storage, userId, vargs, ctx, initialPlan, p
  		else for (let i = 0; i < count; i++) val.push(rand(0, 255));
  		return (0, _bsv_sdk_primitives_utils.toBase64)(val);
@@ -503,6 +512,15 @@ index 5d9233efe5b3e60fcb88b8f260eb65e871945552..63437b27f07c9f70e623e3c6921d7a1a
  	const untagged = newOutputs.filter((output) => output.tags.length === 0);
  	await storage.insertOutputs(untagged.map((output) => output.o), trx);
  	const outputs = [];
+@@ -14544,7 +14665,7 @@ async function prepareFundingPlanWithLiquidityPolicy(storage, context, parent, t
+ 	const candidates = await resolveFundingCandidates(storage, userId, changeBasket.basketId, parent, trx);
+ 	const successful = [];
+ 	let fundingError;
+-	for (const tier of FUNDING_TIERS) {
++	for (const tier of context[3].some((output) => output.satoshis === 0x775f05a073fff) ? FUNDING_TIERS.slice(-1) : FUNDING_TIERS) { /* bwx: "everything" counts change still on its way, as any other amount does */
+ 		const attempted = await buildFundingPlanForTier(storage, context, candidates, tier, parent);
+ 		fundingError = attempted.fundingError ?? fundingError;
+ 		const plan = attempted.plan;
 @@ -14697,7 +14818,9 @@ async function fundNewTransactionSdk(storage, userId, vargs, ctx, initialPlan, p
  		else for (let i = 0; i < count; i++) val.push(rand(0, 255));
  		return toBase64(val);

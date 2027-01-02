@@ -148,6 +148,16 @@ export const sameKey = (a: string | undefined, b: string | undefined): boolean =
   !!a && !!b && a.trim().toLowerCase() === b.trim().toLowerCase();
 
 /**
+ * The name a payment is going to when what is paid is an address (an OpNS name, or a paymail whose host gives one
+ * address), as canonPayee writes it. Undefined when the target says it itself, or nobody was named.
+ */
+const namedPayee = (r: Pick<Resolved, 'input' | 'via'>): string | undefined => {
+  if (r.via !== 'opns-owner' && r.via !== 'paymail-address') return undefined;
+  const p = parseRecipient(r.input);
+  return (p.kind === 'handle' ? canonPayee(`${p.handle}@${OUR_DOMAIN}`) : canonPayee(r.input)) || undefined;
+};
+
+/**
  * What the Send card remembers about a resolved payee for the confirm sheet (notePending → payeeNote). The key is
  * trustedKey: an OpNS name's owner writes opns.idKey, so a key only the index vouches for could be the payer's own
  * ("This is you") or anyone else's fingerprint while the BSV goes to the name's holder.
@@ -155,28 +165,31 @@ export const sameKey = (a: string | undefined, b: string | undefined): boolean =
 export const sendPayeeMeta = (
   r: Pick<Resolved, 'input' | 'avatar' | 'via' | 'pubkey' | 'opnsChecked' | 'opnsKeySigned'>,
   label: string,
-): { input: string; label: string; avatar?: string; pubkey?: string } => {
+): { input: string; label: string; avatar?: string; pubkey?: string; payee?: string } => {
   const pubkey = trustedKey(r);
-  return { input: r.input, label, avatar: r.avatar, ...(pubkey ? { pubkey } : {}) };
+  const payee = namedPayee(r);
+  return { input: r.input, label, avatar: r.avatar, ...(pubkey ? { pubkey } : {}), ...(payee ? { payee } : {}) };
 };
 
 export const payeeNote = (
   acct: string,
+  /** What is paid: a paymail or an address. `meta.payee` is the name when that is an address. */
   target: string,
-  meta: { label?: string; avatar?: string; pubkey?: string } | undefined,
+  meta: { label?: string; avatar?: string; pubkey?: string; payee?: string } | undefined,
   s: Store | null = storage(),
   contacts: KnownPayee[] = contactPayees,
   /** This wallet's identity key (getPublicKey({ identityKey: true })), to say when the payee is the wallet itself. */
   ownKey?: string,
 ): PayeeNote | undefined => {
   // A paymail or an OpNS name: both get the first-payment and look-alike checks.
-  const named = canonPayee(target);
+  const payee = meta?.payee ?? target;
+  const named = canonPayee(payee);
   const isPaymail = !!named;
   const fingerprint = keyFingerprint(meta?.pubkey) || undefined;
   if (!isPaymail && !meta) return undefined;
   if (sameKey(meta?.pubkey, ownKey)) return { name: meta?.label, avatar: meta?.avatar, fingerprint, self: true };
   const paid = loadPaid(acct, s);
-  const look = isPaymail ? lookalikeOf(target, [...paid, ...contacts]) : null;
+  const look = isPaymail ? lookalikeOf(payee, [...paid, ...contacts]) : null;
   return {
     name: meta?.label,
     avatar: meta?.avatar,

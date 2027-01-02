@@ -1,6 +1,9 @@
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
 import { P2PKH, PrivateKey, ProtoWallet, Transaction } from '@bsv/sdk';
+import { runRecord } from '../../../testing/storeWallet';
 import {
+  bizAgentBalance,
+  bizAgentSweep,
   bizAgentPay,
   bizAgentRefundSend,
   bizSpendAllowed,
@@ -124,6 +127,54 @@ describe('agent account', () => {
     const raw = JSON.stringify([store.getItem('bwallet.bizAgent'), store.getItem('bwallet.bizAgentLog.SHOP')]);
     expect(raw).not.toContain(again.toWif());
     expect(raw).not.toContain(again.toHex());
+  });
+
+  test('a payment its daily limit can’t count is not sent', async () => {
+    const a = await createBizAgent(wallet, 'SHOP', 10, store, DAY);
+    await fund(a.address, 50_000_000);
+    const full = {
+      getItem: store.getItem,
+      setItem: (k: string, v: string) => {
+        if (k.startsWith('bwallet.bizAgentSpend')) throw new Error('quota');
+        store.setItem(k, v);
+      },
+    };
+    const pay = (s: typeof store) =>
+      bizAgentPay({ ticker: 'SHOP', address: TO, sats: 10_000_000, detail: 'R' }, deps({ store: s }));
+    expect((await pay(full)).ok).toBe(false);
+    expect(sent).toEqual([]);
+    expect((await pay(store)).ok).toBe(true);
+  });
+
+  test('a Run NFT at its address is never spent or counted: not in a payment, not when its money is taken back', async () => {
+    const a = await createBizAgent(wallet, 'SHOP', 10, store, DAY);
+    const src = new Transaction();
+    src.addOutput({ lockingScript: runRecord(1), satoshis: 0 });
+    for (const satoshis of [60_000_000, 50_000_000])
+      src.addOutput({ lockingScript: new P2PKH().lock(a.address), satoshis });
+    coins = [1, 2].map((vout) => ({
+      txid: src.id('hex') as string,
+      vout,
+      sats: src.outputs[vout].satoshis!,
+      sourceTx: src,
+    }));
+    expect(await bizAgentBalance(a.address, async () => coins)).toBe(50_000_000);
+    expect((await bizAgentPay({ ticker: 'SHOP', address: TO, sats: 1000, detail: 'R' }, deps())).ok).toBe(true);
+    expect(Transaction.fromHex(sent[0]).inputs.map((i) => i.sourceOutputIndex)).toEqual([2]);
+
+    let swept: number[] = [];
+    await bizAgentSweep('SHOP', {
+      wallet: Object.assign(Object.create(wallet), {
+        internalizeAction: async (i: { tx: number[] }) => {
+          swept = Transaction.fromAtomicBEEF(i.tx).inputs.map((x) => x.sourceOutputIndex);
+          return { accepted: true };
+        },
+      }),
+      findCoins: async () => coins,
+      store,
+      now: () => DAY,
+    });
+    expect(swept).toEqual([2]);
   });
 
   test('pays within the cap and books it', async () => {

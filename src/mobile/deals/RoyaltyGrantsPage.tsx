@@ -1,3 +1,4 @@
+import { usePayments } from '../../hooks/usePayments';
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowLeft, Copy, KeyRound, Lock } from 'lucide-react';
@@ -293,6 +294,7 @@ function CompanyKeys() {
 
 function Grant({ account }: { account: string }) {
   const { apiContext } = useServiceContext();
+  const payOnce = usePayments(apiContext);
   const [text, setText] = useState('');
   const [v, setV] = useState<VerifiedGrant | null>(null);
   const [fee, setFee] = useState<{ ok: OverlayFee | null } | { error: string } | null>(null);
@@ -321,19 +323,20 @@ function Grant({ account }: { account: string }) {
   const prior = v ? loadGrantLedger(account)[v.card.ref] : undefined;
   const feeOk = fee && 'ok' in fee ? fee.ok : undefined;
 
-  const send = async () => {
-    if (!v || feeOk === undefined) return;
-    setConfirming(false);
-    setBusy(true);
-    setMsg('');
-    try {
-      setDone(await sendRoyaltyGrant(apiContext, account, v, feeOk));
-    } catch (e) {
-      setMsg(getErrorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+  const send = () =>
+    payOnce('grant', async (apiContext) => {
+      if (!v || feeOk === undefined) return;
+      setConfirming(false);
+      setBusy(true);
+      setMsg('');
+      try {
+        setDone(await sendRoyaltyGrant(apiContext, account, v, feeOk));
+      } catch (e) {
+        setMsg(getErrorMessage(e));
+      } finally {
+        setBusy(false);
+      }
+    });
 
   if (done)
     return (

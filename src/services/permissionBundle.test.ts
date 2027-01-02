@@ -29,6 +29,7 @@ import {
   type BundleRequest,
   type PermissionBundle,
 } from './permissionBundle';
+import { otherSitesAt, SHARED_SERVICES } from './servicePeers';
 
 /** Manual clock: timers fire only when tick() passes them. */
 const fakeTimers = () => {
@@ -99,6 +100,67 @@ const spend = (id: string, sats: number, originator = 'bmovies.app'): BundleRequ
   type: 'spending',
   originator,
   spending: { satoshis: sats, lineItems: [{ type: 'output', description: 'Ticket: Off-Key Heroes', satoshis: sats }] },
+});
+
+describe('the note for a service other sites use', () => {
+  const key = '03'.padEnd(66, 'c');
+  const note = (usedBy: string[], site = 'shop.example') =>
+    buildSheetModel({
+      originator: site,
+      items: [
+        {
+          requestID: 's',
+          type: 'protocol',
+          originator: site,
+          protocolID: [2, 'auth message signature'],
+          counterparty: key,
+          usageType: 'signing',
+          service: { usedBy },
+        } as never,
+      ],
+    }).lines[0].notes![0];
+
+  test('names the sites while they are short, and never points at something that is not on the card', () => {
+    expect(note(['a.example', 'b.example'])).toContain('Also used by a.example and b.example.');
+    expect(note(['a.example', 'b.example', 'c.example'])).toContain('Also used by a.example and 2 other sites.');
+    expect(note(Array.from({ length: 9 }, (_, i) => `${i}.example`))).not.toMatch(/and \d+ more/);
+  });
+  test('a long host is cut in the middle, and the domain somebody registered stays whole', () => {
+    const long = 'members.the-very-long-merchant-name-of-somewhere';
+    for (const end of ['bank.example', 'bank.co.uk', 'shop.vercel.app']) {
+      const said = note([`${long}.${end}`], `${long}.${end}`);
+      expect(said.split(`….${end}`)).toHaveLength(3);
+      expect(said).not.toContain(long);
+    }
+    const own = `${'x'.repeat(50)}.example`;
+    expect(note([`a.b.${own}`])).toContain(`….${own}`);
+  });
+  test('a service on our short list of shared ones is no reason to warn; the list is exact and explained', () => {
+    const ask = {
+      type: 'protocol',
+      protocolID: [2, 'auth message signature'],
+      counterparty: key,
+      originator: 'a.example',
+    };
+    const other = {
+      key: {
+        type: 'protocol',
+        originator: 'b.example',
+        protocolLevel: 2,
+        protocolName: 'auth message signature',
+        counterparty: key,
+      },
+      expiry: 0,
+    };
+    expect(otherSitesAt(ask, [other])).toEqual(['b.example']);
+    expect(otherSitesAt(ask, [other], 1, [{ name: 'relay.example', key, why: 'a public relay' }])).toEqual([]);
+    expect(SHARED_SERVICES.length).toBeLessThan(6);
+    for (const s of SHARED_SERVICES) {
+      expect(s.key).toMatch(/^0[23][0-9a-f]{64}$/);
+      expect(s.name).toMatch(/^[a-z0-9.-]+\.[a-z]+$/);
+      expect(s.why.length).toBeGreaterThan(20);
+    }
+  });
 });
 
 describe('PermissionBundler grouping', () => {
@@ -287,6 +349,55 @@ describe('sheet model', () => {
     const m = buildSheetModel({ originator: 'x', items: [spend('a', 10), spend('b', 20)] });
     expect(m.payment?.requestID).toBe('a');
     expect(m.lines[0]).toMatchObject({ requestID: 'b', checked: false, risky: true });
+  });
+});
+
+describe('signing in to a service through a site', () => {
+  const KEY = `02${'ab'.repeat(32)}`;
+  const ask = (originator: string, extra: Partial<BundleRequest> = {}): BundleRequest =>
+    proto('p', originator, { protocolID: [2, 'auth message signature'], counterparty: KEY, ...extra });
+  const held = (originator: string, counterparty = KEY, expiry = 0) => ({
+    key: { type: 'protocol', originator, protocolLevel: 2, protocolName: 'auth message signature', counterparty },
+    expiry,
+  });
+  const sheet = (r: BundleRequest, grants: ReturnType<typeof held>[]) => {
+    const usedBy = otherSitesAt(r, grants);
+    return buildSheetModel({ originator: r.originator, items: [usedBy ? { ...r, service: { usedBy } } : r] }).lines[0];
+  };
+
+  test('one another site already uses: red, named, and not ticked', () => {
+    const l = sheet(ask('shop.example'), [held('bank.example'), held('app.bank.example')]);
+    expect(l).toMatchObject({ risky: true, checked: false });
+    expect(l.text).toBe('Sign in to a service as you, and act as you there');
+    expect(l.notes?.[0]).toContain('bank.example');
+    expect(l.notes?.[0]).toContain('trust shop.example');
+  });
+
+  test('the site’s own, one nobody uses, or a grant that ran out: ticked as before, in the same words', () => {
+    for (const grants of [
+      [],
+      [held('api.shop.example')],
+      [held('bank.example', `03${'cd'.repeat(32)}`)],
+      [held('bank.example', KEY, 1)],
+    ])
+      expect(sheet(ask('shop.example'), grants)).toMatchObject({
+        risky: false,
+        checked: true,
+        text: 'Sign in to a service as you, and act as you there',
+      });
+  });
+
+  test('the wallet looks at what it already allowed before it draws the line', async () => {
+    const bg = await Bun.file(new URL('../background.ts', import.meta.url)).text();
+    expect(bg).toContain('if (usedBy) (request as BundleRequest).service = { usedBy };');
+    expect(bg).toMatch(
+      /serviceKeyOf\(r\)\s*\? otherSitesAt\(r, \(await accountContext\?\.permissionStore\?\.listGrants\(\)/,
+    );
+  });
+
+  test('another protocol, or the person’s own key, is no such sign-in', () => {
+    expect(otherSitesAt(ask('shop.example', { protocolID: [2, 'notes'] }), [held('bank.example')])).toBeNull();
+    expect(otherSitesAt(ask('shop.example', { counterparty: 'self' }), [held('bank.example')])).toBeNull();
   });
 });
 

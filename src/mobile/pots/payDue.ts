@@ -8,7 +8,13 @@
  * then the sub is advanced and the pending record cleared. A run that finds a pending record rebroadcasts that
  * same raw tx (idempotent: one txid) and marks its periods paid; it never signs a fresh tx for them.
  */
-import { checkAgentSpend, getAgentLog, replaceAgentSpend, settleAgentSpend } from '../agents/agentAccounts';
+import {
+  checkAgentSpend,
+  getAgentLog,
+  replaceAgentSpend,
+  settleAgentSpend,
+  SPEND_NOT_SAVED,
+} from '../agents/agentAccounts';
 import { serialSpend } from '../agents/spendQueue';
 import { catchUp, paidBills, type PaidBills } from './paidBills';
 import { SUBSCRIPTIONS_ENABLED, PNEE_POTS_ENABLED } from '../storeBuild';
@@ -152,6 +158,7 @@ const stopsRead = (deps: PayDeps) => (deps.endStopped ? deps.endStopped().catch(
 export const ASK_FIRST = 'More than one is due; choose which to pay';
 const MOVED_ON = 'Changed while this was being signed; nothing was sent';
 export const BILLS_UNREAD = 'Couldn’t check which payments were made; will try again';
+const NOT_LIVE = 'Stopped: the waiting payment was not sent';
 const IN_OTHER_TAB = 'Being paid in another window';
 
 /** Pay everything due. Concurrent calls share one run, and tabs take turns, so a quick resume can't pay twice. */
@@ -191,6 +198,13 @@ const booked = (potId: string, txid: string, now: number) =>
   getAgentLog(potId).some(
     (e) => e.action === 'sub-pay' && e.txid === txid && (!e.booking || utcDay(e.at) === utcDay(now)),
   );
+
+/** Why an order's payment can't leave its pot right now by what is in storage (order live, pot allowed), or null. */
+const notNow = (subId: string, potId: string, usd: number, now: number): string | null => {
+  if (!live(subId)) return NOT_LIVE;
+  const gate = checkAgentSpend(potId, usd, now);
+  return gate.ok ? null : gate.reason;
+};
 
 const paused = (deps: PayDeps) => (deps.spendingPaused ?? (() => spendingPausedStrict()))().catch(() => true);
 
@@ -265,7 +279,7 @@ async function payAll(
           return {
             id,
             ok: false,
-            reason: gate && !gate.ok ? gate.reason : 'Stopped: the waiting payment was not sent',
+            reason: gate && !gate.ok ? gate.reason : NOT_LIVE,
           };
         }
         return settlePending(cur, pending, deps, now, unsure, true, bills);
@@ -387,6 +401,9 @@ async function payAll(
       if (!(await stopsRead(deps))) return { id: s.id, ok: false, reason: STOPS_UNREAD };
       const fresh = live(s.id);
       if (!fresh || fresh.periodIndex !== s.periodIndex || deps.stopped?.()) return null;
+      // And the pot: its Stop, Stop all and its cap may have changed while the payee was looked up.
+      const still = checkAgentSpend(s.potId, usd, now);
+      if (!still.ok) return fail(s, still.reason, deps);
       // The outputs pay the checked destination exactly the scheduled amount, nothing more and nowhere else.
       const perPeriod = pnee ? units! : sats!;
       const outputs = Array.from({ length: count }, () => ({ address, amount: perPeriod }));
@@ -425,6 +442,9 @@ async function payAll(
           return { id: s.id, ok: false, reason: IN_OTHER_TAB };
         // Its bills were skipped or paid while this was signed: it would pay what is no longer owed.
         if (getSub(s.id)?.periodIndex !== s.periodIndex) return { id: s.id, ok: false, reason: MOVED_ON };
+        // Paused, cancelled, stopped or over a lower cap since: dropped unsent, and its bills are still owed.
+        const no = deps.stopped?.() ? MOVED_ON : notNow(s.id, s.potId, usd, now);
+        if (no) return { id: s.id, ok: false, reason: no };
         const p: PendingPayment = {
           subId: s.id,
           potId: s.potId,
@@ -492,12 +512,17 @@ async function settlePending(
           () => false,
         )
       : false);
+  const counted = booked(p.potId, p.txid, now);
+  // The last look, with nothing to wait for between it and the broadcast. Its record stays: it is sent by a later run
+  // if the order is resumed or the pot allows it again, and never otherwise.
+  const no = known ? null : notNow(s.id, p.potId, counted ? 0 : p.usd, now);
+  if (no) return { id: s.id, ok: false, reason: no };
   // Booked once per txid, before it is sent: a payment whose broadcast gave no clear answer, or a run killed right after
   // it, is on the pot's cap already, whatever then happens to its order (b-Aware row 272).
   const line = `${s.payee.name} ${formatAmount(s.amount)}${p.count > 1 ? ` × ${p.count}` : ''}`;
-  if (!booked(p.potId, p.txid, now))
+  if (!counted) {
     // Takes the place of an earlier day's line for the same payment, if there is one.
-    replaceAgentSpend(p.potId, p.txid, {
+    const kept = replaceAgentSpend(p.potId, p.txid, {
       at: now,
       action: 'sub-pay',
       detail: `Paying ${line}`,
@@ -505,6 +530,9 @@ async function settlePending(
       txid: p.txid,
       booking: p.txid,
     });
+    // A spend the cap wouldn't count isn't sent. One that is there already is settled all the same.
+    if (!kept && !known) return { id: s.id, ok: false, reason: SPEND_NOT_SAVED };
+  }
   // Otherwise the SAME signed tx is posted again (same txid, same signature): idempotent at the network, accepted once,
   // so it can never pay twice. A fresh signature for these periods is what could, and none is made while the record
   // exists. Any error or a timeout is an unsure result: the record stays.

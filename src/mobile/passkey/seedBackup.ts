@@ -10,6 +10,7 @@
  * so changing any of it makes decryption fail. Nothing here touches key derivation or the password keystore.
  * Pure WebCrypto; the WebAuthn calls live in prf.ts so this file is unit-tested without a browser.
  */
+import { Hash, Utils } from '@bsv/sdk';
 import { APP_NAME } from '../storeBuild';
 
 export const BLOB_KIND = 'bwalletx-passkey-seed-backup';
@@ -128,7 +129,7 @@ export function parseSeedBackup(raw: string): SeedBackupBlob {
   }
   const o = j as Partial<SeedBackupBlob> & { v?: unknown };
   if (!o || o.kind !== BLOB_KIND) throw new Error(`Not a ${APP_NAME} passkey backup file.`);
-  if (o.v !== BLOB_VERSION) throw new Error(`Backup version ${String(o.v)} needs a newer bWalletX.`);
+  if (o.v !== BLOB_VERSION) throw new Error(`Backup version ${String(o.v)} needs a newer ${APP_NAME}.`);
   for (const f of ['rpId', 'credentialId', 'salt', 'iv', 'ct'] as const) {
     if (typeof o[f] !== 'string' || !o[f]) throw new Error('This backup file is damaged.');
   }
@@ -262,13 +263,80 @@ export const loadPasskeyUnlock = (store: Pick<Storage, 'getItem'> = localStorage
     return null;
   }
 };
-export const savePasskeyUnlock = (u: PasskeyUnlock, store: Pick<Storage, 'setItem'> = localStorage) =>
+export const savePasskeyUnlock = (u: PasskeyUnlock, store: Pick<Storage, 'setItem' | 'removeItem'> = localStorage) => {
   store.setItem(UNLOCK_KEY, JSON.stringify(u));
+  store.removeItem(PENDING_KEY); // what is known now is newer than a note of an earlier, unfinished store
+};
+
+/**
+ * What opens a wallet that is being stored here as the only one: the passkey its password comes from, or null for a
+ * typed password (an earlier wallet's passkey would be offered for it and could never open it).
+ *
+ * The wallet and this record are kept in two places, and the page can stop in between. So it is written down first as
+ * pending, with the wallet it is for (pendWhatOpensIt); the record that was there stays as it was until the wallet is
+ * stored (noteWhatOpensIt), or until the next start finds it was (settleWhatOpensIt).
+ */
+export const PENDING_KEY = 'bwx:passkey-unlock-pending';
+type Opener = Pick<PasskeyUnlock, 'rpId' | 'credentialId'> | null;
+type Stored = { accounts?: object; salt?: string } | undefined;
+/** `keys`: a short hash of the sealed keys being stored, which no other store of the same account has. */
+type Pending = { pk: Opener; account: string; salt: string; keys: string; at: number };
+const hashOf = (sealedKeys: string) => Utils.toHex(Hash.sha256(Utils.toArray(sealedKeys, 'utf8'))).slice(0, 16);
+
+export const pendWhatOpensIt = (
+  pk: Opener,
+  next: { account: string; salt: string; encryptedKeys: string },
+  store: Pick<Storage, 'setItem' | 'removeItem'> = localStorage,
+) => {
+  const p: Pending = {
+    pk: pk && { rpId: pk.rpId, credentialId: pk.credentialId },
+    account: next.account,
+    salt: next.salt,
+    keys: hashOf(next.encryptedKeys),
+    at: Date.now(),
+  };
+  try {
+    store.setItem(PENDING_KEY, JSON.stringify(p));
+  } catch (e) {
+    store.removeItem(PENDING_KEY); // an earlier one is not about this wallet
+    // Without this note a wallet locked by a passkey could be left with nothing that opens it. A typed password can't.
+    if (pk) throw e;
+  }
+};
+
+export const noteWhatOpensIt = (pk: Opener, store: Pick<Storage, 'setItem' | 'removeItem'> = localStorage) => {
+  if (pk) savePasskeyUnlock({ rpId: pk.rpId, credentialId: pk.credentialId }, store);
+  else store.removeItem(UNLOCK_KEY);
+  store.removeItem(PENDING_KEY);
+};
+
+/** Another window may be storing its wallet this very moment: its note is left alone that long. */
+const STORING_MS = 60_000;
+/** At the start, with what is stored now: a pending note is finished if its wallet is here, and cleared if it isn't. */
+export const settleWhatOpensIt = (
+  stored: Stored,
+  store: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> = localStorage,
+  now = Date.now(),
+) => {
+  try {
+    const text = store.getItem(PENDING_KEY);
+    if (!text) return;
+    const p = JSON.parse(text) as Pending | null;
+    const all = (stored?.accounts ?? {}) as Record<string, { encryptedKeys?: string }>;
+    const sealed = p?.account && Object.hasOwn(all, p.account) ? all[p.account]?.encryptedKeys : undefined;
+    const here = !!p && !!sealed && stored?.salt === p.salt && hashOf(sealed) === p.keys;
+    if (p && here) noteWhatOpensIt(p.pk, store);
+    else if (!p || !(now - p.at >= 0 && now - p.at < STORING_MS)) store.removeItem(PENDING_KEY);
+  } catch {
+    /* unreadable: the record that is there stays */
+  }
+};
 
 /** Settings › Remove passkey: forget the unlock record and every local backup sealed with that passkey. */
 export const removePasskey = (store: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> = localStorage) => {
   const u = loadPasskeyUnlock(store);
   store.removeItem(UNLOCK_KEY);
+  store.removeItem(PENDING_KEY);
   if (!u) return;
   const rest = loadLocalBackups(store).filter((b) => b.credentialId !== u.credentialId);
   store.setItem(LOCAL_KEY, JSON.stringify(rest));

@@ -4,6 +4,7 @@ import { sendMessageAsync } from '../utils/chromeHelpers';
 import { ThemeContext } from '../contexts/ColorThemeContext';
 import { TruthLinesOn } from './truthLinesContext';
 import { SendConfirmation } from './SendConfirmation';
+import { useOneAtATime } from '../hooks/useOneAtATime';
 import type { NotSent } from '../services/unheardPayments';
 import {
   ELSEWHERE_LABEL,
@@ -145,6 +146,7 @@ export const HeldPayments = ({
   const [notSent, setNotSent] = useState<NotSent[]>([]);
   /** The payment whose confirmation sheet is open. */
   const [confirming, setConfirming] = useState<QueuedSend>();
+  const once = useOneAtATime();
   const [busy, setBusy] = useState<string>();
   const [note, setNote] = useState<string>();
 
@@ -209,7 +211,7 @@ export const HeldPayments = ({
           onConfirm={() => {
             const p = confirming;
             setConfirming(undefined);
-            if (p) void act(p.txid, 'send', true);
+            if (p) void once(() => act(p.txid, 'send', true));
           }}
           onCancel={() => setConfirming(undefined)}
         />

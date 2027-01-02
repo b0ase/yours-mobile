@@ -4,6 +4,7 @@
  * keys are being re-encrypted or a password change is unfinished, never over an account that is already here. It never
  * changes the selected account, the salt or the unlock key.
  */
+import { withStoredKeys } from '../../utils/keyLock';
 import { AccountExistsError } from '../../services/accountErrors';
 import { isRealAccount, type ChromeStorageService } from '../../services/ChromeStorage.service';
 import type { Account, ChromeStorageObject } from '../../services/types/chromeStorage.types';
@@ -114,16 +115,18 @@ export const addSyncedAccount = async (
   };
 
   // Last look, straight before the write: nothing may have locked, re-keyed or added this account meanwhile.
-  const now = await openStorage(store);
-  if (now.accounts[id]) throw new AccountExistsError();
-  if (
-    now.passKey !== before.passKey ||
-    now.storage.salt !== before.storage.salt ||
-    now.accounts[mainId]?.encryptedKeys !== main.encryptedKeys
-  )
-    throw new SyncError('busy');
-  // updateNested re-reads `accounts` and refuses during a re-key.
-  await store.updateNested('accounts', { [id]: account as Account }).catch(() => {
-    throw new SyncError('busy');
+  return withStoredKeys(async () => {
+    const now = await openStorage(store);
+    if (now.accounts[id]) throw new AccountExistsError();
+    if (
+      now.passKey !== before.passKey ||
+      now.storage.salt !== before.storage.salt ||
+      now.accounts[mainId]?.encryptedKeys !== main.encryptedKeys
+    )
+      throw new SyncError('busy');
+    // updateNested re-reads `accounts` and refuses during a re-key.
+    await store.updateNested('accounts', { [id]: account as Account }).catch(() => {
+      throw new SyncError('busy');
+    });
   });
 };

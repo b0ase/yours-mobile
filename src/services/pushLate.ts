@@ -28,6 +28,8 @@
  *  - of the rows it has, only coins spent here go again, with their own time: that can only take a coin away. The rest of
  *    the wallet is not sent.
  */
+import { BALANCE_SWITCHES } from './balanceSwitches';
+import { isPlan, youngFor } from './plansOnPage';
 import { passTx } from './pushPassStore';
 
 type Row = Record<string, unknown> & { updated_at?: Date | string };
@@ -341,6 +343,10 @@ const sizeOf = (r: Row): number => {
   return n;
 };
 
+/** An unsigned payment is this device's alone for its first two minutes (services/plansOnPage.ts). */
+const unsignedStays = (key: string, r: Row) =>
+  r.status === 'unsigned' && (!BALANCE_SWITCHES.plansStayHome || !isPlan(r) || youngFor(key.split('|')[0], r) > 0);
+
 type Seen = { e: Entity; id: string; t: number; row: Row; how: 'changed' | 'owed' };
 
 /**
@@ -398,7 +404,7 @@ export async function addLateRows(
         const tx = e.key === 'outputs' || e.key === 'txLabelMaps' || e.key === 'commissions';
         if (
           e.key === 'transactions' &&
-          (r.status === 'unsigned' || (r.status === 'unprocessed' && Date.now() - t > ABANDONED_MS))
+          (unsignedStays(o.key, r) || (r.status === 'unprocessed' && Date.now() - t > ABANDONED_MS))
         )
           held.add(id);
         const waits =
@@ -408,7 +414,7 @@ export async function addLateRows(
         if (waits && e.key === 'outputs') heldOutputs.add(id);
         const was = known.get(id);
         if (was === t) return;
-        if (!begun && was === undefined) {
+        if (!begun && was === undefined && !waits) {
           known.set(id, -t); // as it stood when the record began
           unsettled++;
           return;

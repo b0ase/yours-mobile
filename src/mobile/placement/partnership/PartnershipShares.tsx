@@ -3,6 +3,7 @@
  * waiting for their signature. Every button is one wallet approval sheet. Never in a store build (lazy, via
  * VaultSection, PLACEMENT_ENABLED).
  */
+import { usePayments } from '../../../hooks/usePayments';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Transaction } from '@bsv/sdk';
 import { Lock } from 'lucide-react';
@@ -66,6 +67,7 @@ function Partnership({ api, ticker, name }: { api: BsharesApi; ticker: string; n
     void reload();
   }, [reload]);
 
+  const payOnce = usePayments(ctx);
   const run = (f: () => Promise<string | void>) => async () => {
     setBusy(true);
     setMsg(null);
@@ -124,7 +126,9 @@ function Partnership({ api, ticker, name }: { api: BsharesApi; ticker: string; n
     if (!s.tokenId || !s.supply || !s.myShareBps || !s.myKey) throw new Error('This room has no token to lock yet');
     if (!agreed) throw new Error(`${noKeyset} Nothing was locked.`);
     const amount = (BigInt(s.supply) * BigInt(s.myShareBps)) / 10_000n;
-    const r = await lockUp(ctx, { tokenId: s.tokenId, amt: amount, keyset: agreed, myKey: s.myKey });
+    const lock = { tokenId: s.tokenId, amt: amount, keyset: agreed, myKey: s.myKey };
+    const r = await payOnce('lock', (ctx) => lockUp(ctx, lock));
+    if (!r) return;
     await api.partnerLockAction(ticker, {
       action: 'holding',
       outpoint: r.outpoint,

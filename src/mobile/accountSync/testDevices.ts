@@ -7,6 +7,7 @@
 import { createRequire } from 'node:module';
 import { ChromeStorageService } from '../../services/ChromeStorage.service';
 import { KeysService } from '../../services/Keys.service';
+import { acceptedForTest } from '../../testing/removalAccepted';
 import { decrypt } from '../../utils/crypto';
 import type { Keys } from '../../utils/keys';
 import type { SyncDeps } from './engine';
@@ -166,7 +167,7 @@ export class Device {
   }
   /** Delete account, as the screen does it. */
   async remove(id: string) {
-    await removeAccountHere(this.store, id);
+    await removeAccountHere(this.store, id, acceptedForTest(id));
   }
   /** The account goes missing without the user removing it. */
   async lose(id: string) {

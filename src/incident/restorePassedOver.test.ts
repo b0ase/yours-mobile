@@ -6,7 +6,6 @@ import 'fake-indexeddb/auto';
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import {
   admissionListFor,
-  coinCheckProgress,
   pendingAdmissions,
   requeueHeldCoins,
   verifyInboundChunk,
@@ -31,13 +30,20 @@ afterAll(() => {
   teardownSim();
 });
 const HOUR = 3_600_000;
+const UNSENT = 3 * 60_000;
 const SITE = 'a site’s own';
 type Store = Device['s'];
 const outs = async (s: Store) => (await s.findOutputs({ partial: {}, noScript: true })).filter((o) => o.basketId);
 const shown = async () => (await w.view(w.B)).shown;
 const truth = () => [...w.chain.unspent('bsv').values()].reduce((a, b) => a + b, 0);
 const store = () => w.B.s as unknown as AdmitStore;
-const progress = () => coinCheckProgress(store(), w.identityKey);
+/** The coins' part of it: how long ago the whole wallet was last checked is sameBalance.test.ts's. */
+const progress = async () => {
+  const p = await w.unsureOnceRead(w.B);
+  if (!p || p.done === p.total) return undefined;
+  const { done, total, waiting, held, second } = p;
+  return { done, total, ...(waiting && { waiting }), ...(held && { held }), ...(second && { second }) };
+};
 
 /** A wallet with a payment made (many change coins, one spent) and coins in a site's own basket. */
 const used = async (site = 3) => {
@@ -502,6 +508,7 @@ describe('a payment another device has begun and not signed (review of #818)', (
       (await outs(w.A.s)).filter((o) => o.spentBy === t.transactionId).map((o) => `${o.txid}.${o.vout}`),
     );
     if (item) expect(uses.has(`${item.txid}.${item.vout}`)).toBe(true);
+    w.advance(UNSENT); // an unsigned payment stays on its own device for two minutes
     await w.sync('A');
     await before?.();
     await w.sync('B');
@@ -577,7 +584,7 @@ describe('a payment another device has begun and not signed (review of #818)', (
       (await outs(w.A.s)).filter((o) => !o.spendable && o.spentBy != null).map((o) => `${o.txid}.${o.vout}`),
     );
     expect(uses.size).toBeGreaterThan(2);
-    w.advance(60_000);
+    w.advance(UNSENT);
     await w.sync('A');
     await w.sync('B');
     await w.admit(w.B);
@@ -603,7 +610,7 @@ describe('a payment another device has begun and not signed (review of #818)', (
         uses = new Set(
           (await outs(w.A.s)).filter((o) => o.spentBy != null && !o.spendable).map((o) => `${o.txid}.${o.vout}`),
         );
-        w.advance(60_000);
+        w.advance(UNSENT);
         await w.sync('A');
         await w.sync('B');
         return said;
@@ -694,8 +701,8 @@ describe('a payment another device has begun and not signed (review of #818)', (
       delete raw.inputBEEF;
       await w.backup.updateTransaction(t.transactionId, { inputBEEF: undefined, rawTx: undefined });
     });
-    const [here] = await w.B.s.findTransactions({ partial: { status: 'unsigned' } });
-    expect([here.txid ?? null, here.rawTx?.length ?? 0, here.inputBEEF?.length ?? 0]).toEqual([null, 0, 0]);
+    // The payment isn't filed here (services/plansOnPage.ts): its coins are held all the same.
+    expect(await w.B.s.findTransactions({ partial: { status: 'unsigned' } })).toEqual([]);
     for (let day = 0; day < 6; day++) {
       await requeueHeldCoins(store(), w.identityKey);
       await w.admit(w.B);
@@ -792,7 +799,7 @@ describe('what "not spent" is worth (review of #818)', () => {
     expect(await free()).toBe(false);
   }, 60_000);
 
-  test('only the second source is missing: said as a second check, not for ever, and freed when it answers', async () => {
+  test('only the second source is missing: said as a second check for as long as that is so, and freed when it answers', async () => {
     await used(0);
     await filledByARestoredDevice();
     await w.sync('B');
@@ -806,7 +813,7 @@ describe('what "not spent" is worth (review of #818)', () => {
       w.advance(4 * HOUR);
       await w.admit(w.B);
     }
-    expect(await progress()).toBeUndefined();
+    expect(await progress()).toMatchObject({ second: true });
     expect(await shown()).toBe(0);
     v.second = second;
     w.advance(7 * HOUR);

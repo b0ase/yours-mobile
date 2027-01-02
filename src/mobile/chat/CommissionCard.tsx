@@ -5,11 +5,13 @@
  * delivery and broadcasting a settlement all happen in this wallet (locks/tokenEscrowApi.ts); bit-sign only carries
  * the signatures. The room arbiter co-signs by rule from its own wallet.
  */
+import { usePayments } from '../../hooks/usePayments';
 import { useCallback, useEffect, useState } from 'react';
 import type { OneSatContext } from '@1sat/actions';
 import type { BchatClient } from './api';
 import {
   assertCommissionsCreateEnabled,
+  COMMISSION_ARBITER,
   cardAction,
   COMMISSIONS_CREATE_ENABLED,
   COMMISSIONS_PAUSED,
@@ -20,7 +22,15 @@ import {
   statusLabel,
   type CommissionDetail,
 } from './commissions';
-import { acceptRelease, broadcastSettlement, escrowPubKey, fundEscrow, signTerms } from '../locks/tokenEscrowApi';
+import {
+  acceptRelease,
+  broadcastSettlement,
+  fundEscrow,
+  NOT_THEIR_ADDRESS,
+  ownEscrowKey,
+  signTerms,
+} from '../locks/tokenEscrowApi';
+import { identityKeyOf, parseRecipient, resolveRecipient } from '../names/names';
 import { TOKEN_ROOMS_ENABLED } from '../storeBuild';
 import { partnerAddress } from '../placement/partnership/actions';
 
@@ -29,6 +39,12 @@ const MUTED = '#8a8f98';
 const LINE = '#1f2127';
 const INPUT_BG = '#0B0C0F';
 const base = (ticker: string) => `/api/bitsign/rooms/${encodeURIComponent(ticker.replace(/^\$/, ''))}/commissions`;
+/** A handle's identity key, looked up and checked by this wallet. */
+const identityOf = async (handle: string): Promise<string> => {
+  const key = identityKeyOf(await resolveRecipient((u, i) => fetch(u, i), parseRecipient(`$${handle}`)));
+  if (!key) throw new Error(`Couldn't check who $${handle} is, so nothing was locked.`);
+  return key;
+};
 const errText = (e: unknown) => (e instanceof Error ? e.message : 'Something went wrong');
 
 const Btn = ({ children, onClick, busy }: { children: React.ReactNode; onClick: () => void; busy?: boolean }) => (
@@ -65,7 +81,9 @@ export function CommissionCard({
   const [showTerms, setShowTerms] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [link, setLink] = useState('');
+  const [pays, setPays] = useState<{ entryId: string; to: string } | null>(null);
 
+  const payOnce = usePayments(ctx);
   const load = useCallback(() => {
     client
       .request('GET', `${base(ticker)}/${no}`)
@@ -106,26 +124,35 @@ export function CommissionCard({
   };
 
   const fund = () =>
-    run(async () => {
-      const e = d.escrow!;
-      const arbiter = e.pubkeys.find((k) => k.role === 'arbiter')!.pubkey;
-      const deliverer = e.pubkeys.find((k) => k.role === 'deliverer')?.pubkey ?? null;
-      const t = await terms('poster');
-      const f = await fundEscrow(ctx, {
-        escrowId: e.id,
-        tokenId: c.reward_token_id!,
-        amt: BigInt(c.reward_token_raw!),
-        arbiterKey: arbiter,
-        delivererKey: deliverer,
-        deadline: new Date(c.deadline_at!),
-        posterAddress: await partnerAddress(me),
-      });
-      await post({ ...f.body, ...t });
-    });
+    run(() =>
+      payOnce('fund', async (ctx) => {
+        const e = d.escrow!;
+        if (!COMMISSION_ARBITER) throw new Error(COMMISSIONS_PAUSED);
+        const arbiter = e.pubkeys.find((k) => k.role === 'arbiter')!;
+        const deliverer = e.pubkeys.find((k) => k.role === 'deliverer') ?? null;
+        const owners = {
+          arbiter: await identityOf(COMMISSION_ARBITER),
+          ...(deliverer && { deliverer: await identityOf(c.assignee ?? '') }),
+        };
+        const t = await terms('poster');
+        const f = await fundEscrow(ctx, {
+          escrowId: e.id,
+          tokenId: c.reward_token_id!,
+          amt: BigInt(c.reward_token_raw!),
+          arbiter,
+          deliverer,
+          owners,
+          deadline: new Date(c.deadline_at!),
+          posterAddress: await partnerAddress(me),
+        });
+        await post({ ...f.body, ...t });
+      }),
+    );
   const delivererKey = () =>
     run(async () => {
       const t = await terms('deliverer');
-      await post({ action: 'deliverer-key', pubkey: await escrowPubKey(ctx, d.escrow!.id), ...t });
+      const { pubkey, signature: keySignature } = await ownEscrowKey(ctx, d.escrow!.id, 'deliverer');
+      await post({ action: 'deliverer-key', pubkey, keySignature, ...t });
     });
   const enter = () =>
     run(async () => {
@@ -145,10 +172,19 @@ export function CommissionCard({
       setFile(null);
       setLink('');
     });
-  const accept = (entryId: string) =>
+  /** First tap: where the reward would go, looked up here. Second tap: sign. */
+  const look = (entryId: string) =>
+    run(async () => {
+      const entry = d.entries.find((x) => x.id === entryId)!;
+      const to = await partnerAddress(entry.handle);
+      if (to !== entry.payout_address) throw new Error(NOT_THEIR_ADDRESS);
+      setPays({ entryId, to });
+    });
+  const accept = (entryId: string, to: string) =>
     run(async () => {
       const e = d.escrow!;
       const entry = d.entries.find((x) => x.id === entryId)!;
+      setPays(null);
       await post(
         await acceptRelease(
           ctx,
@@ -162,6 +198,7 @@ export function CommissionCard({
             reserve_vout: e.reserve_vout!,
           },
           entry,
+          to,
         ),
       );
     });
@@ -216,11 +253,25 @@ export function CommissionCard({
                   ${x.handle} {x.status === 'accepted' ? '✅' : ''}
                   {x.external_url ? ` · ${x.external_url}` : x.media_id ? ' · clip in room media' : ''}
                 </span>
-                {act.kind === 'accept' && act.entryIds.includes(x.id) && (
-                  <Btn busy={busy} onClick={() => accept(x.id)}>
-                    Accept
-                  </Btn>
-                )}
+                {act.kind === 'accept' &&
+                  act.entryIds.includes(x.id) &&
+                  (pays?.entryId === x.id ? (
+                    <span className="flex flex-col items-end gap-1 text-right">
+                      <span className="text-[12px] text-white/90">
+                        Pays {amount} ${c.reward_ticker} to ${x.handle}
+                      </span>
+                      <span className="break-all font-mono text-[11px]" style={{ color: MUTED }}>
+                        {pays.to}
+                      </span>
+                      <Btn busy={busy} onClick={() => accept(x.id, pays.to)}>
+                        Accept and pay
+                      </Btn>
+                    </span>
+                  ) : (
+                    <Btn busy={busy} onClick={() => look(x.id)}>
+                      Accept
+                    </Btn>
+                  ))}
               </li>
             ))}
           </ul>

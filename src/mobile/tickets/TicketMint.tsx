@@ -2,6 +2,7 @@ import { BINDING_FEE_LABEL } from '../issuer/bindingFee';
 import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, ExternalLink } from 'lucide-react';
 import { SendConfirmation } from '../../components/SendConfirmation';
+import { useApprovedPayments } from '../../hooks/useApprovedPayments';
 import { showOnWallet } from '../tokens/indexFund';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { useTheme } from '../../hooks/useTheme';
@@ -49,7 +50,8 @@ export const TicketMint = ({
   onBack: () => void;
   onClose: () => void;
 }) => {
-  const { apiContext, chromeStorageService } = useServiceContext();
+  const { apiContext: wallet, chromeStorageService } = useServiceContext();
+  const { apiContext, once } = useApprovedPayments(wallet);
   const { theme } = useTheme();
   const { handleSelect } = useBottomMenu();
   const [form, setForm] = useState<TicketForm>(emptyTicketForm);
@@ -435,7 +437,7 @@ export const TicketMint = ({
         totalSats={cost.totalSats}
         usdPerBsv={exchangeRate}
         isProcessing={!!busy}
-        onConfirm={() => void mint()}
+        onConfirm={(id) => void once(mint, id)}
         onCancel={() => !busy && setConfirming(false)}
       />
       {busy && !confirming && (

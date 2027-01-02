@@ -3,6 +3,7 @@
  * error state and never navigates on failure, so cancelling the OS picker or
  * mistyping a code leaves the user where they were.
  */
+import { copySecret } from '../../mobile/secretClipboard';
 import { FormEvent, useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
 import { Check, CheckCircle2, Copy, HardDrive } from 'lucide-react';
@@ -174,7 +175,7 @@ const CodeBox = ({ code }: { code: string }) => {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(code);
+      await copySecret(code); // wiped again after a minute
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     } catch {

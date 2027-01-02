@@ -531,7 +531,7 @@ export const UnlockWallet = (props: UnlockWalletProps) => {
             </>
           )}
 
-          {SEEDLESS_ENABLED && !usbEnabled && <PasskeyUnlockButton onPassword={(pw) => {
+          {SEEDLESS_ENABLED && !usbEnabled && <PasskeyUnlockButton answers onPassword={(pw) => {
             setPassword(pw);
             setPasskeyPassword(pw);
           }} />}

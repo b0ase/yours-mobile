@@ -16,10 +16,20 @@ import { ChromeStorageObject } from './types/chromeStorage.types';
 import { SupportedWalletImports, WifKeys } from './types/keys.types';
 import { P2PKH, PrivateKey, SatoshisPerKilobyte, Transaction, Utils } from '@bsv/sdk';
 import { OneSatServices } from '@1sat/wallet-browser';
-import { AccountExistsError } from './accountErrors';
+import { AccountExistsError, WalletHereError } from './accountErrors';
 import { stateOf } from '../mobile/accountSync/state';
+import { forgetSiteGrants } from './accountPermissionStore';
+import { withStoredKeys } from '../utils/keyLock';
 import { settleReaddedAccount } from '../mobile/agents/forgetAccount';
 import { isRunJig, JIG_DUST } from '../sweep/runGuard';
+
+/** Called with what is about to be stored, when nothing can refuse it any more. If it throws, nothing is stored. */
+type WillStore = (next: {
+  account: string;
+  identityKey: string;
+  salt: string;
+  encryptedKeys: string;
+}) => void | Promise<void>;
 
 export class KeysService {
   bsvAddress: string;
@@ -37,10 +47,35 @@ export class KeysService {
     this.identityPubKey = '';
   }
 
-  private storeEncryptedKeys = async (passKey: string, salt: string, keys: Keys, encryptedKeys: string) => {
+  private storeEncryptedKeys = (
+    passKey: string,
+    salt: string,
+    keys: Keys,
+    encryptedKeys: string,
+    /** Create wallet: there is to be no account yet. Asked of storage, under the lock every new account is written with. */
+    mustBeFirst = false,
+    willStore?: WillStore,
+  ) => withStoredKeys(() => this.writeEncryptedKeys(passKey, salt, keys, encryptedKeys, mustBeFirst, willStore));
+
+  private writeEncryptedKeys = async (
+    passKey: string,
+    salt: string,
+    keys: Keys,
+    encryptedKeys: string,
+    mustBeFirst: boolean,
+    willStore?: WillStore,
+  ) => {
     const currentChromeObj = await this.chromeStorageService.getAndSetStorage();
+    if (mustBeFirst && this.chromeStorageService.getAllAccounts().length) throw new WalletHereError();
+    // The password can have been changed in another window since it was typed here: these keys would be sealed for the
+    // old one, and writing its salt back would lock every other account out.
+    if (currentChromeObj?.salt && currentChromeObj.salt !== salt && this.chromeStorageService.getAllAccounts().length)
+      throw new Error('Your password changed in another window. Nothing was added: try again with the new one.');
     // Before its keys are here: old agent, pot and pairing records for this account must not start running again.
-    settleReaddedAccount(keys.identityAddress, !!stateOf(currentChromeObj?.accountSync).removed[keys.identityAddress]);
+    const removed = !!stateOf(currentChromeObj?.accountSync).removed[keys.identityAddress];
+    settleReaddedAccount(keys.identityAddress, removed);
+    // And what it allowed websites to do before the user took it off this device.
+    if (removed) await forgetSiteGrants(keys.identityAddress);
     const totalAccounts = this.chromeStorageService.getAllAccounts().length;
     const accountNumber = currentChromeObj?.accountNumber ? currentChromeObj.accountNumber + 1 : totalAccounts + 1;
     await this.chromeStorageService.update({
@@ -58,6 +93,7 @@ export class KeysService {
     });
     // passKey goes to session storage (memory-only, not written to disk)
     await this.chromeStorageService.setPassKey(passKey);
+    await willStore?.({ account: keys.identityAddress, identityKey: keys.identityPubKey, salt, encryptedKeys });
     const key: keyof ChromeStorageObject = 'accounts';
     const update: Partial<ChromeStorageObject['accounts']> = {
       [keys.identityAddress]: {
@@ -115,6 +151,7 @@ export class KeysService {
     ordDerivation: string | null = null,
     identityDerivation: string | null = null,
     importWallet?: SupportedWalletImports,
+    willStore?: WillStore,
   ) => {
     const { passKey, salt } = await this.getPassKeyAndSalt(password, isNewWallet);
     switch (importWallet) {
@@ -138,7 +175,8 @@ export class KeysService {
       this.sweepLegacy(keys);
     }
     const encryptedKeys = await encrypt(JSON.stringify(keys), passKey);
-    await this.storeEncryptedKeys(passKey, salt, keys, encryptedKeys);
+    // New words for a new wallet, never beside one that is here: two would have words of their own, and a password each.
+    await this.storeEncryptedKeys(passKey, salt, keys, encryptedKeys, isNewWallet && !mnemonic, willStore);
     return keys;
   };
 

@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { P2PKH, PrivateKey, Script, Transaction, Utils } from '@bsv/sdk';
 import type { OneSatServices } from '@1sat/client';
 import type { IndexedOutput } from '@1sat/types';
-import { isRunJig, isRunTx, RUN_JIG_SATS } from './runGuard';
+import { isJigOutput, isRunJig, isRunTx, RUN_JIG_SATS } from './runGuard';
 import { scanAddress } from './scanner';
 
 const addr = new PrivateKey(3).toPublicKey().toAddress();
@@ -87,3 +87,68 @@ describe('Run NFT guard (RelayX collections)', () => {
     expect(a.ordinals.length).toBe(1);
   });
 });
+
+describe('isJigOutput', () => {
+  const run = (json: unknown, ...sats: number[]) => {
+    const tx = new Transaction();
+    tx.addOutput({
+      lockingScript: new Script()
+        .writeOpCode(0)
+        .writeOpCode(0x6a)
+        .writeBin(Utils.toArray('run', 'utf8'))
+        .writeBin([5])
+        .writeBin([])
+        .writeBin(Utils.toArray(typeof json === 'string' ? json : JSON.stringify(json), 'utf8')),
+      satoshis: 0,
+    });
+    for (const s of sats) tx.addOutput({ lockingScript: new P2PKH().lock(addr), satoshis: s });
+    return tx;
+  };
+  test('the NFTs the record counts, of any size; the payer’s change after them is money', () => {
+    const tx = run({ in: 0, ref: [], out: ['a', 'b'], del: [], cre: [addr], exec: [] }, 273, 5_000, 90_000);
+    expect([1, 2, 3].map((v) => isJigOutput(tx, v))).toEqual([true, true, false]);
+  });
+  const data = (...parts: string[]) => {
+    const s = new Script().writeOpCode(0).writeOpCode(0x6a);
+    for (const p of parts) s.writeBin(Utils.toArray(p, 'utf8'));
+    return { lockingScript: s, satoshis: 0 };
+  };
+  const pay = (satoshis: number) => ({ lockingScript: new P2PKH().lock(addr), satoshis });
+  const record = { in: 0, ref: [], out: ['a'], del: [], cre: [addr], exec: [] };
+  test('another data output after the record: every output is kept back', () => {
+    for (const marker of [data('note'), { lockingScript: new Script().writeOpCode(0x6a), satoshis: 0 }]) {
+      const tx = run(record, 5_000);
+      tx.addOutput(marker);
+      tx.addOutput(pay(90_000));
+      expect([1, 3].map((v) => isJigOutput(tx, v))).toEqual([true, true]);
+      const first = run(record);
+      first.addOutput(marker);
+      first.addOutput(pay(5_000));
+      first.addOutput(pay(90_000));
+      expect([2, 3].map((v) => isJigOutput(first, v))).toEqual([true, true]);
+    }
+  });
+  test('any layout but the plain one: every output is kept back', () => {
+    const two = run(record, 5_000);
+    two.addOutput(run(record).outputs[0]);
+    two.addOutput(pay(90_000));
+    const odd = run(record, 5_000, 90_000);
+    odd.addOutput({ lockingScript: new Script().writeOpCode(0x51), satoshis: 7_000 });
+    const short = run({ ...record, out: ['a', 'b', 'c'] }, 5_000, 90_000);
+    const none = run({ ...record, out: [] }, 5_000, 90_000);
+    for (const tx of [two, odd, short, none])
+      tx.outputs.forEach((o, v) => o.satoshis && expect(isJigOutput(tx, v)).toBe(true));
+  });
+  test('kept back when the record can’t be read, or the size is an NFT’s', () => {
+    expect(isJigOutput(run('not json', 90_000), 1)).toBe(true);
+    expect(isJigOutput(run({ in: 0, out: [] }, 546), 1)).toBe(true);
+  });
+  test('a plain payment is money, whatever its size', () => {
+    expect([1, 273, 546, 90_000].map((s) => isJigOutput(sourceTxOf(s), 0))).toEqual([false, false, false, false]);
+  });
+});
+const sourceTxOf = (sats: number) => {
+  const tx = new Transaction();
+  tx.addOutput({ lockingScript: new P2PKH().lock(addr), satoshis: sats });
+  return tx;
+};

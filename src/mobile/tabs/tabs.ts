@@ -17,6 +17,8 @@ export const ASK_B_ROUTE = '/m/ask-b';
 
 /** Window event fired on every bottom-bar tap (useBottomMenu routes it even if the tab is already selected). */
 export const TAB_TAP = 'bwallet:tab-tap';
+/** Window event asking for a tab's screen without the bar being tapped: it goes there and resets nothing on it. */
+export const TAB_SHOW = 'bwallet:tab-show';
 
 /** Owner rule: the bottom bar always has five tabs. A gate swaps a tab for another one, it never drops it. */
 export const TAB_COUNT = 5;
@@ -42,6 +44,24 @@ export const visibleTabs = (market: boolean, order: readonly MobileTab[] = TAB_O
     : order.map((t) => (t === 'market' ? MARKET_STAND_IN : t)).filter((t, n, all) => all.indexOf(t) === n);
 
 export const asMenuItem = (tab: MobileTab) => tab as MenuItems;
+
+/**
+ * Go to a tab from a notification. Selecting a tab that is already the selected one changes nothing, so a page opened
+ * over it (Notifications, Documents, Signed) would stay: TAB_SHOW routes that case. Not TAB_TAP: a tap on the bar also
+ * closes the open room, or a half-filled Send form, and nobody tapped the bar.
+ */
+export const showTab = (tab: MobileTab, select: (tab: MobileTab) => void): void => {
+  select(tab);
+  try {
+    window.dispatchEvent(new CustomEvent(TAB_SHOW, { detail: tab }));
+  } catch {
+    /* no window (tests) */
+  }
+};
+
+/** Is this path already that tab's screen? A room has its own address under Chat's. */
+export const onTabRoute = (path: string, route: string): boolean =>
+  path === route || (route === '/m/chat' && path.startsWith(`${route}/`));
 
 /** Ids that open Wallet on its NFTs (media) view instead of Tokens. */
 export const opensWalletNfts = (selected: string | null) => selected === 'ords';

@@ -4,6 +4,7 @@ import { ArrowLeft, Bot, KeyRound, ShieldCheck } from 'lucide-react';
 import { useBackClose } from '../backStack';
 import { DAILY_LIMITS, useAgentPrefs, type AgentMode } from '../agent/agentPrefs';
 import { PROVIDERS, PROVIDER_IDS, callProvider, cleanModel, type ProviderId } from '../agent/providers';
+import { isNative } from '../native';
 import { deleteKey, loadKey, maskKey, saveKey } from '../agent/keyStore';
 import { B_SUBSCRIBE_ENABLED, STORE_AGENT_NOTE, STORE_BUILD } from '../storeBuild';
 import { ASK_B_DISCLOSURE, ASK_B_FREE } from '../agent/agent';
@@ -46,7 +47,7 @@ const Pills = <T extends string | number>({
   label: string;
 }) => (
   <div
-    className="grid grid-flow-col auto-cols-fr gap-1.5 w-full"
+    className="flex flex-wrap gap-1.5 w-full"
     role="radiogroup"
     aria-label={label}
     onClick={(e) => e.stopPropagation()}
@@ -57,7 +58,7 @@ const Pills = <T extends string | number>({
         role="radio"
         aria-checked={o.id === value}
         onClick={() => onChange(o.id)}
-        className="rounded-full px-1 py-1.5 text-[11px] font-bold whitespace-nowrap text-center"
+        className="min-w-fit flex-1 basis-0 rounded-full px-1 py-1.5 text-[11px] font-bold whitespace-nowrap text-center"
         style={
           o.id === value
             ? { background: GOLD, color: '#1a1300' }
@@ -111,7 +112,11 @@ export const KeyScreen = ({ onBack }: { onBack: () => void }) => {
   const save = async () => {
     const k = draft.trim();
     if (!k) return;
-    await saveKey(prefs.provider, k);
+    try {
+      await saveKey(prefs.provider, k);
+    } catch {
+      return setNote({ ok: false, text: 'Not saved. Lock the wallet, unlock it and try again.' });
+    }
     setStored(k);
     setDraft('');
     setNote({ ok: true, text: 'Saved on this device.' });
@@ -156,8 +161,9 @@ export const KeyScreen = ({ onBack }: { onBack: () => void }) => {
       </div>
       <div className="flex-1 overflow-y-auto p-4 pb-24">
         <p className="text-xs" style={{ color: MUTED }}>
-          The key is stored only on this device (Keychain / Keystore) and sent only to the provider you pick. Our
-          servers never receive it. You pay the provider directly.
+          The key is stored only on this device{' '}
+          {isNative ? '(Keychain / Keystore)' : '(locked with your wallet; add it again after a password change)'} and
+          sent only to the provider you pick. Our servers never receive it. You pay the provider directly.
         </p>
         <Heading>Provider</Heading>
         <Pills

@@ -21,6 +21,7 @@ export const KINDS = [
   'framed',
   'twoPays',
   'reconnectPay',
+  'service',
 ] as const;
 export type CardKind = (typeof KINDS)[number];
 export const COUNTS = [0, 1, 2, 3, 5, 10] as const;
@@ -37,11 +38,15 @@ export interface CardCase {
 const MANY = 14;
 
 /** SEAL and SIGN ONCE are for one request alone: with anything else the card is another kind, drawn in its own row.
- * CAREFUL needs something to be careful of. */
+ * CAREFUL needs something to be careful of, and so does signing in to a service another site uses. */
 export const drawn = ({ kind, n }: CardCase) =>
-  kind === 'seal' || kind === 'signonce' ? n === 0 : (kind !== 'careful' && kind !== 'twoPays') || n > 0;
+  kind === 'seal' || kind === 'signonce'
+    ? n === 0
+    : (kind !== 'careful' && kind !== 'twoPays' && kind !== 'service') || n > 0;
 
 const LONG_HOST = 'members.the-very-long-merchant-name-of-somewhere.example.com';
+/** A name somebody registered is never cut, so this is as long as a note's host gets. */
+const LONG_DOMAIN = 'the-very-long-merchant-name-of-somewhere-else-entirely.example';
 const LONG_WORDS =
   'We need this to show your saved items, keep your place between visits and let the people you choose see what you have shared with them, on every device you use';
 
@@ -195,6 +200,23 @@ export const caseRequest = (c: CardCase) => {
                       { to: 'a custom script', satoshis: 100 },
                     ],
               recipientsHash: `h${i}`,
+            }),
+          ),
+        ];
+      case 'service':
+        // background.ts otherSitesAt: a service that one, two or several other sites already use for this person.
+        return [
+          name,
+          ...some((i) =>
+            req(`service${i}`, {
+              protocolID: proto(2, 'auth message signature'),
+              counterparty: `03${(i + 10).toString(16).repeat(32)}`,
+              usageType: 'signing',
+              service: {
+                usedBy: Array.from({ length: [1, 2, 5][i % 3] }, (_, k) =>
+                  c.long ? `portal${k}.${LONG_DOMAIN}` : `mail${k}.example.org`,
+                ),
+              },
             }),
           ),
         ];

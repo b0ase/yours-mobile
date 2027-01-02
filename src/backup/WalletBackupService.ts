@@ -6,7 +6,7 @@ import {
   type BackupProgressCallback,
 } from '@1sat/wallet-browser';
 import { encode } from '@msgpack/msgpack';
-import { PrivateKey } from '@bsv/sdk';
+import { PrivateKey, Utils } from '@bsv/sdk';
 import { sdk, type WalletStorageManager } from '@bsv/wallet-toolbox-client';
 import { isRealAccount, type ChromeStorageService } from '../services/ChromeStorage.service';
 import { isOurServer } from '../services/ourServer';
@@ -431,14 +431,17 @@ export class WalletBackupService {
 
       const legacyStorage = this.stripUsbState(JSON.parse(chromeStorageJson) as LegacyChromeStorage);
       const passKey = await this.verifyPasswordKey(legacyStorage, passwordKey);
-      await this.assertResidentAccountsSurvive(chromeStorageService.storage?.accounts, legacyStorage.accounts, passKey);
-      const legacyStore = this.ourStorageOnly(await this.authenticateAccounts(legacyStorage.accounts, passKey));
-      legacyStorage.accounts = legacyStore.accounts;
+      const legacyAccounts = await this.authenticateAccounts(legacyStorage.accounts, passKey);
+      const live = chromeStorageService.storage;
+      await this.assertResidentAccountsSurvive(live?.accounts, legacyAccounts, passKey);
+      const legacyStore = this.ourStorageOnly(legacyAccounts);
+      legacyStorage.accounts = this.keepDeviceLock(legacyStore.accounts, live?.accounts, live?.selectedAccount);
       if (!legacyStorage.accounts[legacyStorage.selectedAccount])
         throw new Error('Invalid backup file: missing encrypted keys');
       await beforeWrite?.();
 
       onProgress({ stage: 'importing', message: 'Restoring account settings...' });
+      const legacyNote = [this.storageNote(legacyStore.replaced), this.OLD_BACKUP_NOTE].filter(Boolean).join(' ');
 
       await chromeStorageService.update({
         accounts: legacyStorage.accounts,
@@ -454,18 +457,15 @@ export class WalletBackupService {
       console.log('[WalletBackupService] Legacy backup restored (keys only).');
       onProgress({
         stage: 'complete',
-        message: ['Keys restored! Wallet data will sync on first unlock.', this.storageNote(legacyStore.replaced)]
-          .join(' ')
-          .trim(),
+        message: `Keys restored! Wallet data will sync on first unlock. ${legacyNote}`,
       });
 
-      const legacyNote = this.storageNote(legacyStore.replaced);
       return {
         version: 0,
         createdAt: new Date().toISOString(),
         chain: 'main',
         keysOnly: true,
-        ...(legacyNote ? { storageNote: legacyNote } : {}),
+        storageNote: legacyNote,
       };
     }
 
@@ -481,13 +481,11 @@ export class WalletBackupService {
 
     const backupChromeStorage = this.stripUsbState(JSON.parse(chromeStorageJson) as BackupChromeStorage);
     const passKey = await this.verifyPasswordKey(backupChromeStorage, passwordKey);
-    await this.assertResidentAccountsSurvive(
-      chromeStorageService.storage?.accounts,
-      backupChromeStorage.accounts,
-      passKey,
-    );
-    const backupStore = this.ourStorageOnly(await this.authenticateAccounts(backupChromeStorage.accounts, passKey));
-    backupChromeStorage.accounts = backupStore.accounts;
+    const fileAccounts = await this.authenticateAccounts(backupChromeStorage.accounts, passKey);
+    const live = chromeStorageService.storage;
+    await this.assertResidentAccountsSurvive(live?.accounts, fileAccounts, passKey);
+    const backupStore = this.ourStorageOnly(fileAccounts);
+    backupChromeStorage.accounts = this.keepDeviceLock(backupStore.accounts, live?.accounts, live?.selectedAccount);
     if (!backupChromeStorage.accounts[backupChromeStorage.selectedAccount])
       throw new Error('Invalid backup file: missing encrypted keys');
     await beforeWrite?.();
@@ -627,6 +625,8 @@ export class WalletBackupService {
    * archive keeps keys sealed under the old key, which no longer exists afterwards, so it would be
    * locked out for good (agent accounts have no seed to fall back on). Refuse before any write
    * unless every such account still opens with the restored key (same wallet, same password).
+   * `backupAccounts` are the ones the restore will write (authenticateAccounts): an account the file only names, with
+   * no keys, isn't restored and counts as not in it.
    */
   static async assertResidentAccountsSurvive(
     liveAccounts: Record<string, Account> | undefined,
@@ -651,6 +651,27 @@ export class WalletBackupService {
           'Restoring would lock them out. Back up this wallet and sign out first, or restore on a fresh install.',
       );
     }
+  }
+
+  /**
+   * Auto-lock is this device's own choice. Restoring onto a device that already has accounts keeps it: the file's is
+   * plain text, and one set to Never would quietly leave the wallet open.
+   */
+  static keepDeviceLock(
+    restored: Record<string, Account>,
+    live: Record<string, Account> | undefined,
+    selected: string | undefined,
+  ): Record<string, Account> {
+    const here = Object.entries(live ?? {}).filter(([, a]) => isRealAccount(a));
+    if (!here.length) return restored;
+    const fallback = here.find(([id]) => id === selected)?.[1] ?? here[0][1];
+    return Object.fromEntries(
+      Object.entries(restored).map(([id, a]) => {
+        const s = (here.find(([x]) => x === id)?.[1] ?? fallback).settings;
+        const settings = { ...a.settings, lockTimeout: s?.lockTimeout ?? 0, lockTimeoutChosen: !!s?.lockTimeoutChosen };
+        return [id, { ...a, settings } as Account];
+      }),
+    );
   }
 
   /** Archives never carry USB state, but strip defensively so a hand-edited file can't smuggle it in. */
@@ -744,6 +765,9 @@ export class WalletBackupService {
     return `This backup file is damaged: ${missing} of its ${total} pieces can't be used, so some coins, tokens or history may not show. If you have another backup file, restore that one.`;
   }
 
+  /** The line a restore from the old backup format ends with. */
+  static readonly OLD_BACKUP_NOTE = 'That backup is in an old format. Make a new backup in Settings.';
+
   /** The line the restore ends with when a backup named a storage server that isn't ours. */
   static storageNote(replaced: string[]): string {
     if (!replaced.length) return '';
@@ -799,6 +823,18 @@ export class WalletBackupService {
       const ordPubKey = own('pubkey', 'ordWif', 'ordPubKey');
       if (!identityAddress || identityAddress !== id || !bsvAddress || !ordAddress) throw refused;
       if (!identityPubKey || !bsvPubKey || !ordPubKey) throw refused;
+      // The oldest files were sealed without a check that they are unchanged: what the keys say of themselves must
+      // agree with the keys. Compared without the network byte.
+      const same = (said: unknown, real: string): boolean => {
+        if (typeof said !== 'string' || !said) return true;
+        try {
+          return String(Utils.fromBase58Check(said).data) === String(Utils.fromBase58Check(real).data);
+        } catch {
+          return false;
+        }
+      };
+      if (!same(keys.walletAddress, bsvAddress) || !same(keys.ordAddress, ordAddress)) throw refused;
+      if (!same(keys.identityAddress, identityAddress)) throw refused;
       // Plain text in the file, so not taken from it: the receive address is worked out again from the keys when the
       // account opens. The settings that move money or set how much work a scan does are checked (safeSettings).
       const { primaryAddress: _fromFile, ...rest } = account;

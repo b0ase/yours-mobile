@@ -1,3 +1,4 @@
+import { usePayments } from '../../hooks/usePayments';
 import { useMarketAllowed } from '../region/useRegion';
 import { IssuerBadge } from '../issuer/IssuerBadge';
 import { useEffect, useMemo, useState } from 'react';
@@ -69,6 +70,7 @@ const SellSheetImpl = ({
   onListed?: (amountRaw: bigint) => void;
 }) => {
   const { apiContext, chromeStorageService } = useServiceContext();
+  const payOnce = usePayments(apiContext);
   const { addSnackbar } = useSnackbar();
   // The token's decimals: the caller's, unless the token's own deploy (roomMeta) says more. A wallet output
   // filed without its `dec` reads as 0, which made every fraction invalid ("the minimum sale is 1 token").
@@ -143,29 +145,33 @@ const SellSheetImpl = ({
     custody?.ok === true &&
     (!fundFee || !!fund);
 
-  const confirm = async () => {
-    if (!ready || !qtyRaw || !lotRaw) return;
-    setBusy(true);
-    try {
-      await createListing(apiContext, {
-        tokenId: target.tokenId,
-        symbol: target.symbol,
-        dec,
-        amount: lotRaw,
-        priceSats: lotPrice,
-        maxOverlayFee: indexing,
-        lots: n,
-        sellerNote: messageMe,
-      });
-      addSnackbar(`Listed ${qty} ${unit} for ${money(total, rate)}${usdMode ? ` (${fmtSats(total)})` : ''}`, 'success');
-      onListed?.(qtyRaw);
-      onClose();
-    } catch (e) {
-      addSnackbar(e instanceof Error ? e.message : 'Listing failed', 'error');
-    } finally {
-      setBusy(false);
-    }
-  };
+  const confirm = () =>
+    payOnce('list', async (apiContext) => {
+      if (!ready || !qtyRaw || !lotRaw) return;
+      setBusy(true);
+      try {
+        await createListing(apiContext, {
+          tokenId: target.tokenId,
+          symbol: target.symbol,
+          dec,
+          amount: lotRaw,
+          priceSats: lotPrice,
+          maxOverlayFee: indexing,
+          lots: n,
+          sellerNote: messageMe,
+        });
+        addSnackbar(
+          `Listed ${qty} ${unit} for ${money(total, rate)}${usdMode ? ` (${fmtSats(total)})` : ''}`,
+          'success',
+        );
+        onListed?.(qtyRaw);
+        onClose();
+      } catch (e) {
+        addSnackbar(e instanceof Error ? e.message : 'Listing failed', 'error');
+      } finally {
+        setBusy(false);
+      }
+    });
 
   const row = (label: string, value: string, sub = '') => (
     <div className="flex justify-between text-sm">

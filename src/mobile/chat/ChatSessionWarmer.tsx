@@ -3,6 +3,7 @@ import { useServiceContext } from '../../hooks/useServiceContext';
 import { useTermsAccepted } from '../ugc/useTermsAccepted';
 import { onChatAccountChange } from './chatAccount';
 import { ensureChatSession } from './chatSession';
+import { expireDrafts } from './drafts';
 
 /**
  * Gets the native Chat's bChatX session in the background (chatSession.ts): once the wallet is open and its terms
@@ -11,6 +12,9 @@ import { ensureChatSession } from './chatSession';
 const ChatSessionWarmer = () => {
   const { apiContext, isLocked, isSwitchingAccount } = useServiceContext();
   const agreed = useTermsAccepted();
+  useEffect(() => {
+    if (!isLocked) expireDrafts();
+  }, [isLocked]);
   useEffect(() => {
     if (isLocked || isSwitchingAccount || !agreed || !apiContext?.wallet) return;
     const go = () => {

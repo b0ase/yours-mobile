@@ -2,10 +2,12 @@ import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowLeft, Check, Users } from 'lucide-react';
 import { useBackClose } from '../backStack';
+import { BlockedMatches } from '../chat/BlockedPeople';
+import { useNotBlocked } from '../chat/useBlocked';
 import { useContacts } from '../chat/useContacts';
 import { filterContacts, type Contact } from '../chat/contacts';
 import { Avatar } from '../chat/ContactViews';
-import { destinationFor, parseRecipient, resolveRecipient } from '../names/names';
+import { destinationCheck, destinationFor, NOT_VERIFIED_NOTE, parseRecipient, resolveRecipient } from '../names/names';
 
 export type GroupRecipient = { id: string; address: string; amountInput: string };
 
@@ -43,18 +45,25 @@ export const GroupSendBar = ({
   };
 
   const [note, setNote] = useState('');
+  /** People whose address is their paymail host's word alone: said for as long as this sheet is open. */
+  const [unverified, setUnverified] = useState<string[]>([]);
   // Tokens go to each person's ordinals address: resolve every paymail first (same lookup as NameInput).
   const addPeople = async (list: Contact[]) => {
     setPicking(false);
     setNote(`Looking up ${list.length}…`);
     const found: string[] = [];
     const missed: string[] = [];
+    const unchecked: string[] = [];
     await Promise.all(
       list.map(async (c) => {
         try {
           if (c.paymail) {
-            const d = destinationFor(await resolveRecipient((u, i) => fetch(u, i), parseRecipient(c.paymail)), 'token');
-            if (d.ok) return void found.push(d.to);
+            const r = await resolveRecipient((u, i) => fetch(u, i), parseRecipient(c.paymail));
+            const d = destinationFor(r, 'token');
+            if (d.ok) {
+              if (destinationCheck(r, 'token') === 'unverified') unchecked.push(c.name);
+              return void found.push(d.to);
+            }
           } else if (c.address) return void found.push(c.address);
         } catch {
           /* falls through to missed */
@@ -71,6 +80,7 @@ export const GroupSendBar = ({
       const next = [...base, ...added];
       return next.length ? next : prev;
     });
+    setUnverified((prev) => [...new Set([...prev, ...unchecked])]);
     setNote(
       missed.length ? `Added ${found.length}. Can't receive tokens: ${missed.join(', ')}.` : `Added ${found.length}.`,
     );
@@ -112,6 +122,11 @@ export const GroupSendBar = ({
           {note}
         </p>
       )}
+      {unverified.length > 0 && (
+        <p role="alert" className="text-[11px] m-0" style={{ color: '#FEC84B' }}>
+          Not verified: {unverified.join(', ')}. {NOT_VERIFIED_NOTE}
+        </p>
+      )}
       {picking && <FriendPicker onClose={() => setPicking(false)} onAdd={(c) => void addPeople(c)} />}
     </div>
   );
@@ -119,7 +134,8 @@ export const GroupSendBar = ({
 
 const FriendPicker = ({ onClose, onAdd }: { onClose: () => void; onAdd: (c: Contact[]) => void }) => {
   useBackClose(true, onClose);
-  const contacts = useContacts().filter((c) => c.paymail || c.address);
+  const payable = useContacts().filter((c) => c.paymail || c.address);
+  const { offered: contacts, blocked } = useNotBlocked(payable);
   const [query, setQuery] = useState('');
   const [chosen, setChosen] = useState<Set<string>>(new Set());
   const toggle = (id: string) =>
@@ -154,7 +170,7 @@ const FriendPicker = ({ onClose, onAdd }: { onClose: () => void; onAdd: (c: Cont
           placeholder="Search friends"
           className="rounded-xl bg-[var(--bw-surface)] border border-[#2b2f36] px-3 py-2 text-sm text-white outline-none"
         />
-        {contacts.length === 0 && (
+        {payable.length === 0 && (
           <p className="text-sm text-center py-8" style={{ color: '#98A2B3' }}>
             No friends with a paymail yet. Add some in Wallet › Friends.
           </p>
@@ -190,6 +206,7 @@ const FriendPicker = ({ onClose, onAdd }: { onClose: () => void; onAdd: (c: Cont
             );
           })}
         </ul>
+        <BlockedMatches people={blocked} query={query} />
       </div>
     </div>,
     document.body,

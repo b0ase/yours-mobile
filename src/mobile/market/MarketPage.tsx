@@ -1,3 +1,4 @@
+import { usePayments } from '../../hooks/usePayments';
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { assertOrdLockV2 } from './ordlockVersion';
 import { purchaseError } from '../exchange/purchase';
@@ -209,6 +210,7 @@ const nftSafe = (n: NftListing) =>
 const MarketPage = () => {
   const { theme } = useTheme();
   const { apiContext, chromeStorageService } = useServiceContext();
+  const payOnce = usePayments(apiContext);
   const { addSnackbar } = useSnackbar();
   const shape = useExchangeShape();
   const uk = shape === 'uk';
@@ -408,66 +410,67 @@ const MarketPage = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- mount-only listener; openRoomById only sets state
   }, []);
 
-  const buy = async ({ room: r, listing }: Pending) => {
-    if (!TRADING) return;
-    // UK: a fungible token is a directory entry only; its buy never runs, whichever screen asked.
-    if (!tradeAllowed(shape, { kind: r.ref.kind === 'bsv21' ? 'token' : 'nft' })) {
-      addSnackbar(UK_TRADE_REFUSAL, 'info');
-      setPending(null);
-      return;
-    }
-    setBusy('Buying…');
-    try {
-      const outpoint = walletOutpoint(listing.outpoint);
-      // Pre-buy: drop a listing someone already bought (1Sat's search can lag a sale).
-      if ((await listingSpendState(listing.outpoint)) === 'spent') {
-        addSnackbar(STALE_LISTING_MESSAGE, 'info');
-        setMarket((m) => (m ? { ...m, listings: m.listings.filter((x) => x.outpoint !== listing.outpoint) } : m));
+  const buy = ({ room: r, listing }: Pending) =>
+    payOnce(listing.outpoint, async (apiContext) => {
+      if (!TRADING) return;
+      // UK: a fungible token is a directory entry only; its buy never runs, whichever screen asked.
+      if (!tradeAllowed(shape, { kind: r.ref.kind === 'bsv21' ? 'token' : 'nft' })) {
+        addSnackbar(UK_TRADE_REFUSAL, 'info');
+        setPending(null);
+        return;
+      }
+      setBusy('Buying…');
+      try {
+        const outpoint = walletOutpoint(listing.outpoint);
+        // Pre-buy: drop a listing someone already bought (1Sat's search can lag a sale).
+        if ((await listingSpendState(listing.outpoint)) === 'spent') {
+          addSnackbar(STALE_LISTING_MESSAGE, 'info');
+          setMarket((m) => (m ? { ...m, listings: m.listings.filter((x) => x.outpoint !== listing.outpoint) } : m));
+          setPending(null);
+          clearMarketCache();
+          return;
+        }
+        await assertOrdLockV2(outpoint);
+        // Checked before signing: the wallet pays exactly the price on the sheet, or nothing.
+        const checked =
+          r.ref.kind === 'bsv21'
+            ? await checkedPurchaseContext(apiContext, {
+                tokenId: r.ref.id,
+                outpoint,
+                amount: BigInt(listing.amount ?? '0'),
+                priceSats: listing.priceSats,
+                maxOverlayFee: overlayFee ?? 0,
+              })
+            : await checkedOrdinalPurchaseContext(apiContext, { outpoint, priceSats: listing.priceSats });
+        const ctx = purchaseContext(checked, outpoint);
+        const res =
+          r.ref.kind === 'bsv21'
+            ? await buyBsv21.execute(ctx, {
+                tokenId: r.ref.id,
+                outpoint,
+                amount: listing.amount ?? '0',
+                ...MODULE_FINISHES,
+              })
+            : await buyOrdinal.execute(ctx, { outpoint, ...MODULE_FINISHES });
+        if (!res.txid || res.error) {
+          addSnackbar(purchaseError(res.error), 'error');
+          return;
+        }
+        // The Wallet tab lists favourite tokens only: show what was just bought there.
+        if (r.ref.kind === 'bsv21') void showOnWallet(chromeStorageService, r.ref.id);
+        addSnackbar(ticketPage ? 'Ticket bought: you can open the room now.' : 'Purchase sent!', 'success');
+        if (ticketPage) setTicketPage({ ...ticketPage, holder: true });
         setPending(null);
         clearMarketCache();
-        return;
+        // Refresh in the background: the purchase is done, and listings can take a while to reload.
+        if (room) void roomMarket(room.ref).then(setMarket, () => {});
+        else void loadFeed();
+      } catch (e) {
+        addSnackbar(e instanceof Error ? e.message : 'Purchase failed', 'error');
+      } finally {
+        setBusy('');
       }
-      await assertOrdLockV2(outpoint);
-      // Checked before signing: the wallet pays exactly the price on the sheet, or nothing.
-      const checked =
-        r.ref.kind === 'bsv21'
-          ? await checkedPurchaseContext(apiContext, {
-              tokenId: r.ref.id,
-              outpoint,
-              amount: BigInt(listing.amount ?? '0'),
-              priceSats: listing.priceSats,
-              maxOverlayFee: overlayFee ?? 0,
-            })
-          : await checkedOrdinalPurchaseContext(apiContext, { outpoint, priceSats: listing.priceSats });
-      const ctx = purchaseContext(checked, outpoint);
-      const res =
-        r.ref.kind === 'bsv21'
-          ? await buyBsv21.execute(ctx, {
-              tokenId: r.ref.id,
-              outpoint,
-              amount: listing.amount ?? '0',
-              ...MODULE_FINISHES,
-            })
-          : await buyOrdinal.execute(ctx, { outpoint, ...MODULE_FINISHES });
-      if (!res.txid || res.error) {
-        addSnackbar(purchaseError(res.error), 'error');
-        return;
-      }
-      // The Wallet tab lists favourite tokens only: show what was just bought there.
-      if (r.ref.kind === 'bsv21') void showOnWallet(chromeStorageService, r.ref.id);
-      addSnackbar(ticketPage ? 'Ticket bought: you can open the room now.' : 'Purchase sent!', 'success');
-      if (ticketPage) setTicketPage({ ...ticketPage, holder: true });
-      setPending(null);
-      clearMarketCache();
-      // Refresh in the background: the purchase is done, and listings can take a while to reload.
-      if (room) void roomMarket(room.ref).then(setMarket, () => {});
-      else void loadFeed();
-    } catch (e) {
-      addSnackbar(e instanceof Error ? e.message : 'Purchase failed', 'error');
-    } finally {
-      setBusy('');
-    }
-  };
+    });
 
   const cancel = async (o: WalletOutput) => {
     const id = readAssetIdTag(o.tags);

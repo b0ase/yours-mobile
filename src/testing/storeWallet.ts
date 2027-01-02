@@ -6,7 +6,7 @@ import 'fake-indexeddb/auto';
 import {
   Beef,
   KeyDeriver,
-  type LockingScript,
+  LockingScript,
   MerklePath,
   P2PKH,
   PrivateKey,
@@ -21,6 +21,18 @@ import { forceLegacyActionBatch } from '../services/actionBatchMode';
 const HEIGHT = 971_004;
 const PROTOCOL: [0, string] = [0, 'onesat'];
 let n = 0;
+
+/** A Run transaction's record output: `out` counts the NFTs that come right after it. */
+export const runRecord = (out: number): LockingScript => {
+  const json = JSON.stringify({ in: 0, ref: [], out: Array(out).fill('ab'), del: [], cre: [], exec: [] });
+  return new LockingScript()
+    .writeOpCode(0)
+    .writeOpCode(0x6a)
+    .writeBin(Utils.toArray('run', 'utf8'))
+    .writeBin([5])
+    .writeBin([])
+    .writeBin(Utils.toArray(json, 'utf8')) as LockingScript;
+};
 
 export async function storeWallet() {
   const sent: Transaction[] = [];
@@ -64,12 +76,15 @@ export async function storeWallet() {
   sm.setServices(services);
   const wallet = new Wallet({ chain: 'main', keyDeriver: kd, storage: sm, services } as never);
   forceLegacyActionBatch(wallet);
-  /** A mined coin at a key of the wallet's, filed in `basket` (`copies`: that many in its transaction). Returns "txid.0". */
+  /**
+   * A mined coin at a key of the wallet's, filed in `basket` (`copies`: that many in its transaction; `after`:
+   * an output that comes before them). Returns the first one's outpoint.
+   */
   const put = async (
     basket: string,
     sats: number,
     scriptAt: (address: string) => Script = (a) => new P2PKH().lock(a),
-    more: { tags?: string[]; ci?: Record<string, unknown>; copies?: number } = {},
+    more: { tags?: string[]; ci?: Record<string, unknown>; copies?: number; after?: LockingScript } = {},
   ) => {
     const keyID = `k-${++n}`;
     const tx = new Transaction();
@@ -81,6 +96,8 @@ export async function storeWallet() {
     });
     const lockingScript = scriptAt(kd.derivePublicKey(PROTOCOL, keyID, 'self', true).toAddress()) as LockingScript;
     const copies = more.copies ?? 1;
+    const first = more.after ? 1 : 0;
+    if (more.after) tx.addOutput({ lockingScript: more.after, satoshis: 0 });
     for (let i = 0; i < copies; i++) tx.addOutput({ lockingScript, satoshis: sats });
     const txid = tx.id('hex');
     tx.merklePath = new MerklePath(HEIGHT - n, [[{ offset: 0, hash: txid, txid: true }]]);
@@ -88,8 +105,8 @@ export async function storeWallet() {
     beef.mergeTransaction(tx);
     await wallet.internalizeAction({
       tx: beef.toBinaryAtomic(txid),
-      outputs: Array.from({ length: copies }, (_, outputIndex) => ({
-        outputIndex,
+      outputs: Array.from({ length: copies }, (_, i) => ({
+        outputIndex: first + i,
         protocol: 'basket insertion' as const,
         insertionRemittance: {
           basket,
@@ -99,7 +116,7 @@ export async function storeWallet() {
       })),
       description: 'Coin in',
     });
-    return `${txid}.0`;
+    return `${txid}.${first}`;
   };
   /** Ordinary spendable money (a payment to a key the wallet funds from). */
   const fund = async (sats: number) => {

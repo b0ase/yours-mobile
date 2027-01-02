@@ -235,3 +235,20 @@ describe('migrations/20261224_account_sync.sql', () => {
     }
   });
 });
+
+describe('migrations/20270101_name_seq_bigint.sql', () => {
+  const body = code(read('20270101_name_seq_bigint.sql'));
+  test('one transaction, and the table a later migration makes is skipped when it is not there', () => {
+    expect(body.match(/^begin;$/gm)?.length).toBe(1);
+    expect(body.trimEnd().endsWith("commit;\nnotify pgrst, 'reload schema';")).toBe(true);
+    const alters = body.split('\n').filter((l) => l.includes('alter table'));
+    expect(alters).toHaveLength(4);
+    const guard = body.indexOf("if to_regclass('public.name_token_origins') is not null then");
+    expect(guard).toBeGreaterThan(body.indexOf('begin;'));
+    expect(body.indexOf('alter table public.name_token_origins')).toBeGreaterThan(guard);
+    expect(body.indexOf('alter table public.name_token_origins')).toBeLessThan(body.indexOf('end if;'));
+  });
+  test('and that later migration makes its column big enough by itself', () => {
+    expect(code(read('20261028_name_token_locations.sql'))).toContain('binding_seq bigint,');
+  });
+});

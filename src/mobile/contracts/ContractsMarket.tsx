@@ -1,3 +1,4 @@
+import { usePayments } from '../../hooks/usePayments';
 import { StrategiesMarket } from '../strategies/StrategiesMarket';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { PLACEMENT_ENABLED } from '../storeBuild';
@@ -66,6 +67,7 @@ const TABS: [ContractsTab, string][] = [
 export const ContractsMarket = ({ tab = 'all', onTab }: { tab?: ContractsTab; onTab?: (t: ContractsTab) => void }) => {
   const filter = tab === 'bonds' ? 'bond' : undefined;
   const { apiContext, chromeStorageService } = useServiceContext();
+  const payOnce = usePayments(apiContext);
   const { addSnackbar } = useSnackbar();
   const [items, setItems] = useState<ContractListing[] | null>(null);
   const [error, setError] = useState('');
@@ -132,19 +134,20 @@ export const ContractsMarket = ({ tab = 'all', onTab }: { tab?: ContractsTab; on
   }, [owned.join()]);
   const ownedOrigins = new Set(Object.values(mine));
 
-  const buy = async (c: ContractListing) => {
-    if (!apiContext) return;
-    setBusy(c.envelope.sale.priceUsd > 0 ? 'Buying…' : 'Getting…');
-    try {
-      await buyContract(apiContext, c, rate);
-      addSnackbar(`${c.envelope.contract.name} is in your wallet.`, 'success');
-      refresh();
-    } catch (e) {
-      addSnackbar(e instanceof Error ? e.message : 'Purchase failed', 'error');
-    } finally {
-      setBusy('');
-    }
-  };
+  const buy = (c: ContractListing) =>
+    payOnce(c.origin, async (apiContext) => {
+      if (!apiContext) return;
+      setBusy(c.envelope.sale.priceUsd > 0 ? 'Buying…' : 'Getting…');
+      try {
+        await buyContract(apiContext, c, rate);
+        addSnackbar(`${c.envelope.contract.name} is in your wallet.`, 'success');
+        refresh();
+      } catch (e) {
+        addSnackbar(e instanceof Error ? e.message : 'Purchase failed', 'error');
+      } finally {
+        setBusy('');
+      }
+    });
 
   const shown = (items ?? []).filter((c) => !filter || c.envelope.contract.name.toLowerCase().includes(filter));
   const tabBar = (

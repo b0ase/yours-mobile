@@ -143,6 +143,9 @@ export const roomTokenFrom = (id: string, details: unknown): RoomToken | null =>
   return { id: tokenIdOf(id), symbol: str(d.token.sym) ?? 'TOKEN', dec };
 };
 
+/** A room's ticker, however it is written. */
+const tickerOf = (t: string) => t.trim().toUpperCase().replace(/^\$/, '');
+
 /** A handle, however the server spells it: "$Dev", "@dev" and "dev" are one person. */
 const name = (h: string | null) => (h ?? '').toLowerCase().replace(/^[@$]/, '');
 
@@ -165,11 +168,12 @@ export const payoutKeys = (ticker: string, s: PayoutSpec): string[] => {
 
 /**
  * What the payer pressed Pay on, against what the server says to send: the same bounty and claimant, and no more than
- * the reward the list showed, in the room's own token. Null when they match. `roomTokenId` null: the room has no token, or
+ * the reward the list showed, in the room's own token, from `room`. Null when they match. `roomTokenId` null: the room has no token, or
  * it isn't known, so nothing in tokens is paid.
  */
-export function payoutProblem(b: Bounty, s: PayoutSpec, roomTokenId: string | null): string | null {
+export function payoutProblem(b: Bounty, s: PayoutSpec, roomTokenId: string | null, room: string): string | null {
   const wrong = (what: string) => `This payout ${what}. Nothing was sent; refresh and look again.`;
+  if (!room || tickerOf(s.ticker) !== tickerOf(room)) return wrong('is not for this room');
   if (s.bountyNo !== b.bounty_no || !name(b.claimed_by) || name(s.claimant) !== name(b.claimed_by))
     return wrong('is not for the bounty and person shown');
   const sats = s.transfers.reduce((n, t) => n + (t.type === 'bsv' ? t.sats : 0), 0);
@@ -182,14 +186,21 @@ export function payoutProblem(b: Bounty, s: PayoutSpec, roomTokenId: string | nu
   return null;
 }
 
-/** A payout ready to show: the bounty as it was when Pay was tapped, what is sent, and the token's own name. */
-export type Payout = { bounty: Bounty; spec: PayoutSpec; token: RoomToken | null };
+/** A payout ready to show: the room and bounty as they were when Pay was tapped, what is sent, and the token's own name. */
+export type Payout = { room: string; bounty: Bounty; spec: PayoutSpec; token: RoomToken | null };
 
-/** Why this payout can't be sent: held to the bounty that was tapped, whatever the list says since. Null: it can. */
-export const payoutBlocked = (p: Payout): string | null => payoutProblem(p.bounty, p.spec, p.token?.id ?? null);
+/**
+ * Why this payout can't be sent: held to the room and bounty that were tapped, whatever the list says since. Null: it can.
+ * `room`: the room on show now.
+ */
+export const payoutBlocked = (p: Payout, room: string): string | null =>
+  tickerOf(p.room) !== tickerOf(room)
+    ? 'This payment was made ready in another room. Nothing was sent; open it there.'
+    : payoutProblem(p.bounty, p.spec, p.token?.id ?? null, p.room);
 
 /** Get a payout ready for the bounty the person tapped. Throws, in words, when it isn't that bounty's. */
 export const preparePayout = async (
+  room: string,
   tapped: Bounty,
   roomTokenId: string | null,
   ask: { spec: () => Promise<unknown>; token: (id: string) => Promise<unknown> },
@@ -197,14 +208,14 @@ export const preparePayout = async (
   const bounty = { ...tapped };
   const spec = parseSpec(await ask.spec());
   if (!spec) throw new Error('The server returned no payable transfer');
-  const wrong = payoutProblem(bounty, spec, roomTokenId);
+  const wrong = payoutProblem(bounty, spec, roomTokenId, room);
   if (wrong) throw new Error(wrong);
   let token: RoomToken | null = null;
   if (roomTokenId && spec.transfers.some((t) => t.type === 'bsv21')) {
     token = roomTokenFrom(roomTokenId, await ask.token(roomTokenId).catch(() => null));
     if (!token) throw new Error(ROOM_TOKEN_UNKNOWN);
   }
-  return { bounty, spec, token };
+  return { room, bounty, spec, token };
 };
 
 /** What one transfer sends. A token's name and decimals are the room token's own, never what the payout says of them. */

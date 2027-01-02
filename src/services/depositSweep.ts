@@ -2,7 +2,8 @@
  * The deposit sweep, for plain payments only. @1sat/actions sweepDeposit spends every coin filed in the deposit basket
  * with no output of its own, so whatever such a coin carries besides money is lost. Which basket a coin is in is only
  * bookkeeping, and another copy of the wallet can have written it. So each coin's own transaction (found by hashing
- * its bytes) has the last word: only a plain payment (utils/plainPayment.ts) is handed to the sweep. Anything else,
+ * its bytes) has the last word: only a plain payment (utils/plainPayment.ts) that isn't a Run NFT (sweep/runGuard.ts:
+ * it looks the same, its transaction tells) is handed to the sweep. Anything else,
  * and a coin whose transaction can't be read, stays where it is. So does one this wallet's key doesn't open, or that the
  * library would skip: the sweep is one transaction, so a single such coin would keep every other payment waiting.
  *
@@ -21,6 +22,7 @@ import {
 import { sweepDeposit } from '@1sat/actions';
 import { DEPOSIT_BASKET, P1SAT_PROTOCOL, isDepositHeld } from '@1sat/types';
 import { isPlainPayment } from '../utils/plainPayment';
+import { isJigOutput } from '../sweep/runGuard';
 
 type SweepContext = Parameters<typeof sweepDeposit.execute>[0];
 export type SweepResult = Awaited<ReturnType<typeof sweepDeposit.execute>>;
@@ -40,9 +42,12 @@ function plainPaymentsOf(list: Pick<ListOutputsResult, 'outputs' | 'BEEF'>): Map
   }
   for (const o of list.outputs) {
     const [txid, vout] = o.outpoint.split('.');
-    const out = txs.get(txid.toLowerCase())?.outputs[Number(vout)];
-    const script = out?.lockingScript.toHex();
-    if (script && out?.satoshis === o.satoshis && isPlainPayment(script, out.satoshis)) plain.set(o, script);
+    const tx = txs.get(txid.toLowerCase());
+    const out = tx?.outputs[Number(vout)];
+    if (!tx || !out) continue;
+    const script = out.lockingScript.toHex();
+    if (out.satoshis !== o.satoshis || !isPlainPayment(script, out.satoshis)) continue;
+    if (!isJigOutput(tx, Number(vout))) plain.set(o, script);
   }
   return plain;
 }

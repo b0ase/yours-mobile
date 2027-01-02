@@ -27,6 +27,10 @@
  * Fail open: a lookup that times out or errors leaves that coin as it is. If neither source answers, the send goes
  * ahead exactly as before this module (logged). A failed or refused abort also goes ahead as before: the coins stay
  * locked to the planned action, which would otherwise be stuck.
+ *
+ * When the wallet's coins were not checked for a day (services/spendingHold.ts), every payment built here is checked,
+ * a site's too, and every coin it uses (checkPicked). Then no answer at all from either source refuses it, before it is
+ * signed; one source answering is enough.
  */
 import {
   SPENT_ELSEWHERE_MESSAGE,
@@ -34,6 +38,9 @@ import {
   SPENT_ELSEWHERE_STUCK_MESSAGE,
 } from '../utils/sendErrors';
 import { Transaction } from '@bsv/sdk';
+import { LocalStoreNeededError } from './localFirst';
+import { checkFirst, holdText } from './spendingHold';
+import { readSpentRows } from './wocSpentRows';
 import { recordAutoCleared, type KV, type WocAnswer } from './autoCoinResync';
 import { isInsufficientFunds } from './fundingPrep';
 import { wocApiKeyFromEnv } from './wocResilience';
@@ -105,7 +112,7 @@ export interface PreflightLookups {
 }
 
 /** Run f with a deadline; the signal is aborted when it passes. Rejects on timeout. */
-async function withDeadline<T>(f: (signal?: AbortSignal) => Promise<T>, ms: number): Promise<T> {
+export async function withDeadline<T>(f: (signal?: AbortSignal) => Promise<T>, ms: number): Promise<T> {
   const ac = typeof AbortController === 'function' ? new AbortController() : undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -152,8 +159,16 @@ export async function checkCoins(coins: PreflightCoin[], d: PreflightLookups): P
     }),
   );
   const [ix, w] = await Promise.all([index, woc]);
-  const wocBy = new Map(w);
-  const report: PreflightReport = { checked: coins.length, spent: [], suspect: [], unknown: [] };
+  return judge(ops, ix, new Map(w));
+}
+
+/** The rule above, over what the two sources said (an outpoint left out of `wocBy`, or undefined there: no answer). */
+function judge(
+  ops: string[],
+  ix: (string | null | undefined)[] | null,
+  wocBy: ReadonlyMap<string, WocAnswer | undefined>,
+): PreflightReport {
+  const report: PreflightReport = { checked: ops.length, spent: [], suspect: [], unknown: [] };
   ops.forEach((o, j) => {
     const fromIndex = ix ? asTxid(ix[j]) : null;
     const answer = wocBy.get(o);
@@ -165,6 +180,73 @@ export async function checkCoins(coins: PreflightCoin[], d: PreflightLookups): P
     else if ((!ix || ix[j] === undefined) && answer === undefined) report.unknown.push(o);
   });
   return report;
+}
+
+export type PickedLookups = {
+  index?: PreflightLookups['index'];
+  /** WhatsOnChain about many at once; one with no answer is left out. */
+  many?: (outpoints: string[], signal?: AbortSignal) => Promise<Map<string, WocAnswer>>;
+  /** How long both are waited for, and how much longer WhatsOnChain is when it is the only one answering. */
+  timeoutMs?: number;
+  aloneMs?: number;
+};
+export const PICKED_ALONE_MS = 4_000;
+const MANY_AT_ONCE = 20;
+
+/**
+ * Every coin a payment would use, asked of both sources at once. One of them answering is enough for a coin; what
+ * WhatsOnChain hasn't got to when the time is up is left out. Never throws.
+ */
+export async function checkPicked(coins: PreflightCoin[], d: PickedLookups): Promise<PreflightReport> {
+  const timeoutMs = d.timeoutMs ?? PREFLIGHT_TIMEOUT_MS;
+  const ops = [...coins].sort((a, b) => b.satoshis - a.satoshis).map((c) => c.outpoint);
+  const ac = typeof AbortController === 'function' ? new AbortController() : undefined;
+  const woc = new Map<string, WocAnswer>();
+  const asks: Promise<unknown>[] = [];
+  if (d.many)
+    for (let i = 0; i < ops.length; i += MANY_AT_ONCE)
+      asks.push(
+        d
+          .many(ops.slice(i, i + MANY_AT_ONCE), ac?.signal)
+          .then((said) => said.forEach((v, k) => woc.set(k, v)))
+          .catch(() => undefined),
+      );
+  const within = async (ms: number) => void (await withDeadline(() => Promise.all(asks), ms).catch(() => undefined));
+  const index = d.index
+    ? withDeadline(() => d.index!(ops), timeoutMs)
+        .then((r) => (Array.isArray(r) && r.length === ops.length ? r : null))
+        .catch(() => null)
+    : Promise.resolve(null);
+  const [ix] = await Promise.all([index, within(timeoutMs)]);
+  if (!ix) await within(d.aloneMs ?? PICKED_ALONE_MS);
+  ac?.abort();
+  return judge(ops, ix, new Map(woc));
+}
+
+/** WhatsOnChain's word on up to MANY_AT_ONCE coins ("txid_vout") in one request, ahead of its other requests. */
+export async function wocSpentAtOnce(
+  outpoints: string[],
+  signal?: AbortSignal,
+  f: typeof fetch = (...a) => fetch(...a),
+): Promise<Map<string, WocAnswer>> {
+  const ask = outpoints.map((o) => o.toLowerCase().replace('_', '.'));
+  const key = wocApiKeyFromEnv().trim();
+  const r = await f(`${WOC_MAIN}/utxos/spent`, {
+    method: 'POST',
+    signal,
+    credentials: 'omit',
+    priority: 'high',
+    headers: { 'content-type': 'application/json', ...(key ? { 'woc-api-key': key } : {}) },
+    body: JSON.stringify({ utxos: ask.map((o) => ({ txid: o.slice(0, 64), vout: Number(o.slice(65)) })) }),
+  });
+  if (!r.ok) throw new Error(`woc ${r.status}`);
+  const out = new Map<string, WocAnswer>();
+  for (const [op, s] of readSpentRows(await r.json(), ask)) {
+    const o = op.replace('.', '_');
+    if (s.state === 'unspent') out.set(o, null);
+    else if (s.state === 'spent') out.set(o, { txid: s.by, confirmed: 'confirmed' in s && s.confirmed });
+  }
+  return out;
 }
 
 /** WhatsOnChain's spender for an outpoint ("txid_vout"): null when unspent (404); throws when it can't tell. */
@@ -269,8 +351,17 @@ export interface PreflightDeps {
   /** This device's own store is the active one (the check never runs against a remote store). */
   isLocal: () => boolean;
   armed?: () => boolean;
+  /** The coins were not checked for a day: every payment's are, each of them, before it is signed (spendingHold.ts). */
+  first?: {
+    needed: () => Promise<boolean>;
+    check: (coins: PreflightCoin[]) => Promise<PreflightReport>;
+    online: () => boolean;
+  };
   log?: (m: string, d?: unknown) => void;
 }
+/** A wallet that was away for weeks can hold many spent coins: storage picks again this often, and this long. */
+const FIRST_ROUNDS = 12;
+const FIRST_MS = 12_000;
 
 type ManagerLike = {
   createAction?: (args: unknown) => Promise<unknown>;
@@ -293,16 +384,35 @@ export function installCoinPreflight(storage: unknown, d: PreflightDeps): boolea
   const armed = d.armed ?? (() => scopes.size > 0);
   s.createAction = async (args: unknown) => {
     let plan = (await original(args)) as Planned;
-    if (!checkApplies(args as StorageArgs, armed()) || !d.isLocal()) return plan;
+    if (!d.isLocal()) return plan;
+    const first = plannedCoins(plan).length > 0 && (await d.first?.needed().catch(() => false)) ? d.first : undefined;
+    if (!first && !checkApplies(args as StorageArgs, armed())) return plan;
+    const began = Date.now();
+    const letGo = async () => {
+      const r = (await abort({ reference: String(plan.reference) })) as { aborted?: boolean } | undefined;
+      // The toolbox answers {aborted:false} (no throw) for actions it protects: the plan still stands.
+      if (r?.aborted !== true) throw new Error(`abortAction answered ${JSON.stringify(r)}`);
+    };
     const cleared: string[] = [];
     for (let round = 1; ; round++) {
       const coins = plannedCoins(plan);
       if (!coins.length) return plan;
       const t0 = Date.now();
-      const report = await d.check(coins).catch((e: unknown) => {
+      const report = await (first ?? d).check(coins).catch((e: unknown) => {
         log('[coinPreflight] check failed; sending as before', e instanceof Error ? e.message : e);
         return null;
       });
+      if (first && (!report || report.unknown.length === coins.length)) {
+        log('[coinPreflight] coins not checked for a day, and no source answers: nothing signed');
+        try {
+          await letGo();
+        } catch (e) {
+          // As below: refused now, the coins would stay locked to a plan nobody can use.
+          log('[coinPreflight] could not release the plan; sending as before', e instanceof Error ? e.message : e);
+          return plan;
+        }
+        throw new LocalStoreNeededError(holdText(first.online()));
+      }
       if (!report) return plan;
       if (report.unknown.length === coins.length)
         log('[coinPreflight] the chain could not be reached; sending as before (the broadcaster decides)');
@@ -313,10 +423,10 @@ export function installCoinPreflight(storage: unknown, d: PreflightDeps): boolea
         return plan;
       }
       log('[coinPreflight] coins spent from another device; releasing this plan before signing', report.spent);
+      // Coins the caller named can't be picked again: the broadcaster decides, as before this check.
+      if (((args as StorageArgs)?.inputs?.length ?? 0) > 0) return plan;
       try {
-        const r = (await abort({ reference: String(plan.reference) })) as { aborted?: boolean } | undefined;
-        // The toolbox answers {aborted:false} (no throw) for actions it protects: the plan still stands.
-        if (r?.aborted !== true) throw new Error(`abortAction answered ${JSON.stringify(r)}`);
+        await letGo();
       } catch (e) {
         // The coins stay locked to the plan: go on as before this check rather than leave them stuck.
         log('[coinPreflight] could not release the plan; sending as before', e instanceof Error ? e.message : e);
@@ -330,7 +440,8 @@ export function installCoinPreflight(storage: unknown, d: PreflightDeps): boolea
       for (const sc of scopes) sc.cleared += n;
       // Not recorded: picking again would choose the same dead coins, and "try again" would loop (review 17, F6).
       if (n < report.spent.length) throw new SpentElsewhereError('stuck', cleared);
-      if (round >= 2) throw new SpentElsewhereError('retry', cleared);
+      if (first ? round >= FIRST_ROUNDS || Date.now() - began >= FIRST_MS : round >= 2)
+        throw new SpentElsewhereError('retry', cleared);
       try {
         plan = (await original(args)) as Planned;
       } catch (e) {
@@ -452,7 +563,7 @@ export function installCoinPreflightForWallet(
     chain?: string;
     kv?: KV;
     fetch?: typeof fetch;
-    lookups?: Omit<PreflightLookups, 'index' | 'woc'>;
+    lookups?: Omit<PreflightLookups, 'index' | 'woc'> & Pick<PickedLookups, 'aloneMs'>;
     log?: (m: string, d?: unknown) => void;
   },
 ): boolean {
@@ -463,15 +574,24 @@ export function installCoinPreflightForWallet(
   const mainnet = (o.chain ?? 'main') === 'main';
   const index = txo?.getSpends ? (ops: string[]) => txo.getSpends!(ops) : undefined;
   const woc = mainnet ? (op: string, signal?: AbortSignal) => wocSpentStatus(op, signal, o.fetch) : undefined;
+  const many = mainnet ? (ops: string[], signal?: AbortSignal) => wocSpentAtOnce(ops, signal, o.fetch) : undefined;
+  const kv = o.kv;
+  const notOurs = async (r: PreflightReport) => {
+    if (!r.spent.length) return r;
+    const spenders = r.spent.map((c) => c.spender);
+    // Storage unreadable: every spender may be ours, so nothing is re-picked (the broadcaster decides).
+    const held = (await heldTxids(storage, o.identityKey, spenders)) ?? new Set(spenders);
+    return withoutOwnSpenders(r, held);
+  };
   return installCoinPreflight(storage, {
-    check: async (coins) => {
-      const r = await checkCoins(coins, { ...o.lookups, index, woc });
-      if (!r.spent.length) return r;
-      const spenders = r.spent.map((c) => c.spender);
-      // Storage unreadable: every spender may be ours, so nothing is re-picked (the broadcaster decides).
-      const held = (await heldTxids(storage, o.identityKey, spenders)) ?? new Set(spenders);
-      return withoutOwnSpenders(r, held);
-    },
+    check: async (coins) => notOurs(await checkCoins(coins, { ...o.lookups, index, woc })),
+    ...(kv && {
+      first: {
+        needed: () => checkFirst(kv, o.identityKey),
+        check: async (coins: PreflightCoin[]) => notOurs(await checkPicked(coins, { ...o.lookups, index, many })),
+        online: () => globalThis.navigator?.onLine !== false,
+      },
+    }),
     isLocal: () => m.isActiveStorageProvider(),
     markSpent: async (spent) => {
       const n = await m.runAsStorageProvider(async (sp) => {

@@ -23,6 +23,11 @@ let lastStep = 0;
 export function markChainStep(now = Date.now()) {
   lastStep = now;
 }
+/** Takes back the mark of a step that failed before anything was signed: what was going on before it still is. */
+export const chainMark = () => {
+  const before = lastStep;
+  return () => void (lastStep = before);
+};
 export function endChain() {
   lastStep = 0;
 }

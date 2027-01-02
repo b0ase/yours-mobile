@@ -63,10 +63,25 @@ export type SeedChangeWiring = Omit<TxidWiring, 'wallet' | 'services'> & {
   kv: SeedChangeKV;
   /** Start a fresh scan ("Start fresh"). */
   fresh?: boolean;
+  /** SeedChangeDeps.freshAnyway. */
+  freshAnyway?: boolean;
   runMs?: number;
-  maxDepth?: number;
   maxTxs?: number;
   now?: () => number;
+  /** How many backups this account has; one that isn't connected in this session counts as not read. */
+  backupsConfigured?: () => number;
+  /**
+   * Have what was added saved to the backups by the device sync, which waits for a payment before it begins. A payment
+   * that starts while a push is already going still waits for that one (the wallet's own rule, pushView.ts). What this
+   * avoids is the search starting one of its own beside it, holding the storage for longer.
+   */
+  saveSoon?: () => void;
+  /** No payment of the person's own is running. */
+  idle?: () => Promise<void>;
+  /** SeedChangeDeps.restartFor. */
+  restartFor?: number;
+  /** The account is closed or another is open: stop where it is. */
+  stop?: () => boolean;
 };
 
 export function makeSeedChangeDeps(w: SeedChangeWiring): SeedChangeDeps {
@@ -78,6 +93,8 @@ export function makeSeedChangeDeps(w: SeedChangeWiring): SeedChangeDeps {
   const storageOutpoints = async () => {
     const open = new Set<string>();
     const settled = new Map<string, string>();
+    let unread = 0;
+    let backups = 0;
     // This device's (active) store: outputs, and which spender it knows.
     await withRepairStore(w.storage, async (sp, userId) => {
       const txs = (await sp.findTransactions({ partial: { userId }, noRawTx: true })) as unknown as TxRow[];
@@ -105,7 +122,12 @@ export function makeSeedChangeDeps(w: SeedChangeWiring): SeedChangeDeps {
     });
     // Backups (the remote): coins it holds as unspent that this device doesn't have.
     for (const { name, m } of managedStores(w.storage)) {
-      if (!m.user || (m as { isStorageProvider?: boolean }).isStorageProvider) continue;
+      if ((m as { isStorageProvider?: boolean }).isStorageProvider) continue;
+      backups++;
+      if (!m.user) {
+        unread++; // never opened in this session
+        continue;
+      }
       try {
         await timedStep(
           `seed change: read ${name}`,
@@ -127,10 +149,12 @@ export function makeSeedChangeDeps(w: SeedChangeWiring): SeedChangeDeps {
           log,
         );
       } catch (e) {
+        unread++;
         log(`[seedChange] couldn't read ${name}: ${e instanceof Error ? e.message : String(e)}`);
       }
     }
-    return { open: [...open], settled: [...settled] as [string, string][] };
+    unread += Math.max(0, (w.backupsConfigured?.() ?? 0) - backups); // held out of this session
+    return { open: [...open], settled: [...settled] as [string, string][], unread };
   };
 
   // Not the toolbox's getScriptHashHistory: it read an unused address's 404 as an error ("the network was busy") and
@@ -205,15 +229,18 @@ export function makeSeedChangeDeps(w: SeedChangeWiring): SeedChangeDeps {
     spentBy,
     getRawTx: (txid) => t.getRawTx(txid),
     claim,
-    pushBackups: t.pushBackups,
+    pushBackups: () => w.saveSoon?.(),
+    idle: w.idle,
+    restartFor: w.restartFor,
     refusal: () => (w.storage.isActiveStorageProvider() ? undefined : REMOTE_ACTIVE_REFUSAL),
     fresh: w.fresh,
+    freshAnyway: w.freshAnyway,
     kv: w.kv,
     now: w.now,
+    stop: w.stop,
     progress: w.progress,
     log: w.log,
     runMs: w.runMs,
-    maxDepth: w.maxDepth,
     maxTxs: w.maxTxs,
   };
 }
@@ -222,11 +249,21 @@ export function makeSeedChangeDeps(w: SeedChangeWiring): SeedChangeDeps {
  * Scan progress in chrome.storage.local (the mobile and web builds shim it), else localStorage; one key per identity.
  * Only public data is kept: outpoints, txids, amounts and counters (never keys or derivations).
  */
+export const seedChangeKey = (identityKey: string): string => `bwx.seedChange.v1.${identityKey.slice(0, 16)}`;
+
+/**
+ * On the web all of storage.local is about 5 MB, shared by everything; full, a payment couldn't be noted, and would be
+ * refused. So the scan only takes room while this much more is left over, and gives way otherwise.
+ */
+export const ROOM_KEPT = 64 * 1024;
+const ROOM_KEY = 'bwx.seedChange.room';
+
 export function seedChangeKV(identityKey: string): SeedChangeKV {
-  const key = `bwx.seedChange.v1.${identityKey.slice(0, 16)}`;
+  const key = seedChangeKey(identityKey);
   type ChromeLocal = {
     get: (k: string) => Promise<Record<string, unknown>>;
     set: (items: Record<string, unknown>) => Promise<void>;
+    remove: (k: string) => Promise<void>;
   };
   const local = (globalThis as { chrome?: { storage?: { local?: ChromeLocal } } }).chrome?.storage?.local;
   return {
@@ -236,8 +273,14 @@ export function seedChangeKV(identityKey: string): SeedChangeKV {
       return raw ? (JSON.parse(raw) as SeedChangeState) : null;
     },
     save: async (s) => {
-      if (local) await local.set({ [key]: s });
-      else globalThis.localStorage?.setItem(key, JSON.stringify(s));
+      if (local) {
+        try {
+          await local.set({ [ROOM_KEY]: ' '.repeat(ROOM_KEPT) });
+          await local.set({ [key]: s });
+        } finally {
+          await local.remove(ROOM_KEY);
+        }
+      } else globalThis.localStorage?.setItem(key, JSON.stringify(s));
     },
   };
 }

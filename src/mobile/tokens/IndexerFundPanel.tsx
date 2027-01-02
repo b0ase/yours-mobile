@@ -1,3 +1,4 @@
+import { usePayments } from '../../hooks/usePayments';
 import { useEffect, useState } from 'react';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { money, useBsvUsd } from '../money/money';
@@ -22,6 +23,7 @@ const MUTED = '#98A2B3';
  */
 export const IndexerFundPanel = ({ tokenId, ticker }: { tokenId: string; ticker: string }) => {
   const { apiContext, chromeStorageService } = useServiceContext();
+  const payOnce = usePayments(apiContext);
   const rate = useBsvUsd();
   const [status, setStatus] = useState<OverlayStatus | null>(null);
   const [confirm, setConfirm] = useState(false);
@@ -45,21 +47,22 @@ export const IndexerFundPanel = ({ tokenId, ticker }: { tokenId: string; ticker:
   const sats = topUpSats(status);
   const left = outputsLeft(status);
 
-  const pay = async () => {
-    setBusy(true);
-    setMsg('');
-    try {
-      const r = await fundIndexing(apiContext, tokenId, ticker, { sats, status, allowDerived: true });
-      const what = `${depositValue(r.sats, fmt)} to $${ticker}'s indexer fund${txNote(r.txid)}`;
-      setMsg(r.waiting ? `Queued: ${what}. ${r.waiting}` : `Sent ${what}.`);
-      setTimeout(() => setRev((n) => n + 1), 3000);
-    } catch (e) {
-      setMsg(e instanceof Error ? e.message : 'Could not send the top-up');
-    } finally {
-      setBusy(false);
-      setConfirm(false);
-    }
-  };
+  const pay = () =>
+    payOnce('fund', async (apiContext) => {
+      setBusy(true);
+      setMsg('');
+      try {
+        const r = await fundIndexing(apiContext, tokenId, ticker, { sats, status, allowDerived: true });
+        const what = `${depositValue(r.sats, fmt)} to $${ticker}'s indexer fund${txNote(r.txid)}`;
+        setMsg(r.waiting ? `Queued: ${what}. ${r.waiting}` : `Sent ${what}.`);
+        setTimeout(() => setRev((n) => n + 1), 3000);
+      } catch (e) {
+        setMsg(e instanceof Error ? e.message : 'Could not send the top-up');
+      } finally {
+        setBusy(false);
+        setConfirm(false);
+      }
+    });
 
   return (
     <div className="flex flex-col gap-2 rounded-2xl px-4 py-3" style={{ background: 'var(--bw-surface)' }}>

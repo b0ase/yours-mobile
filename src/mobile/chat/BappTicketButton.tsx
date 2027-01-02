@@ -9,6 +9,7 @@
  *
  * Words: "ticket" and "member", never investment wording.
  */
+import { usePayments } from '../../hooks/usePayments';
 import { useEffect, useState } from 'react';
 import { buyBsv21 } from '@1sat/actions';
 import { sendBsv } from '../../utils/guardedSendBsv';
@@ -74,6 +75,7 @@ export const BappTicketButton = ({
   onJoinFree: () => Promise<void>;
 }) => {
   const { apiContext } = useServiceContext();
+  const payOnce = usePayments(apiContext);
   const { addSnackbar } = useSnackbar();
   const [card, setCard] = useState<TicketCard | null>(null);
   const [sheet, setSheet] = useState<Sheet | null>(null);
@@ -144,73 +146,75 @@ export const BappTicketButton = ({
     }
   };
 
-  const payDoor = async (shown: ShownTicket) => {
-    if (!me) return;
-    setBusy('Paying…');
-    setError('');
-    try {
-      // Re-read and re-check right before paying: the quote is never older than this tap, and it must still be
-      // the ticket on the sheet (same sats, same address, same payee), or nothing is paid.
-      const fresh = await fetchTicketCard(bapp.ticker, loadSession()?.token ?? null);
-      const c = recheckTicket(fresh, bapp.ticker, me, await rate(), shown);
-      if (!c.ok) throw new Error(c.why);
-      const res = await sendBsv.execute(apiContext, { requests: ticketRequests(c.pay) });
-      if (!res.txid || res.error) throw new Error(getErrorMessage(res.error) || 'Payment failed');
-      setBusy('Getting your ticket…');
-      const rec = await recordTicket(bapp.ticker, res.txid, loadSession()?.token ?? null);
-      if (!rec.ok)
-        throw new Error(
-          `Paid, but the ticket isn’t recorded yet: ${rec.error ?? ''} Tap Allow again later; the same payment counts.`,
-        );
-      setSheet(null);
-      celebrateSend(res.txid, {
-        amount: { kind: 'token', display: ticketLabel(c.usd).replace('Enter · ', ''), ticker: '' },
-        recipients: [bapp.name],
-        title: 'You’re in!',
-      });
-      addSnackbar(`You’re a member of ${card?.room.name ?? bapp.name}`, 'success');
-      onEnter();
-    } catch (e) {
-      setError(errText(e));
-    } finally {
-      setBusy('');
-    }
-  };
+  const payDoor = (shown: ShownTicket) =>
+    payOnce('ticket', async (apiContext) => {
+      if (!me) return;
+      setBusy('Paying…');
+      setError('');
+      try {
+        // Re-read and re-check right before paying: the quote is never older than this tap, and it must still be
+        // the ticket on the sheet (same sats, same address, same payee), or nothing is paid.
+        const fresh = await fetchTicketCard(bapp.ticker, loadSession()?.token ?? null);
+        const c = recheckTicket(fresh, bapp.ticker, me, await rate(), shown);
+        if (!c.ok) throw new Error(c.why);
+        const res = await sendBsv.execute(apiContext, { requests: ticketRequests(c.pay) });
+        if (!res.txid || res.error) throw new Error(getErrorMessage(res.error) || 'Payment failed');
+        setBusy('Getting your ticket…');
+        const rec = await recordTicket(bapp.ticker, res.txid, loadSession()?.token ?? null);
+        if (!rec.ok)
+          throw new Error(
+            `Paid, but the ticket isn’t recorded yet: ${rec.error ?? ''} Tap Allow again later; the same payment counts.`,
+          );
+        setSheet(null);
+        celebrateSend(res.txid, {
+          amount: { kind: 'token', display: ticketLabel(c.usd).replace('Enter · ', ''), ticker: '' },
+          recipients: [bapp.name],
+          title: 'You’re in!',
+        });
+        addSnackbar(`You’re a member of ${card?.room.name ?? bapp.name}`, 'success');
+        onEnter();
+      } catch (e) {
+        setError(errText(e));
+      } finally {
+        setBusy('');
+      }
+    });
 
-  const buyCurve = async (l: Listing) => {
-    if (!bapp.tokenId) return;
-    setBusy('Buying…');
-    setError('');
-    try {
-      const outpoint = walletOutpoint(l.outpoint);
-      await assertOrdLockV2(outpoint);
-      // Checked before signing: the wallet pays exactly the listing price shown on the sheet, or nothing.
-      const checked = await checkedPurchaseContext(apiContext, {
-        tokenId: bapp.tokenId,
-        outpoint,
-        amount: BigInt(l.amount ?? '0'),
-        priceSats: l.priceSats,
-        maxOverlayFee: overlayFee ?? 0,
-      });
-      const res = await buyBsv21.execute(purchaseContext(checked, outpoint), {
-        tokenId: bapp.tokenId,
-        outpoint,
-        amount: l.amount ?? '0',
-        ...MODULE_FINISHES,
-      });
-      if (!res.txid || res.error) throw new Error(purchaseError(res.error));
-      clearMarketCache();
-      const rec = await recordPurchase(bapp.tokenId, res.txid);
-      const badge = supporterBadge(rec?.supporter);
-      setSheet(null);
-      addSnackbar(`You’re a member of ${bapp.name}${badge ? ` · ${badge}` : ''}`, 'success');
-      onEnter();
-    } catch (e) {
-      setError(purchaseError(e));
-    } finally {
-      setBusy('');
-    }
-  };
+  const buyCurve = (l: Listing) =>
+    payOnce('ticket', async (apiContext) => {
+      if (!bapp.tokenId) return;
+      setBusy('Buying…');
+      setError('');
+      try {
+        const outpoint = walletOutpoint(l.outpoint);
+        await assertOrdLockV2(outpoint);
+        // Checked before signing: the wallet pays exactly the listing price shown on the sheet, or nothing.
+        const checked = await checkedPurchaseContext(apiContext, {
+          tokenId: bapp.tokenId,
+          outpoint,
+          amount: BigInt(l.amount ?? '0'),
+          priceSats: l.priceSats,
+          maxOverlayFee: overlayFee ?? 0,
+        });
+        const res = await buyBsv21.execute(purchaseContext(checked, outpoint), {
+          tokenId: bapp.tokenId,
+          outpoint,
+          amount: l.amount ?? '0',
+          ...MODULE_FINISHES,
+        });
+        if (!res.txid || res.error) throw new Error(purchaseError(res.error));
+        clearMarketCache();
+        const rec = await recordPurchase(bapp.tokenId, res.txid);
+        const badge = supporterBadge(rec?.supporter);
+        setSheet(null);
+        addSnackbar(`You’re a member of ${bapp.name}${badge ? ` · ${badge}` : ''}`, 'success');
+        onEnter();
+      } catch (e) {
+        setError(purchaseError(e));
+      } finally {
+        setBusy('');
+      }
+    });
 
   const label = isIn ? 'Open' : card?.room.open_join ? 'Join' : ticketLabel(card?.ticket?.usd ?? 0.01);
 

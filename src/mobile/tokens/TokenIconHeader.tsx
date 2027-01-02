@@ -10,6 +10,7 @@ import { useIssuer } from '../issuer/useIssuer';
 import { useTheme } from '../../hooks/useTheme';
 import { useIdentity } from '../../hooks/useIdentity';
 import { SendConfirmation } from '../../components/SendConfirmation';
+import { useApprovedPayments } from '../../hooks/useApprovedPayments';
 import { txFeeSats } from '../mint/mint';
 import { moneyNow } from '../money/money';
 import { iconSizeProblem, publishIconOverride, resolveIconOverride } from './iconOverride';
@@ -120,7 +121,8 @@ const STATEMENT_TX_SATS = 60;
  */
 const IssuerIconSheet = ({ tokenId, onClose }: { tokenId: string; onClose: () => void }) => {
   useBackClose(true, onClose);
-  const { apiContext, chromeStorageService } = useServiceContext();
+  const { apiContext: wallet, chromeStorageService } = useServiceContext();
+  const { apiContext, once } = useApprovedPayments(wallet);
   const { theme } = useTheme();
   const identity = useIdentity(apiContext, chromeStorageService);
   const input = useRef<HTMLInputElement>(null);
@@ -145,7 +147,7 @@ const IssuerIconSheet = ({ tokenId, onClose }: { tokenId: string; onClose: () =>
   };
 
   const publish = async () => {
-    if (!img) return;
+    if (!img) return setConfirming(false);
     setBusy(true);
     setMsg('');
     try {
@@ -229,7 +231,7 @@ const IssuerIconSheet = ({ tokenId, onClose }: { tokenId: string; onClose: () =>
         ]}
         total={`~${moneyNow(cost)}`}
         isProcessing={busy}
-        onConfirm={() => void publish()}
+        onConfirm={(id) => void once(publish, id)}
         onCancel={() => !busy && setConfirming(false)}
       />
     </div>,

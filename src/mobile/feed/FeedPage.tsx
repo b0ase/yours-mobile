@@ -1,3 +1,4 @@
+import { usePayments } from '../../hooks/usePayments';
 import { useNavigate } from 'react-router-dom';
 import { useAvatarPlayback } from '../names/useAvatarPlayback';
 import { setFeedLatest } from '../tabs/tabBadges';
@@ -54,6 +55,7 @@ import {
 } from 'lucide-react';
 import { inscribe } from '@1sat/actions';
 import { SendConfirmation } from '../../components/SendConfirmation';
+import { useApprovedPayments } from '../../hooks/useApprovedPayments';
 import { TopNav } from '../../components/TopNav';
 import { useTheme } from '../../hooks/useTheme';
 import { SegmentRow, SegmentTitle } from './ChatSegments';
@@ -226,6 +228,7 @@ import { useMarketAllowed } from '../region/useRegion';
 import { BPulse } from '../../components/BPulse';
 import { accountWatch } from '../account/accountWatch';
 import { forOneAccount } from '../account/oneAccount';
+import { onPostRequest, takePostRequest } from './postNav';
 import { paidParts, partKey, wordsKey, type PaidParts } from '../account/paidParts';
 import { oneJobAtATime, PartUnsureError, payPartOnce, settlePart } from '../account/payOnce';
 import { UnsurePart } from '../account/UnsurePart';
@@ -1301,6 +1304,7 @@ const TipSheet = ({
   onLiked: (p: FeedPost) => void;
 }) => {
   const { apiContext, chromeStorageService } = useServiceContext();
+  const payOnce = usePayments(apiContext);
   const { addSnackbar } = useSnackbar();
   const rate = useBsvUsd();
   const presets = tipPresets(rate);
@@ -1365,39 +1369,40 @@ const TipSheet = ({
     }
     return failed;
   };
-  const pay = async (kind: PayKind, n: number) => {
-    const bad = validateAmount(n);
-    if (bad) return setError(bad);
-    if (kind === 'tip' && msgError) return setError(msgError);
-    setBusy(true);
-    setError('');
-    try {
-      const txid = await sendPayment(apiContext, post, n, kind);
-      if (kind === 'tip' && sendingMessage) {
-        const failed = await deliverMessage(money(n, rate));
-        if (failed.length) addSnackbar(`Tip sent. Your message did not reach: ${failed.join(', ')}`, 'info');
+  const pay = (kind: PayKind, n: number) =>
+    payOnce('pay', async (apiContext) => {
+      const bad = validateAmount(n);
+      if (bad) return setError(bad);
+      if (kind === 'tip' && msgError) return setError(msgError);
+      setBusy(true);
+      setError('');
+      try {
+        const txid = await sendPayment(apiContext, post, n, kind);
+        if (kind === 'tip' && sendingMessage) {
+          const failed = await deliverMessage(money(n, rate));
+          if (failed.length) addSnackbar(`Tip sent. Your message did not reach: ${failed.join(', ')}`, 'info');
+        }
+        const shown = celebrateSend(txid, {
+          amount: { kind: 'bsv', sats: n },
+          recipients: [safeName(post.author.name)],
+          rate,
+          title: kind === 'tip' ? 'Tipped!' : 'Liked and paid!',
+        });
+        if (kind === 'tip') {
+          // The next one-click tip (Settings → Payments) sends this amount, if it is within the limit.
+          savePrefs({ quickTip: n });
+          if (!shown) addSnackbar(`Tipped ${safeName(post.author.name)} ${money(n, rate)}`, 'success');
+        } else {
+          onLiked(post);
+          if (!shown) addSnackbar(`Liked and paid ${safeName(post.author.name)} ${money(n, rate)}`, 'success');
+        }
+        onClose();
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setBusy(false);
       }
-      const shown = celebrateSend(txid, {
-        amount: { kind: 'bsv', sats: n },
-        recipients: [safeName(post.author.name)],
-        rate,
-        title: kind === 'tip' ? 'Tipped!' : 'Liked and paid!',
-      });
-      if (kind === 'tip') {
-        // The next one-click tip (Settings → Payments) sends this amount, if it is within the limit.
-        savePrefs({ quickTip: n });
-        if (!shown) addSnackbar(`Tipped ${safeName(post.author.name)} ${money(n, rate)}`, 'success');
-      } else {
-        onLiked(post);
-        if (!shown) addSnackbar(`Liked and paid ${safeName(post.author.name)} ${money(n, rate)}`, 'success');
-      }
-      onClose();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   if (!dest.ok)
     return (
       <Sheet title={`Tip ${safeName(post.author.name)}`} onClose={onClose}>
@@ -1578,7 +1583,8 @@ const LockSheet = ({
   onClose: () => void;
   onLocked: (l: PostLock) => void;
 }) => {
-  const { apiContext } = useServiceContext();
+  const { apiContext: wallet } = useServiceContext();
+  const { apiContext, once } = useApprovedPayments(wallet);
   const { theme } = useTheme();
   const { addSnackbar } = useSnackbar();
   const [sats, setSats] = useState<number>(LOCK_AMOUNTS[0]);
@@ -1602,8 +1608,8 @@ const LockSheet = ({
       onLocked(l);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
-      setConfirming(false);
     } finally {
+      setConfirming(false);
       setBusy(false);
     }
   };
@@ -1709,7 +1715,7 @@ const LockSheet = ({
       )}
       <button
         // One-click pay (Settings → Payments) skips the confirm for amounts within the limit.
-        onClick={() => (oneClick.take(sats).ok ? void lock() : setConfirming(true))}
+        onClick={() => (oneClick.take(sats).ok ? void once(lock) : setConfirming(true))}
         disabled={busy || !valid}
         className="mt-3 w-full rounded-2xl py-3 text-sm font-bold disabled:opacity-40"
         style={{ background: GOLD, color: '#1a1300' }}
@@ -1728,7 +1734,7 @@ const LockSheet = ({
               ]}
               total={formatLocked(sats)}
               isProcessing={busy}
-              onConfirm={() => void lock()}
+              onConfirm={(id) => void once(lock, id)}
               onCancel={() => setConfirming(false)}
             />
           </div>,
@@ -1808,6 +1814,7 @@ export const FeedPage = ({ header }: { header?: ReactNode }) => {
   // UK gate (region/region.ts): swiping never lands on Feed › bExchange for a restricted visitor.
   const marketOk = useMarketAllowed();
   const { apiContext, chromeStorageService } = useServiceContext();
+  const payOnce = usePayments(apiContext);
   const { addSnackbar } = useSnackbar();
   const identity = useIdentity(apiContext, chromeStorageService);
   const online = useOnline();
@@ -2069,24 +2076,25 @@ export const FeedPage = ({ header }: { header?: ReactNode }) => {
     void syncBookmarks(bookmarkClient()).then(setBookmarks);
     addSnackbar(on ? 'Removed from bookmarks' : 'Saved to bookmarks', 'success');
   };
-  const tip = async (p: FeedPost) => {
-    const sats = loadPrefs().quickTip;
-    // One-click pay: send the last tip amount without the sheet, if within the limit and the rate guard.
-    // Unpayable posts (Treechat) open the sheet, which says why.
-    if (!payDestination(p).ok || validateAmount(sats) || !oneClick.take(sats).ok) return setTipping(p);
-    try {
-      const txid = await sendPayment(apiContext, p, sats);
-      const shown = celebrateSend(txid, {
-        amount: { kind: 'bsv', sats },
-        recipients: [safeName(p.author.name)],
-        rate: cachedExchangeRate(),
-        title: 'Tipped!',
-      });
-      if (!shown) addSnackbar(`Tipped ${safeName(p.author.name)} ${moneyNow(sats)} (one-click)`, 'success');
-    } catch (e) {
-      addSnackbar(e instanceof Error ? e.message : String(e), 'error');
-    }
-  };
+  const tip = (p: FeedPost) =>
+    payOnce(p.txid, async (apiContext) => {
+      const sats = loadPrefs().quickTip;
+      // One-click pay: send the last tip amount without the sheet, if within the limit and the rate guard.
+      // Unpayable posts (Treechat) open the sheet, which says why.
+      if (!payDestination(p).ok || validateAmount(sats) || !oneClick.take(sats).ok) return setTipping(p);
+      try {
+        const txid = await sendPayment(apiContext, p, sats);
+        const shown = celebrateSend(txid, {
+          amount: { kind: 'bsv', sats },
+          recipients: [safeName(p.author.name)],
+          rate: cachedExchangeRate(),
+          title: 'Tipped!',
+        });
+        if (!shown) addSnackbar(`Tipped ${safeName(p.author.name)} ${moneyNow(sats)} (one-click)`, 'success');
+      } catch (e) {
+        addSnackbar(e instanceof Error ? e.message : String(e), 'error');
+      }
+    });
   const report = (p: FeedPost) => {
     void reportItem({ outpoint: p.txid, name: p.author.name, reason: 'feed-post' });
     // Hide the post's on-chain media too, wherever else it is referenced.
@@ -2171,6 +2179,18 @@ export const FeedPage = ({ header }: { header?: ReactNode }) => {
       addSnackbar('Could not load that post', 'error');
     }
   };
+
+  // A post asked for elsewhere: the Notifications page, a tapped notice (feed/postNav.ts).
+  const openTargetRef = useRef(openTarget);
+  openTargetRef.current = openTarget;
+  useEffect(() => {
+    const take = () => {
+      const t = takePostRequest();
+      if (t) void openTargetRef.current(t);
+    };
+    take();
+    return onPostRequest(take);
+  }, []);
 
   const me: Author = {
     address: '',

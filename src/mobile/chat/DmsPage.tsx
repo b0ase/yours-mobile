@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ComponentType, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { mergeChatRooms } from '../tabs/tabBadges';
 import { createPortal } from 'react-dom';
 import { Plus, Search, Users, WifiOff, X } from 'lucide-react';
@@ -14,11 +14,19 @@ import { hasFrom } from '../book/cards';
 import { leaveBchat, takeBchat } from '../book/store';
 import { useJoined, usePeople } from '../book/usePeople';
 import { FriendsNotice } from '../friends/FriendsNotice';
-import { onDmRequest, onRoomTicker, takeDmRequest, takeRoomTicker } from './segmentNav';
+import {
+  keepRoomRequest,
+  onDmRequest,
+  onRoomTicker,
+  passRoomRequest,
+  takeDmRequest,
+  takeRoomTicker,
+} from './segmentNav';
+import { openTappedRoom, roomByTicker } from './roomTap';
 import { BchatClient, ChatApiError } from './api';
 import { ChatSessionPlaceholder } from './ChatSessionViews';
 import { ensureChatSession, finishHandleClaim, noteChatAuthLost, turnChatOn, useChatSession } from './chatSession';
-import { dmsCacheKey, fetchRooms, onRooms, sharedChatClient } from './sharedRooms';
+import { dmsCacheKey, fetchRooms, onRooms, roomsCacheKey, sharedChatClient } from './sharedRooms';
 import { readListCache } from '../ui/listCache';
 import { afterPaint } from '../ui/afterPaint';
 import { useInPeek } from '../phone/pageEl';
@@ -31,16 +39,21 @@ import { arrange, isMarked, isMuted, isPinned, roomKeyOf, setMarked, settle, use
 import { Avatar, ContactRow, SourceBadges } from './ContactViews';
 import { SOURCES_NOTE } from './contactSources';
 import { LIST_TYPES, useLive } from './live';
+import { BlockedGroup, BlockedMatches } from './BlockedPeople';
+import { useNotBlocked, useUnblock } from './useBlocked';
 import { useProvenLabels } from './useContacts';
 import {
+  canCall,
   canMessage,
   contactLine,
   B_HANDLE,
   bDirectOf,
   dmRooms,
   filterContacts,
+  findDms,
   mergeContacts,
   parseDmTarget,
+  typedPerson,
   type BchatContact,
   type Contact,
 } from './contacts';
@@ -127,6 +140,8 @@ export const DmsPage = ({
   const [open, setOpen] = useState<ChatRoom | null>(null);
   const [sheet, setSheet] = useState<'new' | 'contacts' | null>(null);
   const [query, setQuery] = useState('');
+  /** The search box over the list. */
+  const [find, setFind] = useState('');
   const [input, setInput] = useState('');
   const [problem, setProblem] = useState('');
   const [busy, setBusy] = useState(false);
@@ -269,6 +284,9 @@ export const DmsPage = ({
     [bchatContacts, friends, others, sheet, handle, proven],
   );
   useJoined(contacts);
+  // Who can be written to. Blocked people are shown apart: a group in Contacts, greyed in a search.
+  const { offered, blocked } = useNotBlocked(contacts);
+  const unblocker = useUnblock(client);
 
   const message = async (target: string) => {
     setBusy(true);
@@ -330,24 +348,41 @@ export const DmsPage = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [handle]);
 
-  // A tapped push notification (src/mobile/push): open this DM by its room ticker.
+  // A tapped notification (src/mobile/push, the notifications list): open this DM by its room ticker (chat/roomTap.ts).
+  const tapTurn = useRef(0);
   useEffect(() => {
     if (!handle) return;
+    let live = true;
     const take = () => {
       const t = takeRoomTicker(true);
       if (!t) return;
-      void fetchRooms(client, identityAddress)
-        .then((all) => {
-          setOpen(all.find((r) => r.ticker.toUpperCase() === t) ?? { id: t, ticker: t, name: null });
-        })
-        .catch((e) => {
-          if (e instanceof ChatApiError && e.status === 401) authLost();
-        });
+      const turn = ++tapTurn.current;
+      void openTappedRoom(
+        { ticker: t, dm: true },
+        {
+          cached: () => readListCache<ChatRoom>(roomsCacheKey(identityAddress)),
+          load: (fresh) => fetchRooms(client, identityAddress, fresh ? 0 : undefined),
+          // Already on show: left as it is, with its draft.
+          open: (room) =>
+            setOpen((cur) => (cur?.ticker.toUpperCase() === t ? cur : (room ?? { id: t, ticker: t, name: null }))),
+          pass: passRoomRequest,
+          keep: keepRoomRequest,
+          authLost,
+          drop: () => undefined,
+          still: () => live && tapTurn.current === turn,
+        },
+      );
     };
     take();
-    return onRoomTicker(take);
+    const off = onRoomTicker(take);
+    return () => {
+      off();
+      live = false;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [handle]);
+  // Opened by its ticker before the list loaded: once the list has it, its name, photo and person are shown.
+  const openRoom = open && !open.name ? (roomByTicker(rooms, open.ticker) ?? open) : open;
 
   const renderDm = (r: ChatRoom) => {
     const title = roomTitle(r, handle || '');
@@ -386,7 +421,17 @@ export const DmsPage = ({
     );
   };
 
-  const shownContacts = filterContacts(contacts, sheet === 'new' ? input : query);
+  const shownContacts = filterContacts(offered, sheet === 'new' ? input : query);
+  // Search: conversations first (archived ones too), then people from the address book, then the full name typed.
+  const finding = !!find.trim();
+  const foundDms = useMemo(
+    () => (finding && arranged ? findDms([...arranged.main, ...arranged.archived], find, handle || '', contacts) : []),
+    [finding, find, arranged, handle, contacts],
+  );
+  const foundPeople = finding ? filterContacts(offered, find).filter((c) => canMessage(c) || canCall(c)) : [];
+  const typedName = finding ? typedPerson(find, handle, foundDms, foundPeople) : null;
+  const typed = typedName && !isBlocked(typedName) ? typedName : null;
+  const showB = !finding || ['b', '$b', 'ask b'].some((n) => n.startsWith(find.trim().toLowerCase()));
 
   return (
     <div
@@ -419,6 +464,32 @@ export const DmsPage = ({
           </div>
         )}
 
+        {handle && (
+          <div
+            className="mx-4 mb-2 flex items-center gap-2 rounded-xl px-3"
+            style={{ background: PANEL, border: `1px solid ${LINE}` }}
+          >
+            <Search size={15} color={MUTED} />
+            <input
+              value={find}
+              onChange={(e) => {
+                setFind(e.target.value);
+                setProblem('');
+              }}
+              placeholder="Search DMs and people"
+              aria-label="Search DMs and people"
+              autoCapitalize="none"
+              autoCorrect="off"
+              className="flex-1 min-w-0 bg-transparent py-2 text-sm text-white outline-none"
+            />
+            {find && (
+              <button onClick={() => setFind('')} aria-label="Clear">
+                <X size={14} color={MUTED} />
+              </button>
+            )}
+          </div>
+        )}
+
         {!handle && (
           <ChatSessionPlaceholder
             state={session}
@@ -440,7 +511,7 @@ export const DmsPage = ({
             </div>
           </div>
         )}
-        {handle && dms && dms.length === 0 && !arranged?.archived.length && (
+        {handle && dms && dms.length === 0 && !arranged?.archived.length && !finding && (
           <div className="px-8 pt-14 text-center">
             <p className="text-sm text-white font-semibold">No messages yet</p>
             <p className="text-xs mt-1" style={{ color: MUTED }}>
@@ -459,7 +530,7 @@ export const DmsPage = ({
         {/* Always a touch taller than the frame: iOS only rubber-bands a list that overflows, and a short DM list
             felt stuck next to Chatrooms and Calls (owner, 14 Oct 2026, iOS phone layout). */}
         <ul className="w-full" style={{ minHeight: 'calc(100% + 1px)' }}>
-          {handle && dms && (
+          {handle && dms && showB && (
             <li key="b-direct" data-b-direct="">
               <button
                 onClick={() => void openB()}
@@ -499,7 +570,7 @@ export const DmsPage = ({
               </button>
             </li>
           )}
-          {arranged && (
+          {arranged && !finding && (
             <ArchivedGroup
               identity={handle || ''}
               count={arranged.archived.length}
@@ -508,7 +579,50 @@ export const DmsPage = ({
               {arranged.archived.map(renderDm)}
             </ArchivedGroup>
           )}
-          {(dms ?? []).map(renderDm)}
+          {(finding ? foundDms : (dms ?? [])).map(renderDm)}
+          {finding && (
+            <li className="px-4 pt-3">
+              {typed && (
+                <button
+                  onClick={() => void message(typed)}
+                  disabled={busy}
+                  className="w-full rounded-2xl px-4 py-2 text-sm font-bold disabled:opacity-40 break-all"
+                  style={{ background: GOLD, color: '#1a1300' }}
+                >
+                  {busy ? 'Opening…' : `Message $${typed}`}
+                </button>
+              )}
+              {problem && !sheet && (
+                <p role="alert" className="text-xs mt-2 text-[#F97066]">
+                  {problem}
+                </p>
+              )}
+              {foundPeople.length > 0 && (
+                <>
+                  <div className="mt-3 text-[11px] font-bold uppercase tracking-wide" style={{ color: MUTED }}>
+                    People
+                  </div>
+                  <ul aria-label="People">
+                    {foundPeople.map((c) => (
+                      <ContactRow
+                        key={c.id}
+                        c={c}
+                        busy={busy}
+                        onMessage={(x) => x.handle && void message(x.handle)}
+                        onRemove={null}
+                      />
+                    ))}
+                  </ul>
+                </>
+              )}
+              <BlockedMatches people={blocked} query={find} />
+              {!typed && !foundDms.length && !foundPeople.length && !filterContacts(blocked, find).length && (
+                <p className="text-xs pt-4 text-center" style={{ color: MUTED }}>
+                  Nobody found. Type a full $name or name@bwalletx.com to message someone new.
+                </p>
+              )}
+            </li>
+          )}
         </ul>
       </div>
 
@@ -571,6 +685,7 @@ export const DmsPage = ({
               </li>
             ))}
           </ul>
+          <BlockedMatches people={blocked} query={input} />
         </Sheet>
       )}
 
@@ -606,6 +721,7 @@ export const DmsPage = ({
               />
             ))}
           </ul>
+          <BlockedGroup people={filterContacts(blocked, query)} unblocker={unblocker} />
           <div className="mt-4 text-[11px] font-bold uppercase tracking-wide" style={{ color: MUTED }}>
             Other friend lists
           </div>
@@ -623,7 +739,7 @@ export const DmsPage = ({
       {open && handle && (
         <Conversation
           client={client}
-          room={open}
+          room={openRoom!}
           me={handle}
           online={online}
           onAuthLost={authLost}

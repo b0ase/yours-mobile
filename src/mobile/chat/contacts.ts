@@ -39,6 +39,8 @@ export interface Contact {
   sources: ContactSource[];
   /** A $name or paymail on their card that is not known to be theirs right now: shown, never paid or written to. */
   unconfirmed?: string;
+  /** Every name and paymail that came with them, proven or not. Only for telling who is blocked (notBlocked). */
+  names?: string[];
   /** Their cards in the address book (book/store.ts), and what is on them. */
   cards?: string[];
   mine?: Card;
@@ -190,6 +192,19 @@ export const mergeContacts = (
     if (c.unconfirmed && !x.handle && !x.paymail) x.unconfirmed ??= c.unconfirmed;
     if (!x.name || /^\$/.test(x.name)) x.name = c.name || x.name;
     for (const s of from) if (!x.sources.includes(s)) x.sources.push(s);
+    const said = [
+      c.name,
+      c.handle && `$${c.handle}`,
+      c.paymail,
+      c.unconfirmed,
+      by.handle && `$${by.handle}`,
+      by.paymail,
+      entry?.name,
+      entry?.handle && `$${entry.handle}`,
+      entry?.paymail,
+    ].filter((s): s is string => !!s && looksLikeName(s.replace(UNVERIFIED_SUFFIX, '')));
+    if (said.length)
+      x.names = [...new Set([...(x.names ?? []), ...said.map((s) => s.replace(UNVERIFIED_SUFFIX, '').toLowerCase())])];
     if (entry) {
       x.cards = [...(x.cards ?? []), entry.id];
       x.mine = x.mine ? joinCards(x.mine, entry) : entry;
@@ -277,7 +292,13 @@ export const payTarget = (c: Contact): string | null => c.paymail ?? c.address;
 export const filterContacts = (list: Contact[], query: string) => {
   const q = query.trim().toLowerCase().replace(/^\$/, '');
   if (!q) return list;
-  return list.filter((c) => [c.name, c.handle, c.paymail, c.address].some((v) => (v || '').toLowerCase().includes(q)));
+  // A name of ours in full also finds the contact whose handle it is.
+  const full = handleFromLabel(query);
+  return list.filter(
+    (c) =>
+      (!!full && c.handle === full) ||
+      [c.name, c.handle, c.paymail, c.address].some((v) => (v || '').toLowerCase().includes(q)),
+  );
 };
 
 // ── DMs ──
@@ -298,6 +319,76 @@ export const B_HANDLE = 'b';
 /** The viewer's 1:1 with b among their DM rooms ("$me ↔ $b"), or null when it hasn't been opened yet. */
 export const bDirectOf = (rooms: ChatRoom[], me: string): ChatRoom | null =>
   rooms.find((r) => (dmPeer(r, me) || '').toLowerCase() === B_HANDLE) ?? null;
+
+/** What was typed, as a bChat handle when it is a name of ours in full ("$alice", "alice@bwalletx.com"). */
+const searchName = (query: string) => handleFromLabel(query) ?? query.trim().toLowerCase().replace(/^\$/, '');
+
+/** DMs whose person matches: their handle, or the name or paymail the address book has for them. */
+export const findDms = (dms: ChatRoom[], query: string, me: string, people: Contact[]): ChatRoom[] => {
+  const q = searchName(query);
+  if (!q) return dms;
+  const known = new Map(people.filter((c) => c.handle).map((c) => [c.handle!, c]));
+  return dms.filter((r) => {
+    const peer = dmPeer(r, me)?.toLowerCase() ?? '';
+    const c = known.get(peer);
+    return [peer, c?.name, c?.paymail].some((v) => (v || '').toLowerCase().includes(q));
+  });
+};
+
+/** Every name of ours that came with somebody, confirmed or not. */
+const handlesOf = (c: Contact): string[] => {
+  const handles = [c.handle, c.mine?.handle].map((h) => h && normHandle(h));
+  const labels = [c.name, c.paymail, c.unconfirmed, c.mine?.name, c.mine?.nick, c.mine?.paymail, ...(c.names ?? [])];
+  return [...handles, ...labels.map((l) => handleFromLabel(l?.replace(UNVERIFIED_SUFFIX, '')))].filter(
+    (h): h is string => !!h,
+  );
+};
+
+/** What is blocked: a name of ours (ugc/ugc.ts), and an identity key (calls/blockedCallers.ts). */
+export type BlockedBy = { name: (handle: string) => boolean; key: (identityKey: string) => boolean };
+
+/**
+ * Is this somebody I blocked? By every name, paymail and key that came with them. One that isn't confirmed counts too:
+ * hiding somebody who only says they are the blocked person costs nothing, offering to ring the blocked person does.
+ */
+export const isBlockedContact = (c: Contact, blocked: BlockedBy): boolean => {
+  const { own, claimed } = blockedBy(c, blocked);
+  return own.name !== null || own.key !== null || claimed.length > 0;
+};
+
+/** Without the people I blocked. */
+export const notBlocked = (list: Contact[], blocked: BlockedBy): Contact[] =>
+  list.filter((c) => !isBlockedContact(c, blocked));
+
+/** A block that may be somebody else's: a name of ours or a key that only came with a contact. */
+export type Claim = { name: string } | { key: string };
+export const claimLabel = (c: Claim) => ('name' in c ? `$${c.name}` : `${c.key.slice(0, 10)}…`);
+
+/**
+ * What somebody is blocked by. `own`: their confirmed handle and key, which Unblock takes off. `claimed`: what only came
+ * with them. ⚠ Somebody else may be the one who was blocked by it, so it is never taken off without asking.
+ */
+export const blockedBy = (
+  c: Contact,
+  blocked: BlockedBy,
+): { own: { name: string | null; key: string | null }; claimed: Claim[] } => {
+  const handle = c.handle && normHandle(c.handle);
+  const names = [...new Set(handlesOf(c))].filter((h) => blocked.name(h));
+  const key = c.identityKey && blocked.key(c.identityKey) ? c.identityKey : null;
+  const onCard = c.mine?.identityKey;
+  const claimed: Claim[] = names.filter((h) => h !== handle).map((name) => ({ name }));
+  if (onCard && onCard.toLowerCase() !== c.identityKey?.toLowerCase() && blocked.key(onCard))
+    claimed.push({ key: onCard });
+  return { own: { name: names.find((h) => h === handle) ?? null, key }, claimed };
+};
+
+/** A full $name or name@bwalletx.com typed in the search, when nobody already listed is exactly that person. */
+export const typedPerson = (query: string, me: string | null, dms: ChatRoom[], people: Contact[]): string | null => {
+  const h = handleFromLabel(query);
+  if (!h || h === normHandle(me || '')) return null;
+  if (dms.some((r) => dmPeer(r, me || '')?.toLowerCase() === h) || people.some((c) => c.handle === h)) return null;
+  return h;
+};
 
 export const unreadTotal = (rooms: ChatRoom[]) => rooms.reduce((n, r) => n + (r.unread ?? 0), 0);
 

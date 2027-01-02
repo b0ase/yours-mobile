@@ -4,7 +4,7 @@
  * sheet, and the message menu (report, block, delete). Every build, store build included.
  */
 import { HistoryToggle } from './HistoryToggle';
-import { useState } from 'react';
+import { type ComponentProps, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Ban, Copy, Flag, LogOut, Lock, ShieldCheck, Trash2, UserMinus, UserPlus, X } from 'lucide-react';
 import { useBackClose } from '../backStack';
@@ -225,7 +225,7 @@ export const NewRoomSheet = ({
 
 // ───────────────────────────── Room info / moderation ─────────────────────────────
 
-export const OpenRoomSheet = ({
+const InfoForRoom = ({
   client,
   card,
   me,
@@ -488,7 +488,7 @@ export const OpenRoomSheet = ({
 
 // ───────────────────────────── Message menu ─────────────────────────────
 
-export const MessageMenu = ({
+const MenuForMessage = ({
   client,
   ticker,
   message,
@@ -598,3 +598,9 @@ export const MessageMenu = ({
     </OSheet>
   );
 };
+
+export const OpenRoomSheet = (p: ComponentProps<typeof InfoForRoom>) => <InfoForRoom key={p.card.ticker} {...p} />;
+
+export const MessageMenu = (p: ComponentProps<typeof MenuForMessage>) => (
+  <MenuForMessage key={`${p.ticker}:${p.message.id}`} {...p} />
+);

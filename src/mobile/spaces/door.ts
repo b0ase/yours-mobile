@@ -165,6 +165,7 @@ export type LedgerEntry = {
 };
 export type DoorLedger = Record<string, LedgerEntry>;
 
+export const DOOR_NOT_KEPT = 'This device has no room to record the ticket, so it was not sent. Free some space.';
 const ledgerKey = (hostKey: string) => `bwx.spacedoor.${hostKey}`;
 export const loadLedger = (hostKey: string): DoorLedger => {
   try {
@@ -174,11 +175,14 @@ export const loadLedger = (hostKey: string): DoorLedger => {
     return {};
   }
 };
-export const saveLedger = (hostKey: string, l: DoorLedger) => {
+/** True when it is really kept: a full storage can refuse it, and then only this session would know. */
+export const saveLedger = (hostKey: string, l: DoorLedger): boolean => {
+  const text = JSON.stringify(l);
   try {
-    localStorage.setItem(ledgerKey(hostKey), JSON.stringify(l));
+    localStorage.setItem(ledgerKey(hostKey), text);
+    return localStorage.getItem(ledgerKey(hostKey)) === text;
   } catch {
-    /* storage unavailable: the in-memory ledger still guards this session */
+    return false;
   }
 };
 
@@ -456,8 +460,9 @@ export const runDoor = async (
       at: now(),
       ...(took.confirming ? { confirming: now() } : {}),
     };
-    saveLedger(hostKey, ledger);
+    const kept = saveLedger(hostKey, ledger);
     try {
+      if (!kept) throw new Error(DOOR_NOT_KEPT);
       const ticketTxid = await a.sendTicket({ ordAddress: req.ordAddress, payer: req.from });
       ledger[req.payment.txid] = { ...ledger[req.payment.txid], status: 'sent', ticketTxid };
       saveLedger(hostKey, ledger);

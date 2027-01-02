@@ -29,6 +29,12 @@ export const saltIterations = (salt: string): number | null => {
 export const isLegacySalt = (salt: string | undefined): boolean =>
   !!salt && saltIterations(salt) === LEGACY_KDF_ITERATIONS && !TAGGED_SALT.test(salt);
 
+/** True for any salt below today's count, however it is written: a restored backup can name a lower one. */
+export const needsStrongerKey = (salt: string | undefined): boolean => {
+  const n = salt ? saltIterations(salt) : null;
+  return n !== null && n < KDF_ITERATIONS;
+};
+
 export const deriveKey = async (password: string, salt: string): Promise<string> => {
   const m = TAGGED_SALT.exec(salt);
   if (!m) {

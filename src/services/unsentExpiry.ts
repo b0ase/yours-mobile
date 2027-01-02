@@ -32,7 +32,8 @@
  *     One exception to "any input spent → keep" (13 Nov 2026, the owner's tx 446: a Store payment held on the
  *     extension for days after his phone spent one of its three coins): an input spent by a DIFFERENT transaction the
  *     chain has conclusively (WhatsOnChain calls the spend confirmed, or WhatsOnChain and the 1Sat spend index name
- *     the same spender: autoCoinResync's clearingSpender rule) means this payment can never be mined, unless the
+ *     the same spender: autoCoinResync's clearingSpender rule), and that has six blocks on its own (2 Jan 2027: one
+ *     block, or none yet, could still be undone), means this payment can never be mined, unless the
  *     spender IS this payment, re-signed or malleated (it then paid the recipient: cancelling it would invite a
  *     second payment). So it is cancelled only when every other input is cleanly unspent, the spenders can all be
  *     read (spenderOutputs) and, together, they do NOT pay every one of this payment's own payment outputs (the
@@ -152,7 +153,9 @@ export function isExpired(
 /**
  * Is `spender` conclusively the spender of `outpoint` ("txid.vout")? autoCoinResync's rule (clearingSpender): the 1Sat
  * spend index and WhatsOnChain name the same spender, or WhatsOnChain calls the spend confirmed (and the index names
- * no other one). Any failure is "no". Used only to cancel a payment one of whose inputs that spender took (1).
+ * no other one); and that spender has six blocks on its own (services/neverGoes.ts): until then its block can be undone,
+ * or it may never be in one, and this payment could still go. Any failure is "no". Used only to cancel a payment one of
+ * whose inputs that spender took (1).
  */
 export type ConflictCheck = (outpoint: string, spender: string) => Promise<boolean>;
 export const conflictCheck =
@@ -161,6 +164,8 @@ export const conflictCheck =
     index?: (outpoints: string[]) => Promise<(string | null | undefined)[]>;
     /** WhatsOnChain /tx/<txid>/<vout>/spent for "txid.vout": null unspent; throws when it can't tell. */
     woc: (outpoint: string) => Promise<WocAnswer>;
+    /** Is this payment that deep in the chain? */
+    buried: (txid: string) => Promise<boolean>;
   }): ConflictCheck =>
   async (outpoint, spender) => {
     if (!splitOutpoint(outpoint) || !TXID.test(spender)) return false;
@@ -179,7 +184,7 @@ export const conflictCheck =
     const got = await clearingSpender(ix, () => o.woc(outpoint).catch(() => undefined), isSpender, true).catch(
       () => null,
     );
-    return !!got && got.toLowerCase() === want;
+    return !!got && got.toLowerCase() === want && (await o.buried(want).catch(() => false));
   };
 
 export type SpendState = { state: 'unspent' } | { state: 'spent'; by: string } | { state: 'unclear' };

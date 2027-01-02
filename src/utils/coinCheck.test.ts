@@ -5,7 +5,7 @@ import { COIN_CHECK_FAST_MS, coinCheckLine, coinCheckNow, readCoinCheck, subscri
 import { __resetBalanceReads, onBalanceRead, publishBalanceRead } from './balanceReads';
 
 const was = (globalThis as { chrome?: unknown }).chrome;
-let left: { done: number; total: number; waiting?: boolean } | null = null;
+let left: { done: number; total: number; waiting?: boolean; catchingUp?: boolean } | null = null;
 let asked = 0;
 beforeEach(() => {
   asked = 0;
@@ -36,6 +36,48 @@ test('the words: how far it has got, or that the network has not answered; nothi
   // The wallet card has a fixed height and cuts off what doesn't fit: one short line there.
   expect(coinCheckLine({ done: 40, total: 150 }, 'line')).toBe('Checking your coins, 40 of 150');
   expect(coinCheckLine({ done: 148, total: 150, waiting: true }, 'line').length).toBeLessThan(50);
+});
+
+test('with amounts: what isn’t in the number yet, and what it waits for; what it may have too much', () => {
+  const usd = (n: number) => `$${(n / 1e6).toFixed(2)}`;
+  const at = (c: object) => coinCheckLine({ done: 1, total: 3, ...c }, 'line', usd);
+  expect(at({ sats: 1_200_000 })).toBe('Still checking $1.20');
+  expect(at({ sats: 1_200_000, waiting: true })).toBe('Still checking $1.20: waiting for the network');
+  expect(at({ sats: 1_200_000, second: true })).toBe('Still checking $1.20: waiting for a second check');
+  expect(at({ sats: 1_200_000, held: true })).toBe('$1.20 held for up to a week');
+  expect(at({ sats: 1 })).toBe('Still checking a tiny amount');
+  expect(at({ doubtful: 1_200_000 })).toBe('Still checking $1.20 of this');
+  expect(coinCheckLine({ done: 0, total: 1, sats: 5_000_000 }, undefined, usd)).toBe(
+    'Still checking: $5.00 isn’t in this balance yet',
+  );
+  // Amounts hidden: no formatter is passed, and none is said.
+  expect(coinCheckLine({ done: 0, total: 1, sats: 5_000_000, doubtful: 7 })).not.toMatch(/\d{3}|\$/);
+});
+
+test('with every coin answered for, it says what it still waits for: the backup, or a check of the coins', () => {
+  const line = (c: object) => coinCheckLine({ done: 0, total: 0, ...c }, 'line');
+  expect(line({ catchingUp: true })).toBe('Still checking: catching up with your backup');
+  expect(line({ old: 'backup' })).toBe('Waiting for your backup');
+  expect(line({ old: 'coins' })).toBe('Checking your coins');
+});
+
+test('a catch-up that is over in a moment is never shown; one that lasts is', async () => {
+  const quick = { done: 0, total: 0, catchingUp: true };
+  left = quick;
+  const off = subscribeCoinCheck(() => undefined);
+  await settle();
+  expect(coinCheckNow()).toBeUndefined();
+  const real = Date.now;
+  Date.now = () => real() + COIN_CHECK_FAST_MS;
+  publishBalanceRead({ sats: 9, startedAt: real() });
+  await settle();
+  Date.now = real;
+  expect(coinCheckNow()).toEqual(quick);
+  off();
+  left = null;
+  const again = subscribeCoinCheck(() => undefined);
+  await settle();
+  again();
 });
 
 test('a new number is asked about at once, the balance is read again as coins settle, and it stops with no one looking', async () => {

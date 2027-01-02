@@ -18,8 +18,16 @@ stubGlobals({
   },
 });
 
-const { getAgentLog, markAgentAccount, setAgentDailyCap, checkAgentSpend, ledgerSpentToday, setAgentStopped } =
-  await import('./agentAccounts');
+const {
+  getAgentLog,
+  markAgentAccount,
+  setAgentDailyCap,
+  setAllAgentsStopped,
+  checkAgentSpend,
+  ledgerSpentToday,
+  resetStrategyLedger,
+  setAgentStopped,
+} = await import('./agentAccounts');
 const { runAgentAction } = await import('./agentTrade');
 type AgentTradeIo = import('./agentTrade').AgentTradeIo;
 const { exampleStrategy, loadStrategy, pinSendTo, sendToPin, unloadStrategy, SEND_TO_KEY_CHANGED, SEND_TO_NO_KEY } =
@@ -103,6 +111,50 @@ describe('b-Aware 876: agent spends are booked before signing', () => {
     expect(r).toMatchObject({ ok: true, txid: TXID });
     expect(spends()).toEqual([expect.objectContaining({ action: 'send', usd: 0.5, txid: TXID })]);
     expect(ledgerSpentToday(ID)).toBe(0.5);
+  });
+
+  for (const [what, full] of [
+    ['throws', () => new Error('quota')],
+    ['drops it in silence', () => null],
+  ] as const)
+    for (const key of ['bwallet.agentSpend', 'bwallet.agentLog', 'bwallet.strategySpend'])
+      test(`a spend that can’t be counted isn’t sent (${key}, storage ${what})`, async () => {
+        resetStrategyLedger(ID, 0);
+        const store = globalThis.localStorage;
+        const set = store.setItem;
+        const before = getAgentLog(ID).length;
+        store.setItem = (k, v) => {
+          if (!k.startsWith(key)) return set(k, v);
+          const e = full();
+          if (e) throw e;
+        };
+        let r;
+        try {
+          r = await runAgentAction(ctx, ID, send(0.5), RATE, { io: io() });
+        } finally {
+          store.setItem = set;
+        }
+        expect(r.ok).toBe(false);
+        expect(r.text).toContain('storage is full');
+        expect(created).toBe(0);
+        expect(getAgentLog(ID)).toHaveLength(before);
+        expect(ledgerSpentToday(ID)).toBe(0);
+      });
+
+  test('Stop all holds even when it can’t be saved', () => {
+    const store = globalThis.localStorage;
+    const set = store.setItem;
+    store.setItem = () => {
+      throw new Error('quota');
+    };
+    try {
+      setAllAgentsStopped(true);
+    } finally {
+      store.setItem = set;
+    }
+    expect(checkAgentSpend(ID, 0.5).ok).toBe(false);
+    setAllAgentsStopped(false);
+    expect(checkAgentSpend(ID, 0.5).ok).toBe(true);
   });
 
   test('while the send is in flight, its dollars already count against the caps', async () => {

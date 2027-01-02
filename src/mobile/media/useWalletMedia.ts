@@ -76,7 +76,8 @@ export const useWalletMedia = () => {
         kind: kindOf(type),
         origin,
         // Your own items are never hidden; ones the Market filter would block are blurred (tap to reveal).
-        flagged: safety().check({ ids: [o.outpoint, origin], texts: [getOutputName(o, '')] }).blocked,
+        // By its name here, its name on the chain, and what its own record says (resolveMeta.ts).
+        flagged: !!meta?.adult || safety().check({ ids: [o.outpoint, origin], texts: [tagged, meta?.name] }).blocked,
         url: `${apiContext.services!.ordfs.getContentUrl(origin)}?outpoint=${o.outpoint}`,
         pending: pendingTx.current.has(txidOf(o.outpoint)),
       };
@@ -118,11 +119,10 @@ export const useWalletMedia = () => {
     [toItem],
   );
 
-  // Repair: look up NFTs missing their type or origin, then redraw them with their real image.
+  // Each NFT's own record, once: what it says about adult content, and the type or origin some lack.
   useEffect(() => {
     const missing = items
-      .filter((i) => !getTagValue(i.output.tags, 'type') || !getTagValue(i.output.tags, 'origin'))
-      .filter((i) => !cachedMeta(i.output.outpoint))
+      .filter((i) => cachedMeta(i.output.outpoint)?.adult === undefined)
       .map((i) => i.output.outpoint);
     if (!missing.length) return;
     let live = true;

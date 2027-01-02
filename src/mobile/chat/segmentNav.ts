@@ -2,6 +2,8 @@
  * Ask the Chat tab to show a segment (Chatrooms | DMs | Calls). Same pending-then-event shape as nav.ts: the Chat tab takes the request
  * when it mounts, or hears it if it is already showing.
  */
+import { noticeOwner, sayForAnother, stillFor, type NoticeOwner } from './noticeOwner';
+
 export type ChatSegmentId = 'rooms' | 'dms' | 'calls';
 
 const EVENT = 'bwallet:chat-segment';
@@ -68,14 +70,34 @@ export const onDmRequest = (fn: () => void) => {
  * Chatrooms, whose page takes the request once its room list has loaded.
  */
 const ROOM_EVENT = 'bwallet:chat-room-ticker';
-let pendingRoom: { ticker: string; dm: boolean } | null = null;
+let pendingRoom: { ticker: string; dm: boolean; who: NoticeOwner } | null = null;
+/** The tap a page is opening now: put back, it is still that account's. */
+let taken: { ticker: string; who: NoticeOwner } | null = null;
 
 /** A document in the requested room to offer for signature (a tapped sign_request push). Taken once by the room. */
-let pendingDoc: { ticker: string; doc: string } | null = null;
+let pendingDoc: { ticker: string; doc: string; who: NoticeOwner } | null = null;
 
 export const requestRoomByTicker = (ticker: string, dm: boolean, doc?: string) => {
-  pendingRoom = { ticker: ticker.replace(/^\$/, '').toUpperCase(), dm };
-  pendingDoc = doc ? { ticker: pendingRoom.ticker, doc } : null;
+  pendingRoom = { ticker: ticker.replace(/^\$/, '').toUpperCase(), dm, who: noticeOwner() };
+  pendingDoc = doc ? { ticker: pendingRoom.ticker, doc, who: pendingRoom.who } : null;
+  requestChatSegment(dm ? 'dms' : 'rooms');
+  try {
+    window.dispatchEvent(new Event(ROOM_EVENT));
+  } catch {
+    /* no window (tests) */
+  }
+};
+
+/** Put a taken request back for this page's next sign-in (chat/roomTap.ts). Silent, and never over a newer tap. */
+export const keepRoomRequest = (ticker: string, dm: boolean) => {
+  const t = ticker.replace(/^\$/, '').toUpperCase();
+  pendingRoom ??= { ticker: t, dm, who: taken?.ticker === t ? taken.who : noticeOwner() };
+};
+
+/** Hand a taken request to the other page. Unlike a new tap it leaves the document the tap asked for alone. */
+export const passRoomRequest = (ticker: string, dm: boolean) => {
+  if (pendingRoom) return;
+  keepRoomRequest(ticker, dm);
   requestChatSegment(dm ? 'dms' : 'rooms');
   try {
     window.dispatchEvent(new Event(ROOM_EVENT));
@@ -87,9 +109,15 @@ export const requestRoomByTicker = (ticker: string, dm: boolean, doc?: string) =
 /** The pending ticker if it is for this segment (dm = the DMs page), else null (left for the other). */
 export const takeRoomTicker = (dm: boolean): string | null => {
   if (!pendingRoom || pendingRoom.dm !== dm) return null;
-  const t = pendingRoom.ticker;
+  const { ticker, who } = pendingRoom;
   pendingRoom = null;
-  return t;
+  if (!stillFor(who)) {
+    pendingDoc = null;
+    sayForAnother(who);
+    return null;
+  }
+  taken = { ticker, who };
+  return ticker;
 };
 
 export const onRoomTicker = (fn: () => void) => {
@@ -101,7 +129,7 @@ export const onRoomTicker = (fn: () => void) => {
 export const takeRoomDoc = (ticker: string): string | null => {
   const t = ticker.replace(/^\$/, '').toUpperCase();
   if (!pendingDoc || pendingDoc.ticker !== t) return null;
-  const d = pendingDoc.doc;
+  const { doc, who } = pendingDoc;
   pendingDoc = null;
-  return d;
+  return stillFor(who) ? doc : null;
 };

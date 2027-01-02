@@ -30,26 +30,47 @@ export const TwetchRequestPage = ({ request, onResponse }: TwetchRequestProps) =
   };
 
   return (
-    <div className="flex flex-col items-center justify-center w-full h-full px-6 text-center gap-3">
-      <Send size={36} style={{ color: contrast }} />
-      <h2 className="m-0 text-lg font-semibold" style={{ color: contrast }}>
-        {t.title}
-      </h2>
-      {request.kind === 'post' && (
-        <p
-          className="m-0 text-sm leading-relaxed whitespace-pre-wrap break-words"
-          style={{ color: contrast, maxWidth: '18rem' }}
-          data-testid="twetch-preview"
-        >
-          {request.preview}
+    // Taller than the window (large text): it scrolls from its top, and nothing in it is squeezed.
+    <div className="w-full h-full overflow-y-auto">
+      <div className="flex min-h-full flex-col items-center justify-center w-full px-6 py-4 text-center gap-3">
+        <Send size={36} style={{ color: contrast }} />
+        <h2 className="m-0 text-lg font-semibold" style={{ color: contrast }}>
+          {t.title}
+        </h2>
+        {request.kind === 'post' &&
+          request.notes.map((n) => (
+            <p
+              key={n}
+              className="m-0 text-xs break-words"
+              style={{ color: contrast, maxWidth: '18rem' }}
+              data-testid="twetch-note"
+            >
+              {n}
+            </p>
+          ))}
+        {request.kind === 'post' && (
+          <p
+            tabIndex={0}
+            className="m-0 w-full shrink-0 overflow-y-auto text-sm leading-relaxed whitespace-pre-wrap break-words"
+            style={{ color: contrast, maxWidth: '18rem', maxHeight: '12rem' }}
+            data-testid="twetch-preview"
+          >
+            {request.preview}
+          </p>
+        )}
+        <p className="m-0 text-xs leading-relaxed" style={{ color: gray, maxWidth: '18rem' }}>
+          {t.body}
         </p>
-      )}
-      <p className="m-0 text-xs leading-relaxed" style={{ color: gray, maxWidth: '18rem' }}>
-        {t.body}
-      </p>
-      <div className="flex flex-col gap-2 w-full mt-2" style={{ maxWidth: '18rem' }}>
-        <Button theme={theme} type="primary" label={t.approve} disabled={busy} onClick={() => respond(true)} />
-        <Button theme={theme} type="secondary-outline" label="Decline" disabled={busy} onClick={() => respond(false)} />
+        <div className="flex flex-col gap-2 w-full mt-2" style={{ maxWidth: '18rem' }}>
+          <Button theme={theme} type="primary" label={t.approve} disabled={busy} onClick={() => respond(true)} />
+          <Button
+            theme={theme}
+            type="secondary-outline"
+            label="Decline"
+            disabled={busy}
+            onClick={() => respond(false)}
+          />
+        </div>
       </div>
     </div>
   );

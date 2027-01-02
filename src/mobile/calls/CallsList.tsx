@@ -38,9 +38,12 @@ import { APP_NAME, PAID_CALLS_ENABLED } from '../storeBuild';
 import { asMenuItem } from '../tabs/tabs';
 import { bareName } from '../names/names';
 import { requestDm } from '../chat/segmentNav';
+import { BlockedGroup, BlockedMatches } from '../chat/BlockedPeople';
+import { sharedChatClient } from '../chat/sharedRooms';
+import { useBlocked, useNotBlocked, useUnblock } from '../chat/useBlocked';
 import { useContacts } from '../chat/useContacts';
 import { Avatar, ContactRow, SourceBadges } from '../chat/ContactViews';
-import { type Contact } from '../chat/contacts';
+import { filterContacts, isBlockedContact, type Contact } from '../chat/contacts';
 import { resolveCallee, verifyCaller } from './peer';
 import { blockCaller, dial, listBlocked, unblockCaller } from './store';
 import { useCalls } from './useCalls';
@@ -73,7 +76,7 @@ import {
 import { BPulse } from '../../components/BPulse';
 import { CallApps } from './CallApps';
 import { NameThem } from './NameThem';
-import { atOnce, nameToSave } from './callLook';
+import { atOnce, nameToSave, rowName } from './callLook';
 
 const GOLD = 'var(--bw-accent)';
 const GREEN = '#22c55e';
@@ -328,7 +331,12 @@ export const CallsList = ({
   const { chromeStorageService, apiContext } = useServiceContext();
   const { handleSelect } = useBottomMenu();
   const owner = chromeStorageService.getCurrentAccountObject().account?.addresses?.identityAddress ?? 'default';
-  const contacts = useContacts();
+  /** Everyone, for putting names to calls. */
+  const everyone = useContacts();
+  /** Who can be rung from here. */
+  const { offered: contacts, blocked: blockedPeople } = useNotBlocked(everyone);
+  const blocked = useBlocked();
+  const unblocker = useUnblock(sharedChatClient());
   // One star in every account and screen: it is on their card in the address book.
   const favs: Favourite[] = useMemo(() => contacts.filter((c) => c.mine?.favourite).map(asFavourite), [contacts]);
   const star = (id: string, on: boolean) => {
@@ -448,8 +456,8 @@ export const CallsList = ({
     }
   };
 
-  const known = (key: string): Contact | undefined => contacts.find((x) => x.identityKey === key);
-  const nameOf = (c: ServerCall) => bareName(known(c.peer_key)?.name ?? c.peer_label ?? shortKey(c.peer_key));
+  const known = (key: string): Contact | undefined => everyone.find((x) => x.identityKey === key);
+  const nameOf = (c: ServerCall) => bareName(rowName(c.peer_key, c.peer_label, known(c.peer_key)?.name, nameInBook));
   /** Looked up here, on the device: the server isn't told a contact's name. */
   const blockedName = (b: BlockEntry) => {
     const said = b.label ?? recent.find((c) => c.peer_key === b.key)?.peer_label;
@@ -476,13 +484,16 @@ export const CallsList = ({
     () =>
       searchCalls(query, {
         contacts,
-        recents: visibleRecents(recent, 'all', hidden),
+        recents: visibleRecents(recent, 'all', hidden).filter((c) => {
+          const k = known(c.peer_key);
+          return !blocked.key(c.peer_key) && !(k && isBlockedContact(k, blocked));
+        }),
         services: PAID_CALLS_ENABLED ? (services ?? []) : [],
         nameOf,
       }),
     // nameOf reads contacts, already a dependency
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [query, contacts, recent, hidden, services],
+    [query, contacts, blocked, recent, hidden, services],
   );
   const favIds = new Set(favs.map((f) => f.id));
   const spinner = <BPulse size={20} className="self-center" />;
@@ -582,7 +593,7 @@ export const CallsList = ({
       <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden -mx-4 px-4 flex flex-col">
         {query.trim() ? (
           <div className="flex flex-col">
-            {searchEmpty(results) && (
+            {searchEmpty(results) && !filterContacts(blockedPeople, query).length && (
               <p className="text-sm text-[#98A2B3] text-center py-8">Nothing found for “{query.trim()}”.</p>
             )}
             {results.people.length > 0 && (
@@ -591,6 +602,7 @@ export const CallsList = ({
                 <ul>{results.people.map(contactRow)}</ul>
               </>
             )}
+            <BlockedMatches people={blockedPeople} query={query} />
             {results.recents.length > 0 && (
               <>
                 <GroupTitle>Recents</GroupTitle>
@@ -783,13 +795,14 @@ export const CallsList = ({
                     <GroupTitle>All contacts</GroupTitle>
                   </>
                 )}
-                {contacts.length === 0 && (
+                {everyone.length === 0 && (
                   <p className="text-sm text-[#98A2B3] text-center py-8">
                     No contacts yet. Calls friends, people you follow in Feed and bChat contacts appear here. Star
                     someone to pin them to the top.
                   </p>
                 )}
                 <ul>{contacts.filter((c) => !favIds.has(c.id)).map(contactRow)}</ul>
+                <BlockedGroup people={blockedPeople} unblocker={unblocker} />
               </>
             )}
 
@@ -863,6 +876,7 @@ export const CallsList = ({
                     <Phone size={15} color={GREEN} />
                   </button>
                 ))}
+                <BlockedMatches people={blockedPeople} query={input} />
               </div>
             )}
           </>

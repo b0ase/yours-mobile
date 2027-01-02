@@ -185,7 +185,8 @@ describe('restore: the copy asks for short pieces', () => {
   test("the backup's first read uses small pages and a deadline", async () => {
     const limits: number[] = [];
     const wallet = {
-      listOutputs: async (a: { limit: number; offset: number }) => {
+      listOutputs: async (a: { basket: string; limit: number; offset: number }) => {
+        if (a.basket !== 'default') return { totalOutputs: 0, outputs: [] };
         limits.push(a.limit);
         const n = Math.min(a.limit, 7 - a.offset);
         return { totalOutputs: 7, outputs: Array.from({ length: n }, () => ({ satoshis: 10, spendable: true })) };
@@ -294,7 +295,8 @@ describe("one slow answer from 1Sat's backup no longer fails the move (F-485 to 
   test("the backup's first read retries a slow page instead of failing the move", async () => {
     let n = 0;
     const wallet = {
-      listOutputs: async () => {
+      listOutputs: async (a: { basket: string }) => {
+        if (a.basket !== 'default') return { totalOutputs: 0, outputs: [] };
         if (++n === 1) throw new Error('network: the wallet listing did not answer in 15 s');
         return { totalOutputs: 1, outputs: [{ satoshis: 5, spendable: true }] };
       },

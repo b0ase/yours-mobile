@@ -17,6 +17,9 @@
  *   signature opens every b*X site. [2, 'bwallet sign in'] keeps its one tap (sharedKeySigning.ts ONE_TAP_SIGN_INS,
  *   13 Nov 2026): the site is asked once, and a remembered grant can only ever sign that site's own challenge.
  *
+ * [2, 'bwallet service link'] (linking a partner service's account, bit-sign src/lib/b-service-rules.ts linkMessage) is
+ * bound the same way: exactly that text, and its "Origin:" is the calling page's own (31 Dec 2026).
+ *
  * Pure and dependency-free (no @bsv/sdk) so background.ts, the dApp browser, the pairing path and the permission
  * manager guard all share the one validator.
  */
@@ -24,6 +27,8 @@
 type Protocol = readonly [number, string];
 
 export const LOGIN_PROTOCOL_NAME = 'bwallet sign in';
+/** A partner service's account link (bit-sign b-service-rules.ts LINK_PROTOCOL). */
+export const LINK_PROTOCOL_NAME = 'bwallet service link';
 /** The SSO hub's own protocol (id.bwalletx.com). */
 export const HUB_PROTOCOL_NAME = 'bwalletx id sign in';
 export const LOGIN_PROTOCOL: Protocol = [2, LOGIN_PROTOCOL_NAME];
@@ -62,6 +67,7 @@ export const HUB_MAX_SKEW_MS = 10 * 60 * 1000;
 export const MAX_SIGN_IN_BYTES = 2048;
 
 export const SIGN_IN_REFUSAL = 'This sign-in is not for the site asking';
+export const LINK_REFUSAL = 'This link is not for the site asking';
 export const HUB_PROTOCOL_REFUSAL = 'This sign-in protocol belongs to id.bwalletx.com';
 
 export type SignInKind = 'login' | 'hub';
@@ -97,6 +103,18 @@ export const isAlwaysAskSignIn = (protocolID: unknown, originator?: string, dev?
 /** A createSignature that names a sign-in protocol at all (valid or not). */
 export const isSignInCall = (method: string, args: unknown): boolean =>
   method === 'createSignature' && isSignInProtocol(obj(args)?.protocolID);
+
+/** [2, 'bwallet service link'], in any case or outer spacing (the SDK derives the same key). */
+export const isLinkProtocol = (protocolID: unknown): boolean =>
+  Array.isArray(protocolID) &&
+  protocolID.length === 2 &&
+  protocolID[0] === 2 &&
+  typeof protocolID[1] === 'string' &&
+  norm(protocolID[1]) === LINK_PROTOCOL_NAME;
+
+/** A createSignature this file binds to the calling page: a sign-in, or a service link. */
+export const isBoundSignCall = (method: string, args: unknown): boolean =>
+  isSignInCall(method, args) || (method === 'createSignature' && isLinkProtocol(obj(args)?.protocolID));
 
 /** The exact challenge text bit-sign and @bwalletx/connect build (connect src/server.ts loginMessage). */
 export const loginMessage = (origin: string, nonce: string, expiresAt: string) =>
@@ -136,12 +154,20 @@ const ISO = '\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(?::\\d{2}(?:\\.\\d{1,9})?)?(?:Z|
 const LOGIN_EXPIRES = new RegExp(`\\nExpires: (${ISO})$`);
 const HUB_LINE = new RegExp(`^Sign in to (\\S+) +· +challenge ([A-Za-z0-9_-]{8,128}) +· +(${ISO})$`);
 
+const isLoopbackHost = (hostname: string) =>
+  hostname === 'localhost' ||
+  hostname.endsWith('.localhost') ||
+  hostname === '[::1]' ||
+  /^127(\.\d{1,3}){3}$/.test(hostname);
+
 /** The caller's origin in canonical form (scheme://host[:port]), or null when it isn't one. */
 export const canonicalOrigin = (origin: string | undefined | null): string | null => {
   if (!origin || typeof origin !== 'string') return null;
   try {
     const u = new URL(origin);
     if ((u.protocol !== 'https:' && u.protocol !== 'http:') || !u.host || u.origin === 'null') return null;
+    // Plain http is a developer's own machine only. localhost, 127.0.0.1 and [::1] stay three different origins.
+    if (u.protocol === 'http:' && !isLoopbackHost(u.hostname)) return null;
     return u.origin;
   } catch {
     return null;
@@ -163,7 +189,7 @@ const readText = (p: Sig): string | { error: string } => {
   )
     return { error: 'sign-in text missing' };
   try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(d as number[]));
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(new Uint8Array(d as number[]));
   } catch {
     return { error: 'sign-in text is not UTF-8' };
   }
@@ -175,6 +201,41 @@ const parseLoginText = (text: string, origin: string, keyID: string, now: number
   const exp = Date.parse(m[1]);
   if (!Number.isFinite(exp) || !(exp > now) || exp - now > LOGIN_MAX_AHEAD_MS) return 'sign-in request expired';
   if (text !== loginMessage(origin, keyID, m[1])) return 'sign-in text does not match this site';
+  return null;
+};
+
+/** One line a person can read: no control, line-break or direction characters. */
+// eslint-disable-next-line no-control-regex
+const NOT_ONE_LINE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
+const MONEY = '(?:\\d{1,2}¢|\\$\\d{1,6}(?:\\.\\d{2})?)';
+/** bit-sign b-service-rules.ts linkMessage, whole: a changed or added line is not a link text. */
+const LINK_TEXT = new RegExp(
+  [
+    // \x57 is the W: a store build may not carry the other app's name, not even in a check (store-bundle-check.mjs).
+    '^Link (.{1,40}) to your b\\x57alletX\n(?:\\1 account: (.{1,80})\n)?',
+    `\\1 may take its fees from your balance: at most ${MONEY} a charge and ${MONEY} a day\\.`,
+    'You can unlink it at any time\\.',
+    '',
+    'Service: [a-z][a-z0-9-]{1,31}',
+    'Origin: (\\S+)',
+    'Identity: 0[23][0-9a-f]{64}',
+    'Nonce: ([A-Za-z0-9_-]{8,128})',
+    `Expires: (${ISO})$`,
+  ].join('\n'),
+);
+
+const parseLinkRequest = (params: unknown, callerOrigin: string | undefined | null, now: number): string | null => {
+  const origin = canonicalOrigin(callerOrigin);
+  if (!origin) return 'a link needs the calling site’s origin';
+  const p = obj(params) as Sig;
+  const text = readText(p);
+  if (typeof text !== 'string') return text.error;
+  const m = LINK_TEXT.exec(text);
+  if (!m || NOT_ONE_LINE.test(m[1]) || NOT_ONE_LINE.test(m[2] ?? '')) return 'link text not recognised';
+  if (m[3] !== origin) return 'link text does not match this site';
+  if (m[4] !== p.keyID) return 'link text does not match its nonce';
+  const exp = Date.parse(m[5]);
+  if (!Number.isFinite(exp) || !(exp > now) || exp - now > LOGIN_MAX_AHEAD_MS) return 'link request expired';
   return null;
 };
 
@@ -205,7 +266,7 @@ export const parseSignInRequest = (
   const kind = p ? signInKind(p.protocolID) : null;
   if (!p || !kind) return 'not a sign-in request';
   const origin = canonicalOrigin(callerOrigin);
-  if (!origin) return 'sign-in needs the calling site’s origin';
+  if (!origin) return kind === 'hub' ? HUB_PROTOCOL_REFUSAL : 'sign-in needs the calling site’s origin';
   if (kind === 'hub' && !hubOrigins(opts.dev).includes(origin)) return HUB_PROTOCOL_REFUSAL;
   const text = readText(p);
   if (typeof text !== 'string') return text.error;
@@ -255,6 +316,10 @@ export const signInBindingRefusal = (
   opts: { dev?: boolean } = {},
 ): string | null => {
   if (!PROTOCOL_METHODS.has(method)) return null;
+  if (method === 'createSignature' && isLinkProtocol(obj(args)?.protocolID)) {
+    const bad = parseLinkRequest(args, callerOrigin, now);
+    return bad ? `${LINK_REFUSAL}: ${bad}` : null;
+  }
   const kind = signInKind(obj(args)?.protocolID);
   if (!kind) return null;
   if (method !== 'createSignature') {
@@ -270,12 +335,6 @@ export const signInBindingRefusal = (
 };
 
 /* ---------- inside the permissions manager (defence in depth) ---------- */
-
-const isLoopbackHost = (hostname: string) =>
-  hostname === 'localhost' ||
-  hostname.endsWith('.localhost') ||
-  hostname === '[::1]' ||
-  /^127(\.\d{1,3}){3}$/.test(hostname);
 
 /**
  * The origins an originator string can stand for. background.ts passes "host[:port]" (originKey.ts: https implied;
@@ -304,7 +363,8 @@ export const signInRefusalForOriginator = (
   now = Date.now(),
   opts: { dev?: boolean } = {},
 ): string | null => {
-  if (!PROTOCOL_METHODS.has(method) || !isSignInProtocol(obj(args)?.protocolID)) return null;
+  const protocolID = obj(args)?.protocolID;
+  if (!PROTOCOL_METHODS.has(method) || !(isSignInProtocol(protocolID) || isLinkProtocol(protocolID))) return null;
   const candidates = originsForOriginator(originator);
   if (candidates.length === 0) return signInBindingRefusal(method, args, undefined, now, opts);
   let refusal: string | null = null;

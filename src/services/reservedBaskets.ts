@@ -40,8 +40,12 @@ export const CONTACTS_READ_BASKET = 'bwalletx.contacts-read';
 /** bPhoneX's "Make and answer calls as you" grant (services/callSession.ts): a record, never a basket. */
 export const CALL_SESSION_BASKET = 'bwalletx.call-session';
 
+/** Old names of the ordinals and token baskets: an account not yet re-filed (services/legacyBaskets.ts) keeps coins there. */
+const OLD_NAMES = ['ordinals', 'bsv20'];
+
 const RESERVED = new Set([
   'default',
+  ...OLD_NAMES,
   '1sat',
   'bsv21',
   // The legacy name of 'bsv21' (services/legacyBaskets.ts): an account not yet re-filed keeps its tokens there.
@@ -69,7 +73,7 @@ const RESERVED = new Set([
  * 29 Oct 2026. (A site's BRC-147 read of '1sat' is served by the background behind the collectibles grant, not here:
  * see the header.)
  */
-const SITE_INSERTABLE = new Set(['1sat', DEPOSIT_BASKET]);
+const SITE_INSERTABLE = new Set(['1sat', DEPOSIT_BASKET, ...OLD_NAMES]);
 
 /** Pure: may an outside originator insert outputs into this reserved basket? */
 export const siteMayInsertInto = (basket: unknown, usageType: unknown): boolean =>
@@ -100,8 +104,8 @@ export const OWN_COIN_REFUSAL = "A site can't spend your wallet's own coins, ord
 
 /** Baskets whose coins a site's createAction may never name: all reserved ones but the tokens (sold via siteTokens). */
 const SITE_SELLABLE = new Set(['bsv21', 'p 1sat bsv21']);
-/** Old basket names an account may still hold coins under. Not reserved by name; their coins still can't be named. */
-const LEGACY_COIN_BASKETS = ['ordinals', 'p 1sat ordinals', 'p 1sat opns', 'p 1sat lock', 'bsv20'];
+/** Other old basket names an account may still hold coins under. Not reserved by name; their coins still can't be named. */
+const LEGACY_COIN_BASKETS = ['p 1sat ordinals', 'p 1sat opns', 'p 1sat lock'];
 type ListFn = (a: unknown, o?: string) => Promise<{ outputs?: { outpoint?: string }[]; totalOutputs?: number }>;
 
 /** Canonical outpoints of the wallet's own coins in reserved baskets. null when a listing failed or holds a row it can't read (refuse: can't tell). */
@@ -174,6 +178,10 @@ export const basketDisplayName = (basket: unknown): string =>
   typeof basket !== 'string' || !basket.trim() || isSpecOpBasket(basket) || /^[0-9a-f]{32,}$/i.test(basket.trim())
     ? 'Unknown basket'
     : basket;
+
+/** What a site's Disconnect leaves: the person's own records about the site (a block, "don't ask again"). */
+export const keptOnDisconnect = (basket: string): boolean =>
+  basket === BLOCK_SITE_BASKET || basket === TRUST_SITE_BASKET;
 
 type BasketGrantStore = {
   listGrants(filter?: { type?: 'basket' }): Promise<{ key: { type: string; originator: string; basket?: string } }[]>;

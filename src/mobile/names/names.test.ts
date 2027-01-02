@@ -339,6 +339,23 @@ describe('bare names inside bWallet (our paymail first, then OpNS)', () => {
     expect(calls.some((u) => u.includes('opns'))).toBe(false);
   });
 
+  test('our own host offering an address the wallet can’t check, in place of the usual one, is not paid', async () => {
+    const caps = (pd: boolean) => ({
+      capabilities: {
+        pki: 'https://pay.bwallet.space/api/paymail/id/{alias}@{domain.tld}',
+        ...(pd ? { paymentDestination: 'https://pay.bwallet.space/api/paymail/pd/{alias}@{domain.tld}' } : {}),
+      },
+    });
+    const { f, calls } = mock({
+      ...OURS,
+      'https://pay.bwallet.space/.well-known/bsvalias': caps(true),
+      'https://pay.bwallet.space/api/paymail/id/satchmo@bwallet.space': { pubkey: '02aa' },
+      'https://pay.bwallet.space/api/paymail/pd/satchmo@bwallet.space': { output: `76a914${'11'.repeat(20)}88ac` },
+    });
+    await expect(resolveRecipient(f, parseRecipient('satchmo@bwallet.space'), 'bwallet.space')).rejects.toThrow();
+    expect(calls.some((u) => u.includes('/pd/'))).toBe(false);
+  });
+
   test('$handles, full paymails and addresses are not rewritten', () => {
     expect(parseRecipient('$alice').kind).toBe('handle');
     expect(parseRecipient('alice@other.com').kind).toBe('paymail');

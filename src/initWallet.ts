@@ -1,3 +1,5 @@
+import { oneSignaturePerCoin } from './services/moduleSignatures';
+import { recordFromKeys } from './services/accountRecord';
 import { keepMetadataKey } from './services/metadataKey';
 import { missingLogKV, repairNullTxids, type NullTxidRepairReport } from './services/nullTxidRepair';
 import { sweepPlainDeposits } from './services/depositSweep';
@@ -65,6 +67,8 @@ import {
   type BackupBeforeSend,
   type DeviceSyncResult,
 } from './services/deviceSync';
+import { planGoesIn } from './services/plansOnPage';
+import { buriedLookup, neverGoes } from './services/neverGoes';
 import {
   createChangeWriteAhead,
   onBroadcast,
@@ -101,6 +105,8 @@ import {
   guardRevokedSites,
   type RevokeGuard,
 } from './services/revokeGeneration';
+import { endListAccess, revokeWaiting } from './services/revokeLater';
+import { revokeOnChainGrantsFor } from './services/onChainGrants';
 import { guardAccountAsks, type AccountAsks } from './services/forAccount';
 import { guardPagePayments, type PagePayments } from './services/pageAccount';
 import { readSiteBlock } from './services/siteBlockGate';
@@ -130,7 +136,6 @@ import {
   installInboundSyncGuard,
   registerInboundVerifier,
   admitPending,
-  coinCheckProgress,
   requeueHeldCoins,
   requeueHeldTokenCoins,
   walletOwnership,
@@ -173,6 +178,7 @@ import {
 } from './services/fullPass';
 import { afterPull, recordedPullOkAt } from './services/pullIntegrity';
 import { createPullRecord, createSyncHealth, registerSyncHealth, type SyncHealth } from './services/syncHealth';
+import { aboutToPay } from './services/aboutToPay';
 import { ownPayments } from './services/ownPayments';
 import { retryOnceOnIdbAbort } from './services/idbAbortRetry';
 import { createInFlight, makeBackupPush, type InFlight } from './services/pushView';
@@ -215,10 +221,10 @@ import { createAssetPermissionModules } from '@1sat/permission-module';
 import { Beef, Transaction, type WalletInterface, type WalletProtocol } from '@bsv/sdk';
 import { rescueStuckOutputs, type DepositDerivation } from './services/receiveRescue';
 import { ChromeStorageService } from './services/ChromeStorage.service';
-import { MESSAGEBOX_URL } from './utils/constants';
+import { DEFAULT_ACCOUNT, MESSAGEBOX_URL } from './utils/constants';
 import type { Account, StorageConfig } from './services/types/chromeStorage.types';
 import { decrypt } from './utils/crypto';
-import type { Keys } from './utils/keys';
+import { getKeys, type Keys } from './utils/keys';
 import { initSyncContext, type SyncContext } from './initSyncContext';
 import { refileLegacyBaskets } from './services/legacyBaskets';
 import { installLegacySigner, legacyOrdKey, legacyPayKey, syncLegacyOrd } from './services/legacyOrd';
@@ -257,10 +263,20 @@ import {
   type HeldStore,
   type OutpointState,
 } from './services/heldOutpoints';
+import { askAboutUnsure, coinCheckProgress, coinCheckState } from './services/balanceCheck';
+import { BALANCE_SWITCHES } from './services/balanceSwitches';
 import { balanceSplit, type BalanceSplit } from './services/depositBalance';
+import { sameCoin, sameCoinSats, type SameCoinStore } from './services/sameCoin';
 import { internalizeBackoff } from './services/internalizeBackoff';
 import { fixUtxoStatus, utxoStatusFromTxo } from './services/utxoStatus';
-import { restorePaymailHistory, type PaymailRestoreReport } from './mobile/names/paymail';
+import {
+  lookupPaymailState,
+  paymailInboxTxids,
+  restorePaymailHistory,
+  type PaymailRestoreReport,
+} from './mobile/names/paymail';
+import { wordsAnswer, type WordsAnswerData } from './services/wordsAnswer';
+import { readStamp, readWordsFacts } from './services/wordsCheckWiring';
 import { makeRecoverDeps, runRecoverOnce } from './services/recoverFailedWiring';
 import { makeMissingCoinsDeps } from './services/findMissingCoinsWiring';
 import type { WalletHealDeps } from './services/walletHeal';
@@ -276,10 +292,12 @@ import { recoverPaymentByTxid, type TxidRecoverReport } from './services/recover
 import { makePostageReconcileWiring, makeTxidRecoverDeps, sweepCandidateTxids } from './services/recoverByTxidWiring';
 import {
   recoverSeedChange,
+  wocAddressHistory,
   registerWalletOriginator,
   wocChainLookups,
   type SeedChangeReport,
 } from './services/seedChange';
+import { changeSearchStore } from './services/changeSearchStore';
 import { makeSeedChangeDeps, seedChangeKV } from './services/seedChangeWiring';
 import { reconcilePostage, wocIsMined, type PostageReconcileReport } from './services/postageReconcile';
 import { runUnsentExpiry, storageKV, type ExpiryReport } from './services/unsentExpiry';
@@ -441,8 +459,12 @@ export interface AccountContext {
    * other device, the last device-sync pull. Reads only.
    */
   balanceTruth: () => Promise<BalanceTruth>;
-  /** How many of the wallet's own coins are checked, while any are not (services/inboundSync.ts coinCheckProgress). */
+  /** How many of the wallet's own coins are checked, while any are not (services/balanceCheck.ts coinCheckProgress). */
   coinCheck: () => ReturnType<typeof coinCheckProgress>;
+  /** What the 12 words would find again, and what couldn't be looked at (services/wordsAnswer.ts). Reads only. */
+  wordsCheck: () => Promise<WordsAnswerData>;
+  /** Has anything of this account changed since an answer was kept (services/wordsCheckWiring.ts recordsStamp)? */
+  wordsStamp: (identityKey: string) => Promise<string | undefined>;
   /**
    * Instant receive (services/receiveWatch.ts): the UI in front (APP_FOREGROUND) watches the receive addresses every
    * ~3 s; APP_BACKGROUND stops it.
@@ -501,7 +523,10 @@ export interface AccountContext {
    * Settings › Troubleshooting › Recover change from my 12 words: walk the chain from every coin and seed address this
    * wallet knows, and add the deterministic change it finds (services/seedChange.ts). Read only on chain; resumable.
    */
-  recoverSeedChange: (progress?: (step: string) => void, options?: { fresh?: boolean }) => Promise<SeedChangeReport>;
+  recoverSeedChange: (
+    progress?: (step: string) => void,
+    options?: { fresh?: boolean; freshAnyway?: boolean; restartFor?: number; stop?: () => boolean },
+  ) => Promise<SeedChangeReport>;
   /** Settings › Storage › Find missing coins: read-only scan of every store (services/findMissingCoins.ts). */
   findMissingCoins: () => Promise<ScanReport>;
   /** Add back coins a scan found (after the user confirmed). Never broadcasts. */
@@ -1062,6 +1087,7 @@ export const initWallet = async (
    * (fix 7, 13 Nov 2026: the extension's 2a5d3e03:0 stayed not spendable while the phone's copy was spendable). The
    * chain then decides them like any backup coin. The time is kept across service-worker restarts; no store: every run.
    */
+  const coinCheckKv = { get: (k: string) => chrome.storage.local.get(k) as Promise<Record<string, unknown>> };
   const HELD_TOKENS_EVERY_MS = 6 * 3_600_000;
   const requeueHeldTokensIfDue = async (device: AdmitStore, identityKey: string) => {
     const key = `bwxHeldTokenRecheckAt:${identityKey}`;
@@ -1081,7 +1107,7 @@ export const initWallet = async (
   };
   /** Every other coin held back with no spend recorded, as often: what a restore before this passed over. */
   const requeueHeldCoinsIfDue = async (device: AdmitStore, identityKey: string) => {
-    const key = `bwxHeldCoinRecheckAt:${identityKey}`;
+    const key = `bwxHeldCoinRecheckAt2:${identityKey}`; // 2: at the first open with the version that files them again
     try {
       const got = await chrome.storage.local.get([key, AUTO_RESYNC_KEY]);
       if (Date.now() - Number(got[key] ?? 0) < HELD_TOKENS_EVERY_MS) return;
@@ -1107,6 +1133,11 @@ export const initWallet = async (
         return undefined;
       },
     );
+    // What that list doesn't ask about, and the balance still can't answer for (notes only, no coin changed).
+    if (!admitClosed)
+      await coinCheckState(coinCheckKv, identityKey)
+        .then(({ cleared }) => askAboutUnsure(device, identityKey, stopBackupCheck.verifier, { cleared }))
+        .catch((e: unknown) => console.warn('[balance] coins still being checked not asked about:', e));
     if (r) options?.onAdmitReport?.(r);
     // Anything left waits for its next try: run again then, never "only at the next unlock" (D2).
     if (r?.nextAt !== undefined) admitIn(r.nextAt - Date.now());
@@ -1115,6 +1146,7 @@ export const initWallet = async (
   // Any merge that left something for the chain (the boot merge, F-C, the Monitor's backup sync): soon after it.
   // Another device's payment is given up on only when every source says "not found" (services/inboundSync.ts).
   stopBackupCheck.verifier.knownAnywhere = (txid) => knownToAny(txid);
+  stopBackupCheck.verifier.buried = buriedLookup();
   stopBackupCheck.verifier.onQueued = () => admitIn(2_000);
   stopBackupCheck.verifier.onQueued(); // and once at open, for anything left from before
   // Once per account: coins that payments already here spend, still counted from before a sync marked them
@@ -1320,6 +1352,8 @@ export const initWallet = async (
       return r;
     },
     yieldTo: ownPayments,
+    leftFor: planGoesIn,
+    aboutToPay: () => aboutToPay.now(),
     busy: chainActive,
     log: (...a) => console.warn(...a),
     // The balance card's sync line: the pull writes its own part (recordPullOk / recordPullFailed), this the push's.
@@ -1520,6 +1554,15 @@ export const initWallet = async (
     legacyOrdKey(keys.ordWif, account?.addresses?.ordAddress),
     legacyPayKey(keys.walletWif, account?.addresses?.bsvAddress),
   ]);
+  // The legacy ord address (paymail ordinals go there) and legacy pay address: each key signs under its own
+  // wallet-only protocol, so the NFTs, names, tokens and BSV the sync takes in from them spend like any other
+  // (services/legacyOrd.ts). No key for an address (passkey/seedless): that address is skipped. Installed before the
+  // pause below, so the pause covers these signatures too.
+  const legacyOrdAddress = account?.addresses?.ordAddress;
+  const ordKey = legacyOrdKey(keys.ordWif, legacyOrdAddress);
+  const legacyPayAddress = account?.addresses?.bsvAddress;
+  const payKey = legacyPayKey(keys.walletWif, legacyPayAddress);
+  if (ordKey || payKey) installLegacySigner(baseWallet, { ord: ordKey, pay: payKey });
   // Every payment ends here: our screens and dApps through the permissions manager, send-all and background jobs
   // directly. The `spending` kill switch pauses createAction/signAction on it (mobile/config/killSwitch.ts).
   guardSpending(baseWallet);
@@ -1547,14 +1590,6 @@ export const initWallet = async (
   // The wallet's own calls (its pages, via the admin originator) may name inputs and still get change the 12 words can
   // find (sweeps); a site naming inputs gets random change, so it can't replay old inputs as an oracle (services/seedChange.ts).
   registerWalletOriginator(ADMIN_ORIGINATOR);
-  // The legacy ord address (paymail ordinals go there) and legacy pay address: each key signs under its own
-  // wallet-only protocol, so the NFTs, names, tokens and BSV the sync takes in from them spend like any other
-  // (services/legacyOrd.ts). No key for an address (passkey/seedless): that address is skipped.
-  const legacyOrdAddress = account?.addresses?.ordAddress;
-  const ordKey = legacyOrdKey(keys.ordWif, legacyOrdAddress);
-  const legacyPayAddress = account?.addresses?.bsvAddress;
-  const payKey = legacyPayKey(keys.walletWif, legacyPayAddress);
-  if (ordKey || payKey) installLegacySigner(baseWallet, { ord: ordKey, pay: payKey });
   // A refusal is checked against the chain before the toolbox fails the tx and frees its inputs (refusalRecheck.ts).
   if (!recheckRefusals(toolboxServices)) console.warn('[initWallet] broadcast refusals are not chain-checked');
   // Resumed Store payments marked "may be out" survive a service-worker restart (06c M1).
@@ -1635,16 +1670,20 @@ export const initWallet = async (
   //    internal apply crypto so createSignature does not re-prompt.
   //    A purchase sheet is told which outpoints it really buys (services/boughtItem.ts).
   const purchases = purchaseTracker();
+  //    Each coin of an approved action is signed for once (services/moduleSignatures.ts).
   const assetModules = purchases.wrap(
-    createAssetPermissionModules({
-      wallet: baseWallet,
-      promptHandler: (request) => showOneSatPrompt(purchases.attach(request)),
-      adminOriginator: ADMIN_ORIGINATOR,
-      // Reuse the same permission store the LocalWalletPermissionsManager
-      // uses, so basket grants persisted via the grouped-permission popup
-      // are picked up by the module's basket-access checks (and vice versa).
-      permissionStore,
-    }),
+    oneSignaturePerCoin(
+      createAssetPermissionModules({
+        wallet: baseWallet,
+        promptHandler: (request) => showOneSatPrompt(purchases.attach(request)),
+        adminOriginator: ADMIN_ORIGINATOR,
+        // Reuse the same permission store the LocalWalletPermissionsManager
+        // uses, so basket grants persisted via the grouped-permission popup
+        // are picked up by the module's basket-access checks (and vice versa).
+        permissionStore,
+      }),
+      { adminOriginator: ADMIN_ORIGINATOR },
+    ),
   );
   // The one permissions manager every site call goes through. A "p <scheme>" label or basket hands a site's action to
   // the asset modules above, which finish it on the base wallet; the action now passes the wallet's spend gate first,
@@ -1858,6 +1897,19 @@ export const initWallet = async (
   // Upgrade migration, once per account (b-Aware 13 Nov 2026): grants that let a site make signatures anyone can
   // check (level-1 keys, level-2 'anyone'), given by a pre-ticked line or a manifest before the fix, are removed;
   // the site asks again (services/sharedKeySigning.ts revokeSharedKeyGrants).
+  // What a site lost while this account wasn't open (services/revokeLater.ts). Lists first, before any site is answered.
+  const later = {
+    get: (k: string) => chrome.storage.local.get(k),
+    set: (items: Record<string, unknown>) => chrome.storage.local.set(items),
+  };
+  if (accountId) {
+    await revokeWaiting(later, accountId, 'lists', (site) => endListAccess(permissionStore, site)).catch((e: unknown) =>
+      console.warn('[initWallet] waiting list revocations failed (retried next unlock):', e),
+    );
+    void revokeWaiting(later, accountId, 'chain', (site) => revokeOnChainGrantsFor(wallet, site)).catch((e: unknown) =>
+      console.warn('[initWallet] waiting on-chain revocations failed (retried next unlock):', e),
+    );
+  }
   await revokeSharedKeyGrantsOnce(
     permissionStore,
     ADMIN_ORIGINATOR,
@@ -1926,18 +1978,12 @@ export const initWallet = async (
     maxKeyIndex,
   });
 
-  // 5b. Persist the primary address so other accounts can display it in the UI.
-  // Only set it if the account doesn't already have one — preserve the user's
-  // selection from the receive screen across lock/unlock and account switches.
-  if (!account?.primaryAddress) {
-    const primaryAddress = syncContext.addressManager.getPrimaryAddress();
-    if (primaryAddress) {
-      const identityAddress = keys.identityAddress;
-      chromeStorageService.updateNested('accounts', {
-        [identityAddress]: { primaryAddress } as unknown as Account,
-      });
-    }
-  }
+  // 5b. Persist the primary address so other accounts can display it in the UI. The user's selection from the receive
+  // screen is kept, as long as this wallet has that address; the account's other addresses come from its keys.
+  const primary = syncContext.addressManager.getPrimaryAddress();
+  const own = [primary, ...syncContext.addressManager.getAddresses()].filter((a): a is string => !!a);
+  const record = recordFromKeys(account, keys, own);
+  if (record) void chromeStorageService.updateNested('accounts', { [keys.identityAddress]: record as Account });
 
   // 6. Run address sync via syncAddresses action (fire-and-forget)
   const actionCtx = createActionContext(adminWallet, { chain, services: syncContext.services });
@@ -2776,6 +2822,13 @@ export const initWallet = async (
         }),
       ),
     knownOnChain: (txid) => knownOnChain(txid),
+    neverGoes: (txid) =>
+      neverGoes(txid, {
+        raw: localRawTx,
+        lookups: chainLookups(),
+        spent: (op) => stopBackupCheck.verifier.spent(op),
+        buried: buriedLookup(),
+      }),
     cancel: (q, by) => storage.runAsStorageProvider((sp) => cancelQueued(sp, q, by, queueForAdmission)),
     endCancels: (after, now) =>
       endLocalCancels({
@@ -2822,17 +2875,29 @@ export const initWallet = async (
   };
 
   // Settings › Troubleshooting › Recover change from my 12 words (services/seedChange.ts).
-  const recoverSeedChangeImpl = (progress?: (step: string) => void, options?: { fresh?: boolean }) =>
+  const recoverSeedChangeImpl = (
+    progress?: (step: string) => void,
+    options?: { fresh?: boolean; freshAnyway?: boolean; restartFor?: number; stop?: () => boolean },
+  ) =>
     recoverSeedChange(
       makeSeedChangeDeps({
         progress,
         fresh: options?.fresh,
+        freshAnyway: options?.freshAnyway,
+        stop: options?.stop,
+        restartFor: options?.restartFor,
+        backupsConfigured: () => configuredBackups?.length ?? 0,
+        saveSoon: () => deviceSync.changed(),
+        idle: () => ownPayments.idle(),
         storage,
         wallet: baseWallet as never,
         services: toolboxServices as never,
         // Addresses the seed makes: identity, legacy pay and ordinals, and the deposit addresses handed out.
         seedAddresses: () => {
-          const a = chromeStorageService.getCurrentAccountObject().account?.addresses;
+          // This wallet's own account: another may have been opened since the run began.
+          const a = chromeStorageService
+            .getAllAccounts()
+            .find((x) => x.pubKeys?.identityPubKey === baseWallet.keyDeriver.identityKey)?.addresses;
           return [
             a?.identityAddress,
             a?.bsvAddress,
@@ -2944,10 +3009,51 @@ export const initWallet = async (
     addressSyncBusy: addressSync.busy,
     sweepDeposits: () => sweepPlainDeposits(actionCtx),
     creditArriving: () => runReceiveGuard(),
-    balanceSplit: () => balanceSplit(baseWallet, { accountedFor, spenderCarries: carriesVia(deviceReads) }),
+    balanceSplit: () =>
+      balanceSplit(baseWallet, {
+        accountedFor,
+        spenderCarries: carriesVia(deviceReads),
+        notMoney: async () => {
+          const r = await deviceReads();
+          return r ? sameCoinSats(r.store as unknown as SameCoinStore, r.userId) : 0;
+        },
+      }),
+    wordsStamp: (identityKey) => readStamp(storage as never, identityKey),
+    wordsCheck: async () => {
+      const made = keys.mnemonic ? getKeys(keys.mnemonic) : undefined;
+      const same = !!made && made.identityAddress === keys.identityAddress;
+      const own = (protocolID: [0 | 1 | 2, string], keyID: string) =>
+        baseWallet.keyDeriver.derivePublicKey(protocolID, keyID, 'self', true).toAddress();
+      return wordsAnswer({
+        facts: async () =>
+          readWordsFacts({
+            storage: storage as never,
+            keyDeriver: baseWallet.keyDeriver,
+            fromWords: same,
+            legacy: same ? { pay: made.walletAddress, ord: made.ordAddress } : {},
+            restoreRemotes: DEFAULT_ACCOUNT.storageConfig.remotes,
+            deep: { fetch: (u) => fetch(u), tracker: (await toolboxServices.getChainTracker()) as never },
+            log: (m) => console.log(m),
+          }),
+        waiting: async () => {
+          const named = await lookupPaymailState((u, i) => fetch(u, i), baseWallet.keyDeriver.identityKey);
+          if (named.state === 'none') return 0;
+          if (named.state === 'unknown') throw new Error('the name server didn’t answer');
+          return (await paymailInboxTxids((u, i) => fetch(u, i), baseWallet)).txids.length;
+        },
+        // The first beacon of a private deal and of an inheritance plan (reservedProtocolList.ts has both).
+        dealAddresses: [own([2, 'bwx deal beacon'], '0'), own([1, 'btrust'], 'owner')],
+        history: wocAddressHistory(),
+      });
+    },
     coinCheck: async () => {
       const device = deviceStore();
-      return device ? coinCheckProgress(device, (await storage.getAuth()).identityKey) : undefined;
+      if (!device || !BALANCE_SWITCHES.sayNotFinal) return undefined;
+      const { identityKey } = await storage.getAuth();
+      return coinCheckProgress(device, identityKey, {
+        ...(await coinCheckState(coinCheckKv, identityKey)),
+        backup: storage.isActiveStorageProvider() && (configuredBackups?.length ?? 0) > 0,
+      });
     },
     balanceTruth: async () => {
       const now = Date.now();
@@ -2957,7 +3063,9 @@ export const initWallet = async (
       const arriving = arrivingOutputs();
       const arrivingOutpoints = arriving.map((o) => o.outpoint);
       // Each part on its own: one that can't be read shows nothing, never hides the others.
-      const held = store && r ? await heldPayments(store, r.userId, now, arrivingOutpoints).catch(() => []) : [];
+      const twice =
+        store && r ? await sameCoin(store as unknown as SameCoinStore, r.userId).catch(() => undefined) : undefined;
+      const held = store && r ? await heldPayments(store, r.userId, now, arrivingOutpoints, twice).catch(() => []) : [];
       let arrivingSats = 0;
       const device = deviceStore();
       if (store && r && device) {
@@ -2975,8 +3083,12 @@ export const initWallet = async (
       const key = DEVICE_SYNC_KEY(keys.identityAddress);
       const got: Record<string, unknown> = await chrome.storage.local.get(key).catch(() => ({}));
       const sync = (got[key] ?? null) as DeviceSyncHealth | null;
+      const changeSearch = await changeSearchStore(baseWallet.keyDeriver.identityKey)
+        .load()
+        .catch(() => null);
       return {
         held,
+        changeSearch,
         arrivingSats,
         syncApplies: storage.isActiveStorageProvider() && (configuredBackups?.length ?? 0) > 0,
         sync,

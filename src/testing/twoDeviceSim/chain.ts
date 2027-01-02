@@ -76,6 +76,8 @@ export class FakeChain {
   /** Locking scripts (hex) that are NOT the wallet's: recipients of sends, the Store. */
   readonly external = new Set<string>();
   readonly faults: Record<Source, FaultKind[]> = { woc: [], arc: [], oneSat: [], txo: [], broadcast: [], backup: [] };
+  /** Payments ARC keeps its own record of, whatever the network has: its status by txid (a refusal, say). */
+  readonly arcKeeps = new Map<string, string>();
   readonly calls: Record<Source, number> = { woc: 0, arc: 0, oneSat: 0, txo: 0, broadcast: 0, backup: 0 };
   readonly faultsHit: Record<Source, number> = { woc: 0, arc: 0, oneSat: 0, txo: 0, broadcast: 0, backup: 0 };
   /** URLs nobody mocked (a code path the harness doesn't cover yet). */
@@ -149,10 +151,11 @@ export class FakeChain {
     this.txs.delete(txid);
   }
 
-  /** Mine everything in the mempool into the next block (one block per call). */
-  mine() {
+  /** Mine everything in the mempool into the next block (one block per call). `more`: that many empty ones on top. */
+  mine(more = 0) {
     this.height++;
     for (const t of this.txs.values()) if (t.block === undefined) t.block = this.height;
+    this.height += more;
   }
 
   /** A merkle path for a mined tx (single-tx block: the root is the txid; the chain tracker accepts every root). */
@@ -204,6 +207,8 @@ export class FakeChain {
     }
     if (f) return new Response('', { status: Number(f) });
     if (post) return this.arcPost(init?.body);
+    const kept = source === 'arc' && this.arcKeeps.get(url.split('/').at(-1)!);
+    if (kept) return Response.json({ txid: url.split('/').at(-1), txStatus: kept });
     if (source === 'woc' && /\/utxos\/spent$/.test(url)) return this.spentMany(init?.body);
     return this.answer(source, url);
   }) as typeof fetch;

@@ -29,6 +29,7 @@ import * as bip39 from 'bip39';
  *
  * Known limits (CTO, 22 Nov 2026: after round 5, a way of writing a phrase that is not a common English one is
  * recorded here, not fixed in another round):
+ *  - Words of a phrase written with nothing between them are found when the run is the whole phrase and nothing else.
  *  - Chinese or Japanese words written with no space between them, and fragments of 10 words or fewer, are not blocked
  *    (owner's decision).
  *  - A phrase split across two or more messages is out of scope (owner's decision).
@@ -161,7 +162,14 @@ const fold = (w: string) => w.normalize('NFKD').toLowerCase();
 const bare = (w: string) => w.replace(/\p{M}/gu, '');
 const LATIN = /^[\p{Script=Latin}\p{M}]+$/u;
 
-type Wordlist = { words: string[]; latin: boolean; lookup: Map<string, string>; index: Map<string, number> };
+type Wordlist = {
+  words: string[];
+  latin: boolean;
+  lookup: Map<string, string>;
+  index: Map<string, number>;
+  /** Only in a list's short reading: the first four letters of a word, where only one word starts with them. */
+  stubs?: Map<string, string>;
+};
 
 /** Every distinct wordlist bip39 ships (it lists English and Japanese twice, as EN and JA). */
 const LISTS: Wordlist[] = Array.from(new Set(Object.values(bip39.wordlists))).map((words) => {
@@ -171,6 +179,28 @@ const LISTS: Wordlist[] = Array.from(new Set(Object.values(bip39.wordlists))).ma
   // A Latin-script phrase is often typed without its accents; the Spanish and French lists are unique without them.
   if (latin) for (const w of words) if (!lookup.has(bare(fold(w)))) lookup.set(bare(fold(w)), w);
   return { words, latin, lookup, index: new Map(words.map((w, i) => [w, i])) };
+});
+/**
+ * The first four letters tell most words of a list apart, and steel backups and many people write only those ("aban abil
+ * able abou"), or the first five or more. Each Latin-script list is read a second time with them taken as words; at
+ * least MIN_STUBS, and a third, of a match must be such beginnings, or it is ordinary text.
+ */
+const STUB = 4;
+const MIN_STUBS = 3;
+const SHORT_LISTS: Wordlist[] = LISTS.filter((l) => l.latin).map((l) => {
+  const stubs = new Map<string, string>();
+  const shared = new Set<string>();
+  for (const w of l.words) {
+    const plain = bare(fold(w));
+    for (let n = STUB; n < plain.length; n++) {
+      const s = plain.slice(0, n);
+      if (l.lookup.has(s)) continue;
+      if (stubs.has(s)) shared.add(s);
+      stubs.set(s, w);
+    }
+  }
+  for (const s of shared) stubs.delete(s);
+  return { ...l, stubs };
 });
 /** A word of any list, accents typed or not. */
 const anyListWord = (w: string): boolean => {
@@ -195,6 +225,8 @@ type Token = {
   label?: boolean;
   slot?: boolean;
   numbered?: boolean;
+  /** Only the first letters of `word`. */
+  stub?: boolean;
 };
 
 /**
@@ -313,11 +345,13 @@ const classify = (raw: Raw[], list: Wordlist, slots: boolean[], numbers: boolean
       numbered = true;
       return { start: r.start, end: r.end, kind: 'noise', form };
     }
-    const word = list.lookup.get(form) ?? (list.latin && LATIN.test(form) ? list.lookup.get(bare(form)) : undefined);
+    const full = list.lookup.get(form) ?? (list.latin && LATIN.test(form) ? list.lookup.get(bare(form)) : undefined);
+    const word = full ?? list.stubs?.get(bare(form));
+    const stub = !full && !!word;
     // A word with numbering straight after it is a label even after ":" ("Restore failed: word one is …").
     const next = raw[i + 1];
     const slot = slots[i] && !(next && (next.digits || SPELLED_VALUE.has(fold(next.text))));
-    const t: Token = { start: r.start, end: r.end, kind: word ? 'bip' : 'other', form, word, slot, numbered };
+    const t: Token = { start: r.start, end: r.end, kind: word ? 'bip' : 'other', form, word, slot, numbered, stub };
     numbered = false;
     return t;
   });
@@ -583,23 +617,56 @@ const wholeLineSpans = (words: Token[], text: string): Array<[number, number]> =
   return out;
 };
 
+/** Fewest and most letters a phrase written with nothing between its words can have: 12 of three, 24 of eight or so. */
+const RUN_LETTERS = [36, 260] as const;
+const LONGEST_WORD = 12;
+/**
+ * One run of letters that is a whole phrase with nothing between its words ("abandonabilityable…", or the first four
+ * letters of each): it must split, end to end, into exactly 12/15/18/21/24 words of one list.
+ */
+const isRunTogether = (run: string): boolean => {
+  const s = bare(fold(run));
+  if (s.length < RUN_LETTERS[0] || s.length > RUN_LETTERS[1]) return false;
+  const wanted = PHRASE_LENGTHS.reduce((m, n) => m | (1 << n), 0);
+  const most = (1 << (PHRASE_LENGTHS[PHRASE_LENGTHS.length - 1] + 1)) - 1;
+  return SHORT_LISTS.some((l) => {
+    // ways[i]: bit n is set when the first i letters are n words.
+    const ways = new Array<number>(s.length + 1).fill(0);
+    ways[0] = 1;
+    for (let i = 0; i < s.length; i++) {
+      if (!ways[i]) continue;
+      for (let n = 3; n <= LONGEST_WORD && i + n <= s.length; n++) {
+        const w = s.slice(i, i + n);
+        if (l.lookup.has(w) || (n === STUB && l.stubs!.has(w))) ways[i + n] |= (ways[i] << 1) & most;
+      }
+    }
+    return (ways[s.length] & wanted) !== 0;
+  });
+};
+
 /** Character ranges [start, end) of every recovery phrase found, including its numbering. */
 export const findPhraseSpans = (text: string): Array<[number, number]> => {
   text = String(text ?? '');
   const raw = rawTokens(text);
-  const found: Array<[number, number]> = [];
+  const found: Array<[number, number]> = raw
+    .filter((r) => !r.digits && isRunTogether(r.text))
+    .map((r) => [r.start, r.end]);
   const slots = phraseSlots(raw, text);
   const readings: Array<boolean[] | null> = [null];
   for (const inSlot of [false, true]) {
     const numbers = countingNumbers(raw, text, slots, inSlot);
     if (numbers) readings.push(numbers);
   }
-  for (const list of LISTS)
+  for (const list of [...LISTS, ...SHORT_LISTS])
     for (const numbers of readings) {
       const all = classify(raw, list, slots, numbers);
       let hits = 0;
-      for (const t of all) if (t.kind === 'bip') hits++;
-      if (hits < MIN_HITS) {
+      let stubs = 0;
+      for (const t of all) {
+        if (t.kind === 'bip') hits++;
+        if (t.stub) stubs++;
+      }
+      if (hits < MIN_HITS || (list.stubs && stubs < MIN_STUBS)) {
         if (numbers === null) break; // the numbered readings have no more list words than the first
         continue;
       }
@@ -609,6 +676,10 @@ export const findPhraseSpans = (text: string): Array<[number, number]> => {
       // Without this it gave ordinary text with a few numbers in it ("one step", "ten years") a second checksum try.
       const lines = wholeLineSpans(toks, text).filter((span) => !numbers || numberedGaps(toks, span) >= FILL_WORDS - 1);
       for (const [a, b] of [...spansInList(toks, list, numbers !== null), ...lines]) {
+        if (list.stubs) {
+          const found = toks.slice(a, b + 1).filter((t) => t.kind === 'bip');
+          if (found.filter((t) => t.stub).length < Math.max(MIN_STUBS, found.length / 3)) continue;
+        }
         // Take in the numbering just before the first word ("1." on its own) as well.
         let first = words[a].i;
         while (first > 0 && all[first - 1].kind === 'noise') first--;
@@ -644,4 +715,32 @@ export const hidePhrases = (text: string, mask = '[recovery words hidden]'): str
     at = b;
   }
   return out + src.slice(at);
+};
+
+/**
+ * The start of a phrase, before there is enough of it for findPhraseSpans: `run` is asked about each unbroken row of one
+ * list's words. Numbers between them, and the "is" in "word 2 is …", don't break a row; written Chinese is taken a
+ * character at a time. A word cut to its first four letters (`cut`, English only) is often a word of its own.
+ */
+export const anyWordRow = (text: string, run: (row: readonly { word: string; cut: boolean }[]) => boolean): boolean => {
+  const raw = rawTokens(text).flatMap((t) =>
+    !t.digits && t.text.length > 1 && /^\p{Script=Han}+$/u.test(t.text)
+      ? [...t.text].map((c) => ({ ...t, text: c }))
+      : [t],
+  );
+  return LISTS.some((list) => {
+    const stubs = SHORT_LISTS.find((l) => l.words === list.words && l.words === bip39.wordlists.english)?.stubs;
+    let row: { word: string; cut: boolean }[] = [];
+    for (const [i, t] of raw.entries()) {
+      if (t.digits) continue;
+      const f = fold(t.text);
+      const whole = list.lookup.get(f) ?? (list.latin ? list.lookup.get(bare(f)) : undefined);
+      const word = whole ?? (bare(f).length === STUB ? stubs?.get(bare(f)) : undefined);
+      if (word) {
+        row = [...row.slice(-40), { word, cut: !whole }];
+        if (run(row)) return true;
+      } else if (!(/^(?:is|was|the|a)$/.test(f) && (raw[i - 1]?.digits || raw[i + 1]?.digits))) row = [];
+    }
+    return false;
+  });
 };

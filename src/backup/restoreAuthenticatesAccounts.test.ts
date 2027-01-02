@@ -208,7 +208,7 @@ describe("a backup's storage server is kept only when it is ours (owner, 16 Dec 
       { [clean.id]: withStorage(clean.account, { activeRemote: OURS }) },
       clean.id,
     );
-    expect(plain.storageNote).toBeUndefined();
+    expect(plain.storageNote).toBe(WalletBackupService.OLD_BACKUP_NOTE); // only that the format is old
   });
 });
 

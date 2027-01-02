@@ -8,7 +8,7 @@ import { LockingScript, P2PKH, PrivateKey, type Script } from '@bsv/sdk';
 import { BSV21 } from '@1sat/templates';
 import { DEPOSIT_BASKET } from '@1sat/types';
 import { createContext } from '@1sat/actions';
-import { storeWallet } from '../testing/storeWallet';
+import { runRecord, storeWallet } from '../testing/storeWallet';
 import { sweepPlainDeposits } from './depositSweep';
 
 async function setup() {
@@ -18,6 +18,9 @@ async function setup() {
     wallet: w.wallet,
     put: (sats: number, scriptAt?: (address: string) => Script, ci?: Record<string, unknown>, copies?: number) =>
       w.put(DEPOSIT_BASKET, sats, scriptAt, { ci, copies }),
+    /** `copies` equal coins after a Run record that counts `nfts` of them. */
+    putRun: (sats: number, nfts: number, copies = 1) =>
+      w.put(DEPOSIT_BASKET, sats, undefined, { copies, after: runRecord(nfts) }),
     /** The device no longer holds this coin's transaction. */
     loseTransaction: async (outpoint: string) => {
       const [txid] = outpoint.split('.');
@@ -60,6 +63,17 @@ describe('sweepPlainDeposits', () => {
     expect(w.inputs()).toEqual([coin]);
     expect((await w.left()).sort()).toEqual([tok, bigTok, nft].sort());
     expect(await w.sweep()).toEqual({ swept: 0 });
+  });
+
+  test('a Run NFT looks like a payment and is left alone, whatever its size; the payer’s change after it is money', async () => {
+    const w = await setup();
+    const small = await w.putRun(273, 1);
+    const big = await w.putRun(20_000, 1, 2);
+    const [txid] = big.split('.');
+    const coin = await w.put(50_000);
+    expect(await w.sweep()).toMatchObject({ swept: 2 });
+    expect(w.inputs().sort()).toEqual([`${txid}.2`, coin].sort());
+    expect((await w.left()).sort()).toEqual([small, big].sort());
   });
 
   test('a full page of coins it leaves alone does not hide a payment behind them', async () => {

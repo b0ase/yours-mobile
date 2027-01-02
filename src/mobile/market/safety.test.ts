@@ -216,3 +216,46 @@ describe('nested metadata (b-Aware report)', () => {
     expect(f.check({ map: wide }).blocked).toBe(false);
   });
 });
+
+describe('labels that are hidden in the metadata', () => {
+  const deep = (n: number, v: unknown): unknown => (n ? { a: deep(n - 1, v) } : v);
+  const flags = (m: unknown) => metadataFlagsAdult(m as Record<string, unknown>);
+  test('deep down, after a lot of padding, or JSON inside JSON', () => {
+    expect(flags(deep(20, { nsfw: true }))).toBe(true);
+    const padded: Record<string, unknown> = {};
+    for (let i = 0; i < 3000; i++) padded[`k${i}`] = 'ok';
+    expect(flags({ ...padded, last: { nsfw: true } })).toBe(true);
+    expect(flags({ a: JSON.stringify({ b: JSON.stringify({ c: JSON.stringify({ rating: 'adult' }) }) }) })).toBe(true);
+    expect(flags({ a: JSON.stringify(JSON.stringify({ nsfw: 1 })) })).toBe(true);
+    expect(flags({ a: `{"nsfw":true,"pad":"${'x'.repeat(50_000)}"}` })).toBe(true);
+  });
+  test('more than can be looked through counts as adult', () => {
+    expect(flags(deep(40, 'ok'))).toBe(true);
+    expect(flags({ list: Array.from({ length: 20_000 }, () => 'ok') })).toBe(true);
+    expect(flags(deep(25, 'ok'))).toBe(false);
+  });
+  test('padded or dressed-up labels and values', () => {
+    for (const m of [
+      { ' N-S_F.W ': ' TRUE ' },
+      { nѕfw: 'yes' },
+      { Content_Rating: 'Mature 17+' },
+      { 'age-rating': 'R-18' },
+      { attributes: [{ trait_type: 'Rating', value: 'Explicit' }] },
+      { attributes: [{ name: 'Is NSFW', value: 1 }] },
+    ])
+      expect([m, flags(m)]).toEqual([m, true]);
+    for (const m of [
+      { attributes: [{ trait_type: 'Rating', value: 'Everyone' }] },
+      { rating: 'PG', explicit: 'no', mature: 0 },
+      { name: 'Exit', value: 'x' },
+    ])
+      expect([m, flags(m)]).toEqual([m, false]);
+  });
+  test('look-alike letters from other alphabets, small capitals and letters in boxes', () => {
+    const f = new SafetyFilter(BUNDLED);
+    for (const t of ['pօrո', 'ᴘᴏʀɴ', 'ɴꜱꜰᴡ', 'hentaı', 'pɑwg pоrn', '🅝🅢🅕🅦', '🅽🆂🅵🆆', '🄽🅂🄵🅆', 'Ꮲorn', 'ｎｓｆｗ'])
+      expect([t, f.matchesText(t)]).toEqual([t, true]);
+    for (const t of ['Բարև ձեզ', 'Merhaba dünya ışık', 'Łódź', 'Smørrebrød', '🇬🇧 flag', 'ᏣᎳᎩ'])
+      expect([t, f.matchesText(t)]).toEqual([t, false]);
+  });
+});

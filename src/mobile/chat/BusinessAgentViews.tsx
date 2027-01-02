@@ -7,6 +7,7 @@
  *   - BusinessSheet: the host's "Set up your business agent" (paste a link → review the draft →
  *     publish) and the Orders list (refund = a normal send from the host's own wallet).
  */
+import { usePayments } from '../../hooks/usePayments';
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import type { RoomLook } from './roomLook';
 import { APP_NAME, BIZ_AGENT_ACCOUNT_ENABLED, MARKET_ENABLED } from '../storeBuild';
@@ -58,6 +59,8 @@ import {
   recordPaymentWithRetry,
   releasePayHold,
   refundCancel,
+  REFUND_IS_OUT,
+  refundOnChain,
   refundCheck,
   REFUND_MAYBE,
   REFUND_WAITING,
@@ -139,6 +142,7 @@ export const OrderCard = ({
   onChanged: () => void;
 }) => {
   const { apiContext } = useServiceContext();
+  const payOnce = usePayments(apiContext);
   const { addSnackbar } = useSnackbar();
   const [approve, setApprove] = useState<{ spec: PaySpec; paymail: string | null } | null>(null);
   const [busy, setBusy] = useState('');
@@ -187,47 +191,48 @@ export const OrderCard = ({
     return r;
   };
 
-  const pay = async () => {
-    if (!approve) return;
-    setBusy('Sending…');
-    setError('');
-    try {
-      // Hold the order on the server first, so another device of mine sees "on its way" and doesn't pay it again.
-      const attempt = newPayAttempt();
-      const hold = await holdForPay(client, ticker, info.orderId, attempt);
-      if (!hold.ok) throw new Error(hold.why);
-      sentLedger.begin(payKey);
-      const res = await sendBsv.execute(apiContext, { requests: payRequests(approve.spec) });
-      if (!res.txid) {
-        sentLedger.clear(payKey); // nothing went out
-        void releasePayHold(client, ticker, info.orderId, attempt);
-        throw new Error(getErrorMessage(res.error) || 'Payment failed');
+  const pay = () =>
+    payOnce('order', async (apiContext) => {
+      if (!approve) return;
+      setBusy('Sending…');
+      setError('');
+      try {
+        // Hold the order on the server first, so another device of mine sees "on its way" and doesn't pay it again.
+        const attempt = newPayAttempt();
+        const hold = await holdForPay(client, ticker, info.orderId, attempt);
+        if (!hold.ok) throw new Error(hold.why);
+        sentLedger.begin(payKey);
+        const res = await sendBsv.execute(apiContext, { requests: payRequests(approve.spec) });
+        if (!res.txid) {
+          sentLedger.clear(payKey); // nothing went out
+          void releasePayHold(client, ticker, info.orderId, attempt);
+          throw new Error(getErrorMessage(res.error) || 'Payment failed');
+        }
+        // Out on chain: kept until the record lands, so a second Pay never sends it again.
+        sentLedger.sent(payKey, res.txid);
+        setApprove(null);
+        setBusy('Recording…');
+        const r = await record(res.txid);
+        const shownSent = celebrateSend(res.txid, {
+          amount: { kind: 'token', display: fmtUsd(info.totalUsd), ticker: '' },
+          recipients: [`$${info.business}`],
+          title: 'Paid!',
+        });
+        if (!shownSent || r === 'surplus')
+          addSnackbar(
+            r === 'surplus'
+              ? SURPLUS_RECORDED
+              : r
+                ? `Paid $${info.business}`
+                : 'Paid. Recording the receipt failed; tap Retry.',
+            r ? 'success' : 'error',
+          );
+      } catch (e) {
+        setError(errText(e));
+      } finally {
+        setBusy('');
       }
-      // Out on chain: kept until the record lands, so a second Pay never sends it again.
-      sentLedger.sent(payKey, res.txid);
-      setApprove(null);
-      setBusy('Recording…');
-      const r = await record(res.txid);
-      const shownSent = celebrateSend(res.txid, {
-        amount: { kind: 'token', display: fmtUsd(info.totalUsd), ticker: '' },
-        recipients: [`$${info.business}`],
-        title: 'Paid!',
-      });
-      if (!shownSent || r === 'surplus')
-        addSnackbar(
-          r === 'surplus'
-            ? SURPLUS_RECORDED
-            : r
-              ? `Paid $${info.business}`
-              : 'Paid. Recording the receipt failed; tap Retry.',
-          r ? 'success' : 'error',
-        );
-    } catch (e) {
-      setError(errText(e));
-    } finally {
-      setBusy('');
-    }
-  };
+    });
 
   const cancel = async () => {
     setBusy('Cancelling…');
@@ -514,6 +519,7 @@ const short = (txid: string) => `${txid.slice(0, 12)}…`;
 
 const OrdersList = ({ client, ticker, me }: { client: BchatClient; ticker: string; me: string }) => {
   const { apiContext } = useServiceContext();
+  const payOnce = usePayments(apiContext);
   const { addSnackbar } = useSnackbar();
   const [orders, setOrders] = useState<OrderRow[] | null>(null);
   const [isOwner, setIsOwner] = useState(false);
@@ -536,7 +542,10 @@ const OrdersList = ({ client, ticker, me }: { client: BchatClient; ticker: strin
   /** A refund from the business's own wallet: an ordinary send of exactly what the server reserved. */
   const walletSend: RefundSender = async (pay) => {
     try {
-      const res = await sendBsv.execute(apiContext, { requests: refundRequests(pay) });
+      const res = await payOnce(JSON.stringify(refundRequests(pay)), (ctx) =>
+        sendBsv.execute(ctx, { requests: refundRequests(pay) }),
+      );
+      if (!res) return { unknown: 'This refund is already being sent.' };
       return res.txid ? { sent: res.txid } : { notSent: getErrorMessage(res.error) || 'Refund failed' };
     } catch (e) {
       return { unknown: errText(e) }; // can't tell whether it was broadcast
@@ -743,6 +752,9 @@ const OrdersList = ({ client, ticker, me }: { client: BchatClient; ticker: strin
                         )
                       )
                         void run(o.id, async () => {
+                          // Activity can be behind: a refund the network already has is never cancelled.
+                          const out = await refundOnChain(o.refund_to, open);
+                          if (out) throw new Error(REFUND_IS_OUT(out));
                           await refundCancel(client, ticker, o.id, open.id);
                         });
                     }}

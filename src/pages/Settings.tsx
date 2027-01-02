@@ -104,6 +104,10 @@ import ProgressBar from '@ramonak/react-progress-bar';
 import { derivePasswordKey } from '../services/passKey';
 import { AccountSyncRow } from '../mobile/accountSync/AccountSync';
 import { accountSyncAvailable, deleteSavedCopyIfAny, removeAccountHere } from '../mobile/accountSync/engine';
+import { useAccountSwitch } from '../mobile/account/accountSwitch';
+import { accountsHere, forgetKept, warnAbout } from '../mobile/forgot/readWordsAnswer';
+import { mustBeAccepted, stillAnswered, type Accepted } from '../mobile/forgot/removalConsent';
+import { WordsWarningView } from '../mobile/forgot/WordsWarningView';
 import { ToggleSwitch } from '../components/ToggleSwitch';
 import { MAX_LOCK_TIMEOUT_MINUTES, lockTimeoutMinutes } from '../utils/lockTimeout';
 import { useOwnLook } from '../mobile/theme/ownLook';
@@ -386,6 +390,7 @@ export const Settings = () => {
     seedResult,
     seedPaused,
     handleRecoverSeedChange,
+    seedDamaged,
     resyncing,
     resyncResult,
     handleResyncCoins,
@@ -535,7 +540,7 @@ export const Settings = () => {
     const label = usbSecurity.sticks.find((s) => s.id === stickId)?.label ?? 'this key';
     setPendingRemoveStickId(stickId);
     setSpeedBumpMessage(
-      `Remove "${label}"? It will no longer unlock this wallet. Its backup copy is erased now if the key is inserted; otherwise it stays on the drive.`,
+      `Remove "${label}"? It leaves this wallet's list. If somebody else may have it, or a copy of its file, use Lost a key? Rotate as well: only that stops it opening this wallet. Its backup copy is erased now if the key is inserted; otherwise it stays on the drive.`,
     );
     setDecisionType('remove-usb-stick');
     setShowSpeedBump(true);
@@ -649,9 +654,39 @@ export const Settings = () => {
       .catch(() => setIdentityPubKey(''));
   }, [page, identityPubKey, apiContext]);
 
-  const handleDeleteAccountIntent = () => {
+  // What its 12 words would not find comes first, then the password. Nothing is removed before both are answered.
+  const [removalAsked, setRemovalAsked] = useState<{
+    id: string;
+    name: string;
+    open: boolean;
+    again?: boolean;
+  } | null>(null);
+  const removalAccepted = useRef<Accepted | null>(null);
+  const handleDeleteAccountIntent = (again = false) => {
+    const asked = accountsHere(chromeStorageService).find((a) => a.id === selectedAccountIdentityAddress);
+    if (!asked) {
+      addSnackbar('No account selected', 'error');
+      return;
+    }
+    removalAccepted.current = null;
+    const open = chromeStorageService.getCurrentAccountObject().selectedAccount === asked.id;
+    setRemovalAsked({ ...asked, open, again });
+  };
+  const loadRemovalWarning = useCallback(
+    () =>
+      warnAbout(
+        chromeStorageService,
+        { id: removalAsked?.id ?? '', name: removalAsked?.name ?? '' },
+        { othersStay: true },
+      ),
+    [chromeStorageService, removalAsked],
+  );
+  const { switchAccount: openAccount } = useAccountSwitch();
+  const handleRemovalAccepted = (ok: Accepted) => {
+    removalAccepted.current = ok;
     setDecisionType('delete-account');
-    setSpeedBumpMessage('Are you sure you want to delete this account? All keys and data will be lost.');
+    setSpeedBumpMessage(`Enter your password to remove ${removalAsked?.name ?? 'this account'} from this device.`);
+    setRemovalAsked(null);
     setShowSpeedBump(true);
   };
 
@@ -786,6 +821,11 @@ export const Settings = () => {
       addSnackbar('You cannot delete the currently selected account. Switch to another account first.', 'error');
       return;
     }
+    const ok = removalAccepted.current;
+    removalAccepted.current = null;
+    // The password question can wait for hours after the warning was answered.
+    if (ok && !stillAnswered(ok)) return handleDeleteAccountIntent(true);
+    mustBeAccepted(ok, selectedAccountIdentityAddress);
     // The main account's saved copy of the user's accounts goes with it, as on the Delete account screen.
     try {
       await deleteSavedCopyIfAny({ store: chromeStorageService }, selectedAccountIdentityAddress);
@@ -794,7 +834,8 @@ export const Settings = () => {
       return;
     }
     indexedDB.deleteDatabase(`txos-${selectedAccountIdentityAddress}-${chromeStorageService.getNetwork()}`);
-    await removeAccountHere(chromeStorageService, selectedAccountIdentityAddress);
+    await removeAccountHere(chromeStorageService, selectedAccountIdentityAddress, ok);
+    forgetKept(selectedAccountIdentityAddress);
     await chromeStorageService.getAndSetStorage();
     accounts = chromeStorageService.getAllAccounts();
     await chromeStorageService.switchAccount(accounts[0].addresses.identityAddress);
@@ -1553,7 +1594,7 @@ export const Settings = () => {
               <Button
                 theme={theme}
                 type="secondary"
-                label="Start fresh"
+                label={seedDamaged ? 'Start fresh anyway' : 'Start fresh'}
                 disabled={recoveringSeed}
                 onClick={() => void handleRecoverSeedChange(true)}
                 style={{ margin: 0, whiteSpace: 'nowrap' }}
@@ -2007,7 +2048,7 @@ export const Settings = () => {
             style={{ marginTop: '0.25rem' }}
             onClick={handleAccountEditSave}
           />
-          <Button theme={theme} type="warn" label="Delete Account" onClick={handleDeleteAccountIntent} />
+          <Button theme={theme} type="warn" label="Delete Account" onClick={() => handleDeleteAccountIntent()} />
         </motion.div>
       </motion.div>
     </motion.div>
@@ -2337,6 +2378,23 @@ export const Settings = () => {
 
   return (
     <>
+      {removalAsked && (
+        <WordsWarningView
+          account={removalAsked.id}
+          load={loadRemovalWarning}
+          canBackUp
+          askedAgain={removalAsked.again}
+          onOpenAccount={() => void openAccount(removalAsked.id)}
+          removeLabel={`Remove ${removalAsked.name}`}
+          cannot={
+            removalAsked.open
+              ? 'This is the open account. To remove it, open another account first, then come back here within an hour.'
+              : undefined
+          }
+          onCancel={() => setRemovalAsked(null)}
+          onRemove={handleRemovalAccepted}
+        />
+      )}
       <Show
         when={!showSpeedBump}
         whenFalseContent={

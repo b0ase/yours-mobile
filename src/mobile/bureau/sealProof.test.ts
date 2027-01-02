@@ -1,3 +1,4 @@
+import { FETCH_NOTHING } from '../chat/docFrame';
 import { describe, expect, test } from 'bun:test';
 import { PrivateKey, ProtoWallet, Script, Transaction } from '@bsv/sdk';
 import { signatureSha256 } from '../signature/signature';
@@ -290,7 +291,7 @@ describe('a bit-sign document’s seal', () => {
     const view = await Bun.file(new URL('./DocView.tsx', import.meta.url)).text();
     expect(view).toContain('sandbox=""');
     expect(view).toContain('srcDoc={FETCH_NOTHING + html}');
-    expect(view.replace(/\\/g, '')).toMatch(
+    expect(FETCH_NOTHING).toMatch(
       /<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; [^\n]*form-action 'none'/,
     );
     expect(view).toContain('if (loads.current > 1) setLeft(true);');

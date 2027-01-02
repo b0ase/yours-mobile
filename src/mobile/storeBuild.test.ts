@@ -142,6 +142,7 @@ describe('store build: no buying, no personal token, no bWalletX text', () => {
       './bappFrame/BappFrameHost.tsx',
       './tokens/TokenIconHeader.tsx',
       './tabs/ChatPage.tsx',
+      './tabs/RoomSheets.tsx',
       './wallet/BuyBsv.tsx',
       './strategies/strategyNft.ts',
       './contracts/contractNft.ts',
@@ -1297,12 +1298,12 @@ describe('priced names are bWalletX only: a store build offers free handles and 
   test('every claim screen checks it before the fee sheet, and shows no price for a blocked name', () => {
     const g = srcOf('./names/GetYourName.tsx');
     expect(g).toMatch(
-      /if \(!ownPaymail && paidNameBlocked\(nameFee\)\) return setMsg\(STORE_NAME_NOTE\);\s*if \(nameFee && !ownPaymail && !paid\) return setFeeConfirm\(true\);/,
+      /if \(!ownPaymail && paidNameBlocked\(nameFee\)\) return setMsg\(STORE_NAME_NOTE\);\s*const priced = nameFee && !ownPaymail \? nameFee : null;/,
     );
     const h = srcOf('./names/HandleFlow.tsx');
     expect(h).toContain('const feeOff = (n: string) => paidNameBlocked(feeFor(n));');
     expect(h).toMatch(
-      /if \(feeOff\(order\[0\]\)\) setMsg\(STORE_NAME_NOTE\);\s*else if \(feeFor\(order\[0\]\)\) setFeeConfirm\(true\);/,
+      /if \(feeOff\(order\[0\]\)\) setMsg\(STORE_NAME_NOTE\);\s*else if \(feeFor\(order\[0\]\)\) void askFee\(order\[0\]\);/,
     );
     expect(h).toMatch(
       /if \(!fee\) return claim\(\{\}, name\);\s*if \(feeOff\(name\)\) return setMsg\(STORE_NAME_NOTE\);/,
@@ -1310,13 +1311,13 @@ describe('priced names are bWalletX only: a store build offers free handles and 
     expect(h).toContain(
       "feeOff(alias) ? STORE_NAME_NOTE : nameFee ? `${usdText(nameFee.usd)} · instant` : 'Free · instant'",
     );
-    expect(h).toContain('feeOff(alias) ? setMsg(STORE_NAME_NOTE) : nameFee ? setFeeConfirm(true) : void claim()');
+    expect(h).toContain('feeOff(alias) ? setMsg(STORE_NAME_NOTE) : nameFee ? void askFee(alias) : void claim()');
     // No price in a label for a blocked name: every usdText(nameFee.usd) is behind feeOff.
     expect(h.match(/usdText\(nameFee\.usd\)/g)).toHaveLength(3);
     expect(h.match(/nameFee && !feeOff\(alias\) \? ` · \$\{usdText\(nameFee\.usd\)\}` : ''/g)).toHaveLength(2);
     const w = srcOf('./settings/WalletNames.tsx');
     expect(w).toMatch(
-      /if \(paidNameBlocked\(fee\)\) return setError\(STORE_NAME_NOTE\);\s*setNameFee\(fee\);\s*if \(fee\) return setFeeConfirm\(true\);/,
+      /if \(paidNameBlocked\(fee\)\) return setError\(STORE_NAME_NOTE\);\s*setNameFee\(fee\);[^;]*\n\s*if \(fee && [^;]*\) return setFeeConfirm\(true\);/,
     );
     // The only callers of payNameFee are those two screens.
     expect(g.match(/payNameFee\(/g)).toHaveLength(1);

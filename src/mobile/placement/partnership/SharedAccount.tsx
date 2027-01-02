@@ -7,6 +7,7 @@
  * other ("Share by message instead"). Every copy, from the mailbox or pasted, is checked against this partnership's
  * keys before it is shown, and only verified signatures are kept.
  */
+import { usePayments } from '../../../hooks/usePayments';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Users } from 'lucide-react';
 import { useServiceContext } from '../../../hooks/useServiceContext';
@@ -195,6 +196,7 @@ export function SharedAccount(props: {
       }
     }
   };
+  const payOnce = usePayments(ctx);
   const run = (f: () => Promise<string | void>) => async () => {
     setBusy(true);
     setMsg(null);
@@ -226,7 +228,7 @@ export function SharedAccount(props: {
 
   const doPayIn = run(async () => {
     const sats = satsFrom(payIn);
-    await payIntoSharedAccount(ctx, keyset, sats);
+    await payOnce('pay in', (ctx) => payIntoSharedAccount(ctx, keyset, sats));
     setPayIn('');
     setTimeout(() => void refresh(), 3000);
     return `Paid ${moneyWithSats(sats, rate)} into the shared account.`;

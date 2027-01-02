@@ -9,6 +9,8 @@
 import { PrivateKey } from '@bsv/sdk';
 import {
   Sealer,
+  WRONG_NUMBER,
+  derivePairNumber,
   deriveSession,
   isSealed,
   parsePairUrl,
@@ -33,6 +35,8 @@ import {
   type ReturnPlatform,
 } from '../../pair/returnTo';
 import { returnPlatform } from './openReturn';
+import { NUMBER_SITES, mustPairAgain, needsNumber } from './numberSites';
+import { pairFrom, plainName, type PairFrom, type PairSource } from './pairWords';
 import { closeSiteSheets, handleSiteCall } from '../dappBrowser';
 import {
   ANOTHER_WALLET_CODE,
@@ -49,7 +53,7 @@ import { fetchExchangeRate } from '../../utils/wallet';
 import { AgentCallError, CLI_ORIGIN, handleAgentCall, type AgentGrant } from './agentPairing';
 import { ReplyBook } from './replies';
 import { handleBitsignCall, isBitsignAction } from './bitsign';
-import { handleTwetchCall, isTwetchAction, type TwetchWallet } from '../twetch/twetchCalls';
+import { dropTwetchAsks, handleTwetchCall, isTwetchAction, type TwetchWallet } from '../twetch/twetchCalls';
 import type { TwetchStore } from '../twetch/twetchLink';
 import { USER_DENIED_CODE, deniedMessage, isUserDenied } from '../../services/userDenied';
 import { DENIED, failureFieldsOf } from '../../services/failureClass';
@@ -58,6 +62,7 @@ import { PAIR_MIRROR_KEY, toPairMirror } from '../../services/pairedPromptGuard'
 import {
   closeConnectCardsFor,
   foldedLoginRequest,
+  dropLogins,
   forgetLogin,
   handlePairLoginCall,
   signFoldedLogin,
@@ -80,6 +85,14 @@ export const PAIR_CODE_USED_MESSAGE = 'This code has expired or was already used
 export const PAIR_CODE_EXPIRED_MESSAGE = 'This code has expired. Ask the site for a new one.';
 export const PAIR_ACCOUNT_CHANGED_MESSAGE =
   'You switched accounts, so nothing was connected. Open the link on the site again to connect this account.';
+/** A listed site (numberSites.ts) always asks for its number, so a code that doesn't isn't its own. */
+export const NOT_THE_REAL_SITE_MESSAGE = "This code didn't come from the real site. Nothing was signed in.";
+/** No page asks for both: a number is for another screen, a return for this one. */
+export const MIXED_CODE_MESSAGE = "This code isn't one a real site makes. Nothing was signed in.";
+export const WRONG_NUMBER_MESSAGE =
+  "That wasn't the number, so nothing was signed in and this code is finished. If a computer in front of you is showing one, get a new code there and try again.";
+export const NO_NUMBER_MESSAGE =
+  'Nothing was signed in. If someone sent you that code or asked you to scan it, do not scan another one from them.';
 export const PAIR_UNREACHABLE_MESSAGE = 'Could not reach the pairing service. Check your connection and try again.';
 /** The site sent a sealed close before Connect: on the site, the user said the codes didn't match. */
 export const SITE_SAID_NO_MESSAGE =
@@ -126,6 +139,11 @@ let agentDeps: {
 };
 export const setAgentPairDeps = (d: typeof agentDeps) => {
   const changed = d.currentId !== agentDeps.currentId;
+  // Locked, or another account opened: a sheet still up names the account that was open, so it goes.
+  if ((agentDeps.ctx && !d.ctx) || (changed && agentDeps.currentId)) {
+    dropLogins();
+    dropTwetchAsks();
+  }
   agentDeps = d;
   if (d.currentId === switchingTo) switchingTo = undefined;
   // Sessions are revived only for the account that made them, so the reconnect waits for the open account.
@@ -205,6 +223,11 @@ export const setPairRevoker = (fn: Revoke) => {
   revoke = fn;
 };
 // The call into the approval path. Tests swap it per sessions copy; null puts the real handleSiteCall back.
+let numberSites: readonly string[] = NUMBER_SITES;
+/** Tests: which sites always need the number (null: the real list). */
+export const setNumberSites = (sites: readonly string[] | null) => {
+  numberSites = sites ?? NUMBER_SITES;
+};
 let siteCallOverride: typeof handleSiteCall | null = null;
 export const setSiteCaller = (fn: typeof handleSiteCall | null) => {
   siteCallOverride = fn;
@@ -280,6 +303,8 @@ const sweepHostPairedKeys = () => {
   }
 };
 const IDLE_MS = 24 * 60 * 60 * 1000;
+/** However busy it is, a pairing ends after this and the site shows a new code. */
+const MAX_AGE_MS = 30 * IDLE_MS;
 
 export type StoredSession = {
   c: string;
@@ -304,6 +329,10 @@ export type StoredSession = {
   wcv?: 2;
   /** The site proved its origin (protocol.ts verifyPairProof). Unset: the host is only claimed. */
   proven?: boolean;
+  /** The page's number was typed for this pairing. Said in every `ready`: the site's first one may be a repeat. */
+  nm?: 1;
+  /** Where its code came from, for the words on its sign-in sheet. Missing on sessions stored before 31 Dec 2026. */
+  from?: PairFrom;
 };
 
 /** What the UI shows while a scan is being confirmed. A CLI pairing passes its grant to confirm. */
@@ -311,6 +340,15 @@ export type PendingPair = {
   origin: string;
   code: string;
   cli: boolean;
+  /** Where the code came from (pairWords.ts). The card's words follow it. */
+  from: PairFrom;
+  /** The page shows two digits, and they must be typed (enterNumber) before confirm does anything. */
+  number: boolean;
+  /**
+   * Checks them, once. Right: true, and confirm works. Wrong: false; the pairing has ended on both sides, nothing is
+   * stored and this code can't be used again.
+   */
+  enterNumber: (typed: string) => boolean;
   /** The site proved its origin with its well-known pairing key; else the UI says "claims to be". */
   proven: boolean;
   /**
@@ -325,7 +363,7 @@ export type PendingPair = {
    * background, after the user has gone back to the browser, so the sign-in never happened.
    */
   signIn: boolean;
-  /** The account that signs in on this card ("$b0asex"), or '' when it has no name. Shown on the card (review 22 Nov). */
+  /** The account that signs in on this card ("b0asex"), or '' when it has no name. Shown on the card (review 22 Nov). */
   signInAs: string;
   /**
    * Resolves, once `ready` is sealed, with what a same-phone return carries (the wallet's pairing key and that sealed
@@ -367,7 +405,9 @@ export const dropUntrustedRelays = (all: StoredSession[], allowLocal = ALLOW_LOC
   all.filter((s) => isAllowedRelay(s.r, allowLocal));
 
 const isCurrent = (s: StoredSession, now = Date.now()) =>
-  s.agent ? now < s.agent.expiresAt : now - s.lastUsed < IDLE_MS;
+  s.agent
+    ? now < s.agent.expiresAt
+    : now - s.lastUsed < IDLE_MS && now - s.createdAt < MAX_AGE_MS && !mustPairAgain(s, numberSites);
 
 /**
  * Bumped for a channel whenever its pairing ends here (forget, lapse, closeAllPairings). A paired-computer spend can wait
@@ -514,14 +554,19 @@ const loadAll = (): StoredSession[] => {
   const { kept, dormant } = loadSplit();
   return [...kept, ...dormant];
 };
-const save = (all: StoredSession[]) => {
+/** False when the list couldn't be saved. */
+const save = (all: StoredSession[]): boolean => {
+  const text = JSON.stringify(all);
+  let saved = false;
   try {
-    localStorage.setItem(KEY, JSON.stringify(all));
+    localStorage.setItem(KEY, text);
+    saved = localStorage.getItem(KEY) === text;
   } catch {
     /* storage blocked: sessions last until the app closes */
   }
   mirrorSessions(all.filter((s) => !isDormant(s)));
   emit();
+  return saved;
 };
 export const pairedSites = () => load();
 
@@ -550,8 +595,12 @@ const claimTry = new Map<string, number>();
  * whoever saw the QR holds the same claim. Older sites ignore both fields.
  * `forAccount: 1`: this wallet knows the payment calls for one named account (services/forAccount.ts).
  */
-const readyFor = (l: Live): Extract<PairMessage, { t: 'ready' }> =>
-  l.session ? { t: 'ready', wcv: 2, nc: claimDigestSync(l.session), forAccount: 1 } : { t: 'ready', forAccount: 1 };
+const readyFor = (l: Live): Extract<PairMessage, { t: 'ready' }> => ({
+  t: 'ready',
+  ...(l.session && { wcv: 2 as const, nc: claimDigestSync(l.session) }),
+  forAccount: 1,
+  ...(l.stored.nm && { nm: 1 as const }),
+});
 
 /**
  * Our hello again (plaintext, as at pairing). P0 22 Nov 2026: a site tab that slept through the pairing (iOS freezes
@@ -596,7 +645,10 @@ function send(c: string, msg: PairMessage, via?: Live): Promise<void> {
 
 async function reply(l: Live, msg: PairMessage) {
   // Record a call's answer before sending it, so a repeat of the request is answered, never re-run.
-  if (msg.t === 'res') replies.finish(l.stored.c, msg.id, msg);
+  if (msg.t === 'res') {
+    replies.finish(l.stored.c, msg.id, msg);
+    if (!msg.error) update(l.stored.c, { lastUsed: Date.now() });
+  }
   await send(l.stored.c, msg, l);
 }
 
@@ -648,7 +700,7 @@ async function onAgentRequest(l: Live, grant: AgentGrant, id: string, action: st
       feeRate: agentDeps.feeRate,
       saveGrant: (g) => {
         l.stored = { ...l.stored, agent: g };
-        update(l.stored.c, { agent: g });
+        return update(l.stored.c, { agent: g });
       },
     });
     await reply(l, { t: 'res', id, result });
@@ -711,15 +763,24 @@ async function onRequest(
       })),
     });
   try {
-    // Sign-in (pairLogin.ts): one "Sign in to <host> as $handle?" sheet for the login signature, every time; the
+    // Sign-in (pairLogin.ts): one "Sign in to <host> as <name>?" sheet for the login signature, every time; the
     // identity key and the matching chat-key proof go with it. Every other call goes on below, unchanged.
     const login = await handlePairLoginCall(l.stored.c, l.stored.origin, action, params, {
       wallet: agentDeps.ctx?.wallet as never,
       handle: () => accountNamesFor(agentDeps.currentId).payable,
       proven: false, // review 3 (22 Nov 2026): origin proofs are not trusted
       onSignedIn: closeConnectCardsFor,
+      from: l.stored.from,
+      number: !!l.stored.nm,
     });
-    if (login) return reply(l, { t: 'res', id, ...login });
+    if (login) {
+      await reply(l, { t: 'res', id, ...login });
+      // "Stop" on the sign-in sheet ends the pairing too: the site hears both, and has to show a new code. (Sessions
+      // stored before `from` was kept had "Cancel" there, which only said No.)
+      const stopped = 'error' in login && login.error.code === USER_DENIED_CODE;
+      if (stopped && l.stored.from) forget(l.stored.c);
+      return;
+    }
     // The relay's origin is a claim, not proof (audit H1): run under the paired key, never the site's own grants.
     const as = keyOf(l.stored); // this pairing's own key: never shared with another channel claiming the host
     const callSite: typeof handleSiteCall = (...a) =>
@@ -806,7 +867,8 @@ function attach(l: Live) {
       load();
       return;
     }
-    update(stored.c, { ...sealer.counters, lastUsed: Date.now() });
+    // Being in touch isn't being used: only a call that was answered with a result keeps it alive (reply).
+    update(stored.c, { ...sealer.counters });
     if (msg.t === 'req') void onSiteRequest(l, msg);
     else if (msg.t === 'ping') void reply(l, { t: 'ping' });
     else if (msg.t === 'close') forget(stored.c, false);
@@ -920,14 +982,20 @@ export function forget(c: string, notify = true) {
   replies.forget(c);
   claimTry.delete(c);
   save(loadAll().filter((s) => s.c !== c));
-  if (stored) void flushRevocations([keyOf(stored)]);
+  if (!stored) return;
+  dropTwetchAsks(keyOf(stored));
+  void flushRevocations([keyOf(stored)]);
 }
 
 /**
  * Start pairing from a scanned QR. Resolves with what the confirm screen needs; the session is
  * stored only when the user taps Connect.
  */
-export function beginPairing(scanned: string, opts: { allowCli?: boolean } = {}): Promise<PendingPair> {
+export function beginPairing(
+  scanned: string,
+  /** `source`: how the code got here. A caller that doesn't say gets the words for a link, the most careful ones. */
+  opts: { allowCli?: boolean; source?: PairSource } = {},
+): Promise<PendingPair> {
   let link: PairLink;
   try {
     link = parsePairUrl(scanned, undefined, { allowLocalRelay: ALLOW_LOCAL_RELAY });
@@ -938,6 +1006,8 @@ export function beginPairing(scanned: string, opts: { allowCli?: boolean } = {})
   // a link that says "CLI" proves nothing. A CLI pairing is accepted only from the screens where the owner chose to
   // pair the CLI themselves (Agents, Settings), never from the general scanner or a link that opened the app.
   if (link.o === CLI_ORIGIN && !opts.allowCli) return Promise.reject(new Error(CLI_ONLY_FROM_SETTINGS));
+  if (link.nm && (link.ret || link.rid)) return Promise.reject(new Error(MIXED_CODE_MESSAGE));
+  if (burned.has(link.c)) return Promise.reject(new Error(PAIR_CODE_USED_MESSAGE));
   const P = PrivateKey.fromRandom();
   // Bound to the QR (N3-2): a site that registered this claim's digest lets only us take the wallet role. Anyone who
   // sees the QR can compute that claim too, so it is good for this first join only: we also send the digest of our
@@ -945,12 +1015,15 @@ export function beginPairing(scanned: string, opts: { allowCli?: boolean } = {})
   return connectPairing(link, P, walletClaimFor(link.c, link.k), sessionWalletClaim(P, link.k, link.c), opts);
 }
 
+/** Channels a wrong number was typed for. The relay refuses them as well: their wallet role is taken. */
+const burned = new Set<string>();
+
 function connectPairing(
   link: PairLink,
   P: PrivateKey,
   claim: string,
   sessionClaim: string,
-  opts: { allowCli?: boolean },
+  opts: { allowCli?: boolean; source?: PairSource },
 ): Promise<PendingPair> {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(relaySocketUrl(link.r, link.c, 'wallet', undefined, claim, claimDigestSync(sessionClaim)));
@@ -971,7 +1044,8 @@ function connectPairing(
       void relayReachable(link.r).then((up) => fail(up ? PAIR_CODE_USED_MESSAGE : PAIR_UNREACHABLE_MESSAGE));
     };
     ws.onclose = (ev) => !settled && !probing && fail(ev.code === 1006 ? PAIR_CODE_USED_MESSAGE : 'Pairing closed.');
-    const samePhone = !!(link.ret && link.rid);
+    const source = opts.source ?? 'link';
+    const samePhone = source === 'link' && !!(link.ret && link.rid);
     let helloSent = '';
     // After the card is up (settled) and until Connect or Cancel: the site leaving, or the channel closing, ends it.
     let open = false;
@@ -986,6 +1060,18 @@ function connectPairing(
       open = false;
       clearTimeout(expireTimer);
       unwatch();
+    };
+    /** Ends the card from this side and tells the site, or its pairing would wait on the code until it expires. */
+    const leave = (reason: string) => {
+      end();
+      ws.onclose = null;
+      const bye = sealer ? sealer.seal({ t: 'close', reason }) : null;
+      void Promise.resolve(bye)
+        .then((fr) => {
+          if (fr && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(fr));
+        })
+        .catch(() => undefined)
+        .finally(() => ws.close());
     };
     const supersede = (message?: string) => {
       if (!open || gone) return;
@@ -1024,7 +1110,11 @@ function connectPairing(
       // §4.4: the relay's view of the origin must match the QR. This only catches honest mistakes: a non-browser
       // client can set any Origin header, so the session never gets the site's saved grants (see onRequest).
       if (f.verifiedOrigin !== link.o)
-        return fail(`This code was shown by ${f.verifiedOrigin}, not ${link.o}. Don't connect.`);
+        return fail(`This code was shown by ${f.verifiedOrigin}, not the site it names. Don't connect.`);
+      // The wallet's own list decides, whatever the code left out or added (numberSites.ts).
+      if (!link.nm && needsNumber(f.verifiedOrigin, numberSites)) return fail(NOT_THE_REAL_SITE_MESSAGE);
+      // The CLI's terminal has no number to show, so nothing on its card asks for one.
+      const asksNumber = !!link.nm && f.verifiedOrigin !== CLI_ORIGIN;
       // The relay says it bound the wallet role to our session claim: tell the site, which re-binds it on reconnects.
       const v2 = f.wcv === 2;
       const hello: HelloFrame = {
@@ -1033,16 +1123,22 @@ function connectPairing(
         info: { name: APP_NAME, rdns: 'space.bwallet.mobile' },
         ...(link.cd === 8 && { cd: 8 as const }),
         ...(v2 && { wcv: 2 as const }),
+        ...(asksNumber && { nm: 1 as const }),
       };
       helloSent = JSON.stringify(hello);
       ws.send(helloSent);
       const { key, code } = await deriveSession(P, link.k, link.c, link.cd ?? 4);
       sealer = new Sealer(key, 'wallet');
+      const number = asksNumber ? await derivePairNumber(P, link.k, link.c) : null;
+      let numberTyped = false;
       // The relay's origin is only a header, and origin proofs (s, s2) are ignored (review 3, 22 Nov 2026: a site's proof
       // route can't tell a browser from a script). The host is always shown as "a site that claims to be", and the
       // return always goes to the ROOT of the relay-seen origin.
       const proven = false;
-      const returnPlan = f.verifiedOrigin === CLI_ORIGIN ? null : planReturn(link, f.verifiedOrigin);
+      // Only a page that opened the wallet by link is returned to: a scanned or pasted code belongs to another screen.
+      const asked = f.verifiedOrigin === CLI_ORIGIN ? null : planReturn(link, f.verifiedOrigin);
+      const from = pairFrom(source, link, asked);
+      const returnPlan = from === 'returnLink' ? asked : null;
       let returnTaken = false;
       // The site's sign-in, folded into Connect, only when the wallet can return: the signature travels ONLY in the
       // return (the fragment the wallet opens in this phone's browser at the exact relay-seen origin), never over the
@@ -1079,13 +1175,21 @@ function connectPairing(
         origin: f.verifiedOrigin,
         code,
         cli: f.verifiedOrigin === CLI_ORIGIN && !!opts.allowCli,
+        from,
+        number: asksNumber,
+        enterNumber: (typed) => {
+          if (gone || !open || number === null) return false;
+          if (typed === number) return (numberTyped = true);
+          burned.add(link.c);
+          gone = true;
+          goneMessage = WRONG_NUMBER_MESSAGE;
+          leave(WRONG_NUMBER);
+          return false;
+        },
         proven,
         returnPlan,
         signIn: !!loginReq,
-        signInAs: (() => {
-          const raw = (accountNamesFor(agentDeps.currentId).payable ?? '').trim();
-          return raw ? (raw.startsWith('$') ? raw : `$${raw}`) : '';
-        })(),
+        signInAs: plainName(accountNamesFor(agentDeps.currentId).payable ?? ''),
         takeReturn: () => {
           if (!returnPlan || returnTaken) return null;
           returnTaken = true;
@@ -1097,7 +1201,7 @@ function connectPairing(
         },
         goneReason: () => (gone ? goneMessage : undefined),
         confirm: async (agent?: AgentGrant): Promise<ReturnExtra | null> => {
-          if (gone) return null;
+          if (gone || (asksNumber && !numberTyped)) return null;
           if (Date.now() > link.e * 1000) {
             supersede(PAIR_CODE_EXPIRED_MESSAGE);
             return null;
@@ -1148,6 +1252,8 @@ function connectPairing(
             lastSeen: 0,
             createdAt: Date.now(),
             lastUsed: Date.now(),
+            from,
+            ...(asksNumber && { nm: 1 as const }),
             ...(agent && { agent }),
             ...(agentDeps.currentId && { account: agentDeps.currentId }),
             // v2: the QR claim is spent at the relay; rejoin with the session claim. An older relay kept the QR claim.
@@ -1178,16 +1284,8 @@ function connectPairing(
           return { wk: P.toPublicKey().toString(), frame };
         },
         cancel: () => {
-          end();
-          ws.onclose = null;
-          // Tell the site (its pairing would otherwise wait on the code until it expires: the "loop" in the P0).
-          const bye = sealer ? sealer.seal({ t: 'close', reason: 'declined' }) : null;
-          void Promise.resolve(bye)
-            .then((fr) => {
-              if (fr && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(fr));
-            })
-            .catch(() => undefined)
-            .finally(() => ws.close());
+          if (!gone) leave('declined');
+          gone = true;
         },
       });
     });
@@ -1297,6 +1395,8 @@ export function __resetPairingForTests() {
   live.clear();
   replies = new ReplyBook();
   claimTry.clear();
+  burned.clear();
+  numberSites = NUMBER_SITES;
   connecting.clear();
   sendChains.clear();
   accountAsks.clear();

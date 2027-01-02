@@ -3,6 +3,7 @@ import { MessageCircle } from 'lucide-react';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { useSnackbar } from '../../hooks/useSnackbar';
 import { BchatClient, defaultHttp, loadSession, saveSession, SESSION_EVENT } from '../chat/api';
+import { dropDrafts } from '../chat/drafts';
 import { isNative } from '../native';
 import { useAccountNames } from '../names/accountNames';
 import { ErrorActions } from '../errors/ErrorActions';
@@ -73,6 +74,7 @@ export const BchatAccountSettings = () => {
     setPref(next);
     if (next.mode === 'off') {
       saveSession(null);
+      dropDrafts();
       addSnackbar('This account is no longer connected to bChatX', 'info');
       return;
     }

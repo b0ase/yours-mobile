@@ -1,5 +1,9 @@
 import { useKeepOpen } from '../../services/keepOpen';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { discardJustMade, hasRoom, justMade, openNext, type JustMade } from './discardJustMade';
+import { storeNewWallet } from './storeNewWallet';
+import { wordsSoFar } from './wordsSoFar';
+import { WalletHere } from './WalletHere';
 import { enterWalletNow } from './enterWallet';
 import { AccountNameField } from '../../components/AccountNameField';
 import { accountNameError, cleanAccountName, suggestAccountName } from '../../utils/accountNameRules';
@@ -32,6 +36,8 @@ import { isWebApp } from '../../mobile/webApp';
 import { PasskeyBackupButton } from '../../mobile/passkey/PasskeyBackup';
 import { SEEDLESS_ENABLED } from '../../mobile/passkey/prf';
 import { PasskeyCreatePanel, PasskeySavedBanner, PasskeyUnlockButton } from '../../mobile/passkey/PasskeyCreate';
+import type { NewPasskey } from '../../mobile/passkey/makePasskey';
+import { offerSavePassword } from '../../mobile/passkey/passkeyUi';
 import { PairDevicePanel } from '../../mobile/passkey/PairDevice';
 import { walletFingerprint } from '../../mobile/passkey/openHere';
 import { NewAccountSyncNote } from '../../mobile/accountSync/AccountSync';
@@ -61,6 +67,11 @@ export const CreateAccount = ({ onNavigateBack, newWallet = false }: CreateAccou
   const [passwordConfirm, setPasswordConfirm] = useState('');
   const [step, setStep] = useState(1);
   const [leaving, setLeaving] = useState(false);
+  const made = useRef<JustMade | null>(null);
+  /** A wallet is here that this page may not replace: it says so, and leads into it. */
+  const [walletHere, setWalletHere] = useState<false | 'here' | 'gone'>(false);
+  /** These words took the place of earlier ones shown here. */
+  const [replaced, setReplaced] = useState(false);
   const [seedWords, setSeedWords] = useState<string[]>([]);
   const [identityAddress, setIdentityAddress] = useState('');
   const { hideMenu, showMenu } = useBottomMenu();
@@ -74,13 +85,19 @@ export const CreateAccount = ({ onNavigateBack, newWallet = false }: CreateAccou
   const [copied, setCopied] = useState(false);
   const [backupOpen, setBackupOpen] = useState(false);
   const [backupSaved, setBackupSaved] = useState(false);
+  const [backupBusy, setBackupBusy] = useState(false);
   // "Continue with a passkey" (VITE_SEEDLESS=1, web): the passkey supplies the password (mobile/passkey/PasskeyCreate.tsx).
   const { search } = useLocation();
   const viaPasskey = SEEDLESS_ENABLED && newWallet && new URLSearchParams(search).get('via') === 'passkey';
   const [passkeyPassword, setPasskeyPassword] = useState('');
+  /** The passkey that password comes from. Written down once the account is stored with it (storeNewWallet.ts). */
+  const newPasskey = useRef<NewPasskey | null>(null);
   const [passkeySaved, setPasskeySaved] = useState<'saving' | 'saved' | 'failed'>('saving');
   const [showWords, setShowWords] = useState(false);
   const [pairLater, setPairLater] = useState(false);
+  // Somebody has kept the account these words open, or is doing so now.
+  const kept =
+    backupSaved || backupBusy || passkeySaved === 'saved' || (viaPasskey && seedWords.length > 0 && passkeySaved !== 'failed');
   // "Your phone has it": a fingerprint of the new words (never the words) for the pair step's one-time channel.
   const [walletFp, setWalletFp] = useState('');
   useEffect(() => {
@@ -101,7 +118,8 @@ export const CreateAccount = ({ onNavigateBack, newWallet = false }: CreateAccou
     try {
       event?.preventDefault();
       setLoading(true);
-      const badName = accountNameError(accountName, otherAccountNames());
+      // For a new wallet the only account there can be is the one it takes the place of.
+      const badName = accountNameError(accountName, newWallet ? [] : otherAccountNames());
       setNameError(badName);
       if (badName) {
         setLoading(false);
@@ -120,7 +138,26 @@ export const CreateAccount = ({ onNavigateBack, newWallet = false }: CreateAccou
 
       await sleep(50);
 
-      const keys = await keysService.generateSeedAndStoreEncrypted(password, newWallet);
+      const passkey = viaPasskey ? newPasskey.current : null;
+      const stored = newWallet
+        ? await storeNewWallet({
+            cs: chromeStorageService,
+            keys: keysService,
+            password,
+            made: made.current,
+            kept,
+            passkey,
+            onRoom: (again) => {
+              made.current = null;
+              setSeedWords([]);
+              setPasskeySaved('saving');
+              if (again) setReplaced(true);
+            },
+          })
+        : { keys: await keysService.generateSeedAndStoreEncrypted(password, false) };
+      if (stored === 'here') return setWalletHere('here');
+      const { keys } = stored;
+      if (passkey) void offerSavePassword(passkey.name, password);
 
       if (!keys?.mnemonic) {
         addSnackbar('An error occurred while creating the wallet!', 'error');
@@ -138,6 +175,7 @@ export const CreateAccount = ({ onNavigateBack, newWallet = false }: CreateAccou
       // Made here with fresh words, so it is the user's own (accountSync/engine.ts isIncluded).
       await noteAccountMade(chromeStorageService, keys.identityAddress).catch(() => undefined);
       await saveAccountDataToChromeStorage(chromeStorageService, cleanAccountName(accountName), iconURL);
+      if (newWallet) made.current = await justMade(chromeStorageService, keys.identityAddress);
       setStep(2);
     } catch (error) {
       console.log(error);
@@ -176,7 +214,6 @@ export const CreateAccount = ({ onNavigateBack, newWallet = false }: CreateAccou
   // this form, so the file is made with it straight away: one click, then the browser's own save (or the phone's
   // share sheet). Same encryption, same file (backupFile.ts createBackupFile, which still verifies the password).
   // A password too weak to lock a file (strongEnoughForBackup) or any failure opens the full BackupStep as before.
-  const [backupBusy, setBackupBusy] = useState(false);
   const openBackup = async () => {
     setBackupBusy(true);
     try {
@@ -253,12 +290,20 @@ export const CreateAccount = ({ onNavigateBack, newWallet = false }: CreateAccou
       )}
       {viaPasskey && (
         <PasskeyCreatePanel
-          onPassword={(pw) => {
+          room={() => hasRoom(chromeStorageService, made.current, kept)}
+          onHere={() => setWalletHere('here')}
+          onPassword={(pw, passkey) => {
+            newPasskey.current = passkey;
             setPassword(pw);
             setPasswordConfirm(pw);
             setPasskeyPassword(pw);
           }}
         />
+      )}
+      {newWallet && seedWords.length > 0 && (
+        <p role="status" className="w-[85%] m-0 mb-3 text-xs text-center" style={{ color: contrast }}>
+          {wordsSoFar(!kept ? 'none' : backupSaved || passkeySaved === 'saved' ? 'saved' : 'saving', viaPasskey)}
+        </p>
       )}
       <form
         onSubmit={handleKeyGeneration}
@@ -327,6 +372,11 @@ export const CreateAccount = ({ onNavigateBack, newWallet = false }: CreateAccou
       )}
 
       {!newWallet && <NewAccountSyncNote />}
+      {replaced && (
+        <p role="status" className="w-[87%] rounded-xl m-0 mb-3 px-3 py-2 text-xs font-semibold text-center" style={{ color: '#1a1300', background: accentLeft }}>
+          These are new words. The ones you saw before no longer count: cross them out.
+        </p>
+      )}
 
       {/* Word grid (passkey flow: hidden until "Show my 12 words"; still mounted so the passkey backup runs) */}
       <div
@@ -444,6 +494,8 @@ export const CreateAccount = ({ onNavigateBack, newWallet = false }: CreateAccou
           // empty grid while switchAccount ran, which looked like a second "Your recovery phrase" screen.
           if (leaving) return;
           setLeaving(true);
+          // Never on to a wallet other than the one these words open (it can have been removed in another window).
+          if (newWallet && (await openNext(chromeStorageService, identityAddress)) === 'gone') return setWalletHere('gone');
           // "Enter" reloads into the wallet next. Outside the extension that reload restarts the background, which
           // opens the account once; switching here as well opened it twice (ChromeStorage.service.ts).
           await chromeStorageService.switchAccountForReload(identityAddress);
@@ -514,7 +566,13 @@ export const CreateAccount = ({ onNavigateBack, newWallet = false }: CreateAccou
           theme={theme}
           type="primary"
           label="Enter"
-          onClick={() => {
+          onClick={async () => {
+            // Into the wallet whose words were shown, whatever another window has opened or removed meanwhile.
+            if (newWallet) {
+              const now = await openNext(chromeStorageService, identityAddress);
+              if (now === 'gone') return setWalletHere('gone');
+              if (now === 'other') await chromeStorageService.switchAccountForReload(identityAddress);
+            }
             acceptTerms();
             enterWalletNow(newWallet);
           }}
@@ -523,6 +581,7 @@ export const CreateAccount = ({ onNavigateBack, newWallet = false }: CreateAccou
     </div>
     );
 
+  if (walletHere) return <WalletHere gone={walletHere === 'gone'} />;
   return (
     <Show when={!loading} whenFalseContent={<PageLoader theme={theme} message="Generating keys..." />}>
       <div className="flex flex-col items-center w-full px-2 pt-4 pb-4" style={{ isolation: 'isolate' }}>
@@ -538,10 +597,9 @@ export const CreateAccount = ({ onNavigateBack, newWallet = false }: CreateAccou
               onClick={async () => {
                 if (step === 1) {
                   // If keys were already generated (user went to step 2 then came back),
-                  // clear them so we don't leave orphaned data in chrome storage.
-                  if (seedWords.length > 0 && newWallet) {
-                    await chromeStorageService.clear();
-                  }
+                  // take them away again, unless anybody has this wallet or another one is there (discardJustMade.ts).
+                  // A backup file or a passkey of it was saved: somebody means to keep it.
+                  if (newWallet && !kept) await discardJustMade(chromeStorageService, made.current);
                   if (newWallet) navigate('/');
                   else onNavigateBack();
                 } else {

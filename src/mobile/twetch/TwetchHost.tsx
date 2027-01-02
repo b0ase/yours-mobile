@@ -35,8 +35,15 @@ function Sheet({ ask }: { ask: TwetchAsk }) {
         <p id="twetch-ask-title" className="mt-4 break-words text-lg font-bold text-white" data-testid="twetch-title">
           {t.title}
         </p>
+        {ask.kind === 'post' &&
+          ask.notes.map((n) => (
+            <p key={n} className="mt-2 break-words text-xs text-white" data-testid="twetch-note">
+              {n}
+            </p>
+          ))}
         {ask.kind === 'post' && (
           <p
+            tabIndex={0}
             className="mt-3 max-h-48 overflow-y-auto whitespace-pre-wrap break-words rounded-xl p-3 text-left text-sm text-white"
             style={{ background: PANEL }}
             data-testid="twetch-preview"

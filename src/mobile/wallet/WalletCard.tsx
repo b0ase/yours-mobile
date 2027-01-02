@@ -673,7 +673,15 @@ const WalletCardInner = ({
                   {/* Under a currency figure, the amount in BSV (never sats); under a BSV figure, the currency amount. */}
                   {upToDate ? 'Up to date' : unit === 'usd' ? cardBsvLine(animSats) : currencyLine(animUsd)}
                 </span>
-                <CoinCheckNote short="line" className="bw-wcard-pending" />
+                <CoinCheckNote
+                  short="line"
+                  className="bw-wcard-pending"
+                  fmt={
+                    balanceHidden
+                      ? undefined
+                      : (n) => (unit === 'usd' && rate > 0 ? formatUSD((n * rate) / 100_000_000) : cardBsvLine(n))
+                  }
+                />
                 <PendingLine sats={sats} pending={incoming} unit={unit} rate={rate} hidden={balanceHidden} />
                 <UpToDateAnnouncer done={upToDate} label="Balance is up to date" />
                 <LiveTicker hidden={balanceHidden} />

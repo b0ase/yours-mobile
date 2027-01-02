@@ -1,3 +1,4 @@
+import { usePayments } from '../../hooks/usePayments';
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AGENT_HANDOFF_EVENT, takeAgentDraft, takeAgentNote, takeAgentSend } from './handoff';
 import { createPortal } from 'react-dom';
@@ -30,6 +31,8 @@ import { loadKey } from './keyStore';
 import { KeyScreen } from '../settings/AgentSettings';
 import { limitSats, loadSpend, payCounted, spentToday, useAgentPrefs } from './agentPrefs';
 import {
+  loadPaidTo,
+  savePaidTo,
   FREE_CAP_CODE,
   FREE_REST_TEXT,
   NOT_YET_RETRY_MS,
@@ -251,6 +254,7 @@ export const AgentConversation = ({
   const float = variant === 'float';
   const navigate = useNavigate();
   const { apiContext, chromeStorageService } = useServiceContext();
+  const payOnce = usePayments(apiContext);
   const account = chromeStorageService.getCurrentAccountObject().account;
   const accountId = account?.addresses.identityAddress;
   // bWalletX only: in an agent account b may act, within the account's limits and loaded strategy (agents/agentTrade.ts).
@@ -456,11 +460,13 @@ export const AgentConversation = ({
   const runPaid = async (sent: AgentMessage[], shown: AgentMessage[]): Promise<TurnReply | null> => {
     if (!apiContext) throw new Error('Wallet is locked.');
     const quote = await backend.quote(sent);
+    // One tap pays only an address this person has already seen on the sheet and paid.
+    const knownPayee = loadPaidTo(accountId).includes(quote.payTo);
     const decision = payDecision(
       quote.sats,
       limitSats(prefs.dailyLimitCents, bsvUsd),
       spentToday(loadSpend(), Date.now()),
-      () => oneClick.take(quote.sats).ok,
+      () => knownPayee && oneClick.take(quote.sats).ok,
       price?.sats,
     );
     if (decision.kind === 'refuse')
@@ -470,20 +476,23 @@ export const AgentConversation = ({
     // Saved BEFORE paying, so a reload mid-payment is never silent (pending.ts).
     const pending: PendingPaid = { account: accountId, quote, txid: null, messages: sent, shown, at: Date.now() };
     savePending(pending);
-    let res: Awaited<ReturnType<typeof sendBsv.execute>>;
+    let res: Awaited<ReturnType<typeof sendBsv.execute>> | undefined;
     try {
-      res = await payCounted(apiContext, quote.sats, (ctx) =>
-        sendBsv.execute(ctx, { requests: [{ address: quote.payTo, satoshis: quote.sats }] }),
+      res = await payOnce('message', (own) =>
+        payCounted(own, quote.sats, (ctx) =>
+          sendBsv.execute(ctx, { requests: [{ address: quote.payTo, satoshis: quote.sats }] }),
+        ),
       );
     } catch (e) {
       clearPending();
       throw new Error(paymentFailedText(e));
     }
-    if (!res.txid || res.error) {
+    if (!res?.txid || res.error) {
       clearPending();
-      const friendly = getErrorMessage(res.error);
-      throw new Error(paymentFailedText(/unknown error/i.test(friendly) ? res.error : friendly));
+      const friendly = getErrorMessage(res?.error);
+      throw new Error(paymentFailedText(/unknown error/i.test(friendly) ? res?.error : friendly));
     }
+    savePaidTo(accountId, quote.payTo);
     const beef = res.tx?.length ? res.tx.map((b) => b.toString(16).padStart(2, '0')).join('') : undefined;
     return answerPaid({ ...pending, txid: res.txid, beef });
   };

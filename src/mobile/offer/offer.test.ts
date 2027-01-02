@@ -370,6 +370,39 @@ describe('payloads', () => {
   });
 });
 
+describe('several letters with one reference', () => {
+  test('the one that checks out is shown, whichever came first; the company’s own before any other', async () => {
+    const real = await sealedOffer();
+    const bad = { ...real.offer, companySig: await signOfferHash(W(), REF, 'company', real.offer.sealHash) };
+    for (const list of [
+      [bad, real.offer],
+      [real.offer, bad],
+    ])
+      expect((await mergeOffers(list))[0].offer).toBe(real.offer);
+    // Somebody else's, properly signed with their own keys and sent first.
+    const other = await sealedOffer();
+    const from = { key: real.offer.companyKey, directors: [real.offer.directorKey] };
+    if (other.offer.companyKey !== real.offer.companyKey)
+      expect((await mergeOffers([other.offer, real.offer], from))[0].offer).toBe(real.offer);
+  });
+  test('an acceptance that is not signed by the person it is for is left out, so the offer is still open', async () => {
+    const t = await setup();
+    const r = await acceptAndPay(t.deps, t.input);
+    const me = W();
+    const fake = {
+      ...r.accepted,
+      subscriberKey: (await me.getPublicKey({ identityKey: true })).publicKey,
+      subscriberSig: await signOfferHash(me, REF, 'subscriber', r.accepted.completedHash),
+    };
+    const [open] = await mergeOffers([fake, t.s.offer]);
+    expect(open.accepted).toBeUndefined();
+    expect(open.checks.completed).toBe(false);
+    const [done] = await mergeOffers([fake, t.s.offer, r.accepted]);
+    expect(done.accepted).toBe(r.accepted);
+    expect(done.checks.completed).toBe(true);
+  });
+});
+
 describe('verified company', () => {
   test('verified only when the server record, seal key and director all line up', async () => {
     const { offer } = await sealedOffer();

@@ -388,6 +388,13 @@ function supabaseStore(env = process.env, f = fetch) {
         headers: { Prefer: 'return=minimal' },
         body: JSON.stringify(row),
       }),
+    // Only while it still stands as paid in full: a receipt somebody has dealt with since is left alone.
+    markDuplicateReceipt: (txid, record) =>
+      req(`subscription_receipts?txid=eq.${q(txid)}&status=eq.received_pending_allotment`, {
+        method: 'PATCH',
+        headers: { Prefer: 'return=minimal' },
+        body: JSON.stringify({ status: 'received_duplicate', record }),
+      }),
     listReceiptsByRef: async (ref) =>
       (await req(`subscription_receipts?ref=eq.${q(ref)}&select=txid,status&order=created_at.asc&limit=200`)) || [],
     listReceipts: async (alias) =>
@@ -593,6 +600,15 @@ function supabaseStore(env = process.env, f = fetch) {
           body: JSON.stringify(row),
         })) ?? []
       ).length > 0,
+    // The BSV price when a fee payment was first seen (migrations/20270102_name_fee_seen.sql). The first one stays.
+    getFeeSeen: async (txid) =>
+      (await one(`bwallet_paymail_name_fee_seen?txid=eq.${q(txid)}&select=rate&limit=1`))?.rate ?? null,
+    putFeeSeen: (txid, rate) =>
+      req('bwallet_paymail_name_fee_seen?on_conflict=txid', {
+        method: 'POST',
+        headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' },
+        body: JSON.stringify({ txid, rate }),
+      }),
     // Paid-name receipts, oldest first (admin CSV export). `since` = ISO time, optional.
     listNameFees: async ({ since } = {}) =>
       (await req(

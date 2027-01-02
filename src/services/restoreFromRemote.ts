@@ -41,7 +41,11 @@ export type StoreSummary = {
   actions: number;
   /** The spendable default-basket coins by outpoint ("txid.vout"), when the listing gave them. */
   coins?: string[];
+  /** The tokens, NFTs, names and locks by outpoint, when the listing gave them: looked for on the device one by one. */
+  assets?: string[];
 };
+/** Where the wallet keeps what isn't plain BSV. */
+const ASSET_BASKETS = ['1sat', 'bsv21', 'opns', 'lock'];
 
 type ListOutputs = (args: { basket: string; limit: number; offset: number }) => Promise<{
   totalOutputs: number;
@@ -88,8 +92,22 @@ export async function summarizeActive(
       }
     if (page.outputs.length < page_ || offset + page_ >= page.totalOutputs) break;
   }
-  const { totalActions } = await bound(() => wallet.listActions({ labels: [], limit: 1 }), 'the wallet listing');
-  return { outputs, spendableSats, actions: totalActions, coins };
+  const assets: string[] = [];
+  const listAssets = async (basket: string) => {
+    for (let offset = 0; ; offset += page_) {
+      const page = await bound(() => wallet.listOutputs({ basket, limit: page_, offset }), 'the wallet listing');
+      for (const o of page.outputs)
+        if (o.spendable !== false && typeof o.outpoint === 'string' && HAS_TXID.test(o.outpoint))
+          assets.push(normOutpoint(o.outpoint));
+      if (page.outputs.length < page_ || offset + page_ >= page.totalOutputs) break;
+    }
+  };
+  // Side by side: the card's first number waits for this.
+  const [{ totalActions }] = await Promise.all([
+    bound(() => wallet.listActions({ labels: [], limit: 1 }), 'the wallet listing'),
+    ...ASSET_BASKETS.map(listAssets),
+  ]);
+  return { outputs, spendableSats, actions: totalActions, coins, assets };
 }
 
 export const isEmpty = (s: StoreSummary) => s.outputs === 0 && s.actions === 0;
@@ -152,12 +170,13 @@ const n = (x: number) => x.toLocaleString('en-GB');
 export function shortfall(
   local: StoreSummary,
   remote: StoreSummary,
-  o: { actionsHeld?: number; missingCoins?: number } = {},
+  o: { actionsHeld?: number; missingCoins?: number; missingAssets?: number } = {},
 ): string {
   const parts: string[] = [];
   const held = Math.max(local.actions, o.actionsHeld ?? 0);
   if (held < remote.actions) parts.push(`${n(remote.actions - held)} of ${n(remote.actions)} payments`);
   if (o.missingCoins) parts.push(`${n(o.missingCoins)} of ${n(remote.coins?.length ?? 0)} coins`);
+  if (o.missingAssets) parts.push(`${n(o.missingAssets)} of ${n(remote.assets?.length ?? 0)} tokens, NFTs and names`);
   if (parts.length) return `device still holds less than the backup: ${parts.join(' and ')} not on this device`;
   if (local.spendableSats < remote.spendableSats)
     return `device still holds less than the backup: ${n(local.spendableSats)} of ${n(remote.spendableSats)} sats`;
@@ -326,6 +345,17 @@ async function switchVerified(d: SwitchDeps): Promise<SwitchResult> {
     const listed = new Set(found.coins ?? []);
     const unseen = (remote.coins ?? []).filter((c) => !listed.has(c));
     held = unseen.length;
+    // Tokens, NFTs, names and locks carry almost no BSV, so no total above would show that one is missing.
+    const own = new Set(found.assets ?? []);
+    const assets = (remote.assets ?? []).filter((a) => !own.has(a));
+    if (assets.length && d.deviceHolds) {
+      const have = await d.deviceHolds(assets).catch(() => new Set<string>());
+      const missingAssets = assets.filter((a) => !have.has(a)).length;
+      if (missingAssets) {
+        short = shortfall(local, remote, { missingAssets });
+        return false;
+      }
+    }
     if (covers(local, remote) && (!unseen.length || !d.deviceHolds)) return true;
     // Payments: the device's own count in any state (2 Dec 2026). The merge never deletes, so a payment the backup
     // lists is on the device; the inbound check may hold it as failed, as it may hold a coin back. Its coins are what
@@ -394,8 +424,14 @@ export async function switchChecked(d: {
     const after = await d.summarize();
     const there = new Set(after.coins ?? []);
     const missing = (before.coins ?? []).filter((c) => !there.has(c)).length;
-    if (covers(after, before) && !missing) return;
-    reason = missing ? `${n(missing)} of ${n(before.coins?.length ?? 0)} coins missing` : 'some records missing';
+    const assets = new Set(after.assets ?? []);
+    const gone = (before.assets ?? []).filter((a) => !assets.has(a)).length;
+    if (covers(after, before) && !missing && !gone) return;
+    reason = missing
+      ? `${n(missing)} of ${n(before.coins?.length ?? 0)} coins missing`
+      : gone
+        ? `${n(gone)} of ${n(before.assets?.length ?? 0)} tokens, NFTs and names missing`
+        : 'some records missing';
   } catch (e) {
     reason = `it couldn't be read: ${String(e)}`;
   }

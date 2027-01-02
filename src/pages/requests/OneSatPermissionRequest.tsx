@@ -13,6 +13,11 @@ export type OneSatPermissionRequestProps = {
   onResponse: () => void;
 };
 
+/** The prompt cuts long lines off with an ellipsis. What leaves the wallet, and every warning, is read whole. */
+export const WHOLE_LINES = `.onesat-sheet :is(.opp-featured-title, .opp-featured-subtitle-text, .opp-featured-meta-value, .opp-row-value) {
+  white-space: normal; overflow: visible; text-overflow: unset; overflow-wrap: anywhere;
+}`;
+
 /**
  * Render the 1Sat permission prompt fetched from the background's pending
  * map. Approve / reject post `ONE_SAT_PERMISSION_RESPONSE` back to the
@@ -76,6 +81,7 @@ export const OneSatPermissionRequestPage = ({ request, onResponse }: OneSatPermi
 
   return (
     <div
+      className="onesat-sheet"
       style={{
         width: '100%',
         height: '100%',
@@ -86,6 +92,7 @@ export const OneSatPermissionRequestPage = ({ request, onResponse }: OneSatPermi
         justifyContent: 'center',
       }}
     >
+      <style>{WHOLE_LINES}</style>
       {usbError && (
         <p className="text-xs text-center m-0 pt-2" style={{ color: '#ef4444' }}>
           {usbError}

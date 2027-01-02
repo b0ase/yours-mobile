@@ -157,6 +157,24 @@ describe('runDoor', () => {
     expect(again.admitted).toBe(0);
   });
 
+  test('no room to record the ticket: none is sent, and the host is told', async () => {
+    const ls = localStorage;
+    const set = ls.setItem;
+    let tickets = 0;
+    inbox = [msg('m1', req())];
+    ls.setItem = (k: string, v: string) => {
+      if (k.includes('spacedoor')) throw new Error('QuotaExceededError');
+      set.call(ls, k, v);
+    };
+    try {
+      const r = await run(async () => (tickets++, 'd'.repeat(64)));
+      expect([r.admitted, r.check, tickets]).toEqual([0, 1, 0]);
+      expect(r.lastNote).toBe(door.DOOR_NOT_KEPT);
+    } finally {
+      ls.setItem = set;
+    }
+  });
+
   test('a payment smaller than claimed is refused and not taken', async () => {
     paidSats = 100;
     inbox = [msg('m1', req())];

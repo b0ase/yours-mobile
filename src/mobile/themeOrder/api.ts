@@ -2,7 +2,7 @@ import { buildOrdinalCustomInstructions, ORDINALS_BASKET, P1SAT_PROTOCOL, type O
 import { buildInscriptionScript } from '@1sat/templates';
 import { GuardedPayError, guardedPay, scriptAddress, type Shown } from '../../services/guardedPay';
 import type { WalletInterface } from '@bsv/sdk';
-import { P2PKH, PublicKey, Random, Utils } from '@bsv/sdk';
+import { P2PKH, PublicKey, Random, Transaction, Utils } from '@bsv/sdk';
 import { storeReceiptMap, storeReceiptSvg, STORE_RECEIPT_TYPE, type StoreReceipt } from '../storeReceipt/receipt';
 import type { Fetch } from '../names/names';
 import { signRequest } from '../names/paymail';
@@ -79,6 +79,8 @@ export const isNotConfigured = (e: unknown) => e instanceof ThemeOrderError && e
 export const isPaymentPending = (e: unknown) => e instanceof ThemeOrderError && e.code === 'payment_pending';
 
 const MESSAGES: Record<string, string> = {
+  earlier_price:
+    'An earlier payment for this, at a higher price, is still being settled, so nothing was paid now. Close the Store, open it again in a few minutes and check before you pay.',
   not_configured: 'Orders open soon',
   slug_taken: 'That web address is taken. Try another.',
   slug_reserved: 'That web address is reserved.',
@@ -505,6 +507,17 @@ async function receiptOutput(ctx: OneSatContext, r: StoreReceipt, art: string | 
   };
 }
 
+/** What a signed Store payment pays, from the outputs before its memo (the rest are the receipt and change). */
+const paidToStore = (beefHex: string): number => {
+  try {
+    const outs = Transaction.fromAtomicBEEF(Utils.toArray(beefHex, 'hex')).outputs;
+    const memo = outs.findIndex((o) => storeMemo(o.lockingScript.toHex()) !== null);
+    return outs.slice(0, Math.max(memo, 0)).reduce((n, o) => n + (o.satoshis ?? 0), 0);
+  } catch {
+    return 0;
+  }
+};
+
 /**
  * Call only after the user pressed Pay on the approval sheet. The receipt rides in the same transaction. The payment
  * is signed, backed up, then broadcast by the wallet, then claimed (storePay.ts).
@@ -520,6 +533,9 @@ export const payBuyQuote = async (
   // never sign a second. One found dead (never sent, gone from the wallet, not on chain) is cleared (F3).
   const kept = pruneOutbox(deps.outbox, now(deps)).find((e) => e.kind === 'buy' && e.key === q.pack);
   if (kept) {
+    // It pays what was agreed then. At another price, paying it now is not what this tap said.
+    if (kept.quoteId !== q.quote_id && paidToStore(kept.beefHex) > q.outputs.reduce((n, o) => n + o.satoshis, 0))
+      throw new ThemeOrderError(MESSAGES.earlier_price, 'earlier_price', 409);
     const done = await finishBuy(ctx, f, kept, deps).catch((e: unknown) => {
       if (e instanceof StorePayError && (e.code === 'cleared' || e.code === 'refused_cleared')) return null;
       throw e;

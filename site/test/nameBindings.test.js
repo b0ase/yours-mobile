@@ -219,6 +219,71 @@ describe('two-party handover (no operator recovery)', () => {
     expect(st === 200).toBe(moved);
   });
 
+  test('a release older than the name’s newest version can’t be accepted; sent again, it can', async () => {
+    const a = user();
+    const b = user();
+    const s = handoverStore([{ alias: 'npg', identity_key: a.identityKey, kind: 'plain' }]);
+    const h = pm.makeHandlers({ store: s, env: ENV });
+    await h.bind({}, await a.sign('bind', { alias: 'npg', seq: '1' }));
+    await h['handover-release']({}, await a.sign('release', { alias: 'npg', to: b.identityKey, seq: '2' }));
+    await h.bind({}, await a.sign('bind', { alias: 'npg', seq: '2' }));
+    await h.bind({}, await a.sign('bind', { alias: 'npg', seq: '3' }));
+    expect((await h['handover-accept']({}, await b.sign('bind', { alias: 'npg', seq: '2' })))[0]).toBe(409);
+    const [, out] = await h.pki({ handle: 'npg@pay.test' });
+    expect(out.pubkey).toBe(a.identityKey);
+    expect(out.binding.seq).toBe(3);
+    await h['handover-release']({}, await a.sign('release', { alias: 'npg', to: b.identityKey, seq: '4' }));
+    expect((await h['handover-accept']({}, await b.sign('bind', { alias: 'npg', seq: '4' })))[0]).toBe(200);
+  });
+
+  test('a name moved here with its last owner’s signature still on it can be sent on: the right number is said', async () => {
+    const [a, b, c] = [user(), user(), user()];
+    const s = handoverStore([{ alias: 'npg', identity_key: a.identityKey, kind: 'plain' }]);
+    const h = pm.makeHandlers({ store: s, env: ENV });
+    for (const seq of ['1', '2', '3']) await h.bind({}, await a.sign('bind', { alias: 'npg', seq }));
+    (await s.getAlias('npg')).identity_key = b.identityKey;
+    const release = async (seq) =>
+      h['handover-release']({}, await b.sign('release', { alias: 'npg', to: c.identityKey, seq: String(seq) }));
+    expect(await release(1)).toEqual([409, { error: 'seq must go up', seq: 3 }]);
+    expect((await release(4))[0]).toBe(200);
+    expect((await h['handover-accept']({}, await c.sign('bind', { alias: 'npg', seq: '4' })))[0]).toBe(200);
+    expect((await s.getAlias('npg')).identity_key).toBe(c.identityKey);
+  });
+
+  test('a version far ahead is refused, so whoever gets the name can always sign it and send it on', async () => {
+    const a = user();
+    const b = user();
+    const TOP = 2_147_483_647;
+    const s = handoverStore([{ alias: 'npg', identity_key: a.identityKey, kind: 'plain' }]);
+    const h = pm.makeHandlers({ store: s, env: ENV });
+    const release = async (from, to, seq) =>
+      (
+        await h['handover-release'](
+          {},
+          await from.sign('release', { alias: 'npg', to: to.identityKey, seq: String(seq) }),
+        )
+      )[0];
+    expect((await h.bind({}, await a.sign('bind', { alias: 'npg', seq: String(TOP) })))[0]).toBe(400);
+    expect(await release(a, b, TOP)).toBe(400);
+    // One that was waiting from before there was a limit.
+    await s.putHandover({
+      alias: 'npg',
+      from_key: a.identityKey,
+      to_key: b.identityKey,
+      seq: TOP,
+      release_sig: 'ab',
+      release_ts: 1,
+    });
+    expect((await h['handover-accept']({}, await b.sign('bind', { alias: 'npg', seq: String(TOP) })))[0]).toBe(409);
+    expect((await s.getAlias('npg')).identity_key).toBe(a.identityKey);
+    // The usual steps go on working, and so does a name that is already high up.
+    expect(await release(a, b, 1)).toBe(200);
+    expect((await h['handover-accept']({}, await b.sign('bind', { alias: 'npg', seq: '1' })))[0]).toBe(200);
+    await s.putBinding({ ...(await s.getBinding('npg')), seq: TOP });
+    expect((await h.bind({}, await b.sign('bind', { alias: 'npg', seq: String(TOP + 1) })))[0]).toBe(200);
+    expect(await release(b, a, TOP + 2)).toBe(200);
+  });
+
   test('the owner can cancel a release before it is accepted', async () => {
     const a = user();
     const b = user();

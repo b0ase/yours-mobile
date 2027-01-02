@@ -14,6 +14,7 @@
  * Pure (no chrome APIs, timers injected) so it can be unit tested.
  */
 
+import { onceSiteKey } from './sessionDenials';
 import { cutTo, plainName, plainText } from './plainText';
 import { BLOCK_SITE_BASKET, basketDisplayName, isIdentityBasket, isReservedBasket } from './reservedBaskets';
 import { isSealRequestId, type SealSheet } from './sealPass';
@@ -161,6 +162,11 @@ export interface BundleRequest {
    * (outsiderWarning.ts), so a request that lost this gets nothing.
    */
   claims?: { app: string; can: string; yours: string };
+  /**
+   * A sign-in to one service, known only by its key (services/servicePeers.ts): the other sites that already use it for
+   * this person. With any, its line is red, names them and starts unticked.
+   */
+  service?: { usedBy: string[] };
   /** The person left this unticked before and has now done something that asks for it again (leftUnticked.ts). */
   leftBefore?: boolean;
 }
@@ -629,8 +635,15 @@ export const isRiskyRequest = (r: BundleRequest): boolean => {
   if (isKeyLinkRequest(r)) return true;
   // A certificate added or deleted (certificateCalls.ts): never pre-ticked, even alone; a delete can't be undone.
   if (isCertificateCallRequest(r)) return true;
+  // A service another site already signs in to for this person: this site would be able to act as them there.
+  if (r.service?.usedBy.length) return true;
   return false;
 };
+
+/** A site asking to list the certificates this wallet holds (the toolbox's own name for it). */
+const isCertificateList = (r: Pick<BundleRequest, 'type' | 'protocolID'>): boolean =>
+  r.type === 'protocol' && r.protocolID?.[1] === 'certificate list';
+export const CERTIFICATE_LIST_LINE = 'See which ID certificates you hold, now and later. Not what they say about you';
 
 /** A site adding or deleting a certificate, from the guard (certificateCalls.ts) or the manager's own protocol name. */
 export const isCertificateCallRequest = (r: Pick<BundleRequest, 'type' | 'certificateCall' | 'protocolID'>): boolean =>
@@ -944,6 +957,8 @@ const lineText = (r: BundleRequest): string => {
         return siteKeyLine(originHost(r.originator));
       const label = actionLabelOf(r);
       if (label) return labelLineText(label);
+      if (isCertificateList(r)) return CERTIFICATE_LIST_LINE;
+      if (r.service) return 'Sign in to a service as you, and act as you there';
       if (isSharedKeyRequest(r)) return sharedLineText(r);
       const op = grantOperation(r);
       const name = saidName(r);
@@ -1131,6 +1146,28 @@ const tellApart = (lines: SheetLine[]): void => {
   for (const g of alike()) g.forEach((l, i) => add(l, `Request ${i + 1} of ${g.length} that read the same`));
 };
 
+const HOST_ON_ROW = 32;
+/**
+ * A host short enough for a note, cut in the middle: its start, then always the whole of the domain somebody had to
+ * register, which is the part that says whose site it is.
+ */
+export const shortHost = (host: string): string => {
+  if (host.length <= HOST_ON_ROW) return host;
+  const whose = onceSiteKey(host);
+  const room = HOST_ON_ROW - whose.length - 2;
+  return whose === host ? host : room > 3 ? `${host.slice(0, room)}….${whose}` : `….${whose}`;
+};
+/** The other sites by name while they are short, else one and how many: this note must fit beside its tick. */
+const usedByNote = (sites: string[], asking: string) => {
+  const names = sites.slice(0, 2).map(shortHost);
+  const both = sites.length <= 2 && names.join('').length <= HOST_ON_ROW;
+  const others = sites.length - 1;
+  const where = both
+    ? names.join(' and ')
+    : `${names[0]}${others ? ` and ${others} other site${others === 1 ? '' : 's'}` : ''}`;
+  // What was seen, and no more: another site using it too is often quite ordinary.
+  return `Also used by ${where}. Allow only if you trust ${shortHost(asking)} with your account there`;
+};
 /** Beside the line, always: who is asking is only what it says. */
 export const claimNote = (app: string) =>
   `This connection says it is ${app}. Only allow it if you started it from ${app} yourself.`;
@@ -1236,6 +1273,8 @@ export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'i
     // the calls line (getCallSession). On bPhoneX's connect card (connectWith) the last two start as one constant says.
     // A contact to save (saveContact) is the whole of its own sheet, whose button says Save; beside anything else it is
     // not ticked.
+    // Which certificates someone holds: asked on its own, the button is the answer; in with other things, they tick it.
+    const listBeside = isCertificateList(r) && bundle.items.length > 1;
     const saveAlone = isContactSaveRequestId(r.requestID) && !r.addedLive && bundle.items.length === 1;
     const checked =
       !r.claims &&
@@ -1243,6 +1282,7 @@ export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'i
       !r.collectiblesRead &&
       !r.collectibleProof &&
       !r.mailRead &&
+      !listBeside &&
       ((!r.contactsRead && !r.callSession) ||
         (CONNECT_EXTRAS_TICKED && connecting && !!r.connectWith && !r.addedLive)) &&
       (!r.contactSave || saveAlone) &&
@@ -1261,6 +1301,7 @@ export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'i
       ...rowExtras(r),
       ...(r.claims ? { byHand: true as const, yours: r.claims.yours, notes: [claimNote(r.claims.app)] } : {}),
       ...(r.contactSave ? { notes: r.contactSave.notes } : r.callSession ? { notes: [CALL_SESSION_NOTE] } : {}),
+      ...(r.service?.usedBy.length ? { notes: [usedByNote(r.service.usedBy, originHost(bundle.originator))] } : {}),
       ...(r.type === 'certificate' ? certificateLineExtras(r) : {}),
       risky,
       checked,

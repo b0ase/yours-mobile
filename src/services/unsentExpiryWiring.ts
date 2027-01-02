@@ -8,6 +8,7 @@
  */
 import { Transaction, type ListActionsArgs, type ListActionsResult, type WalletInterface } from '@bsv/sdk';
 import { wocSpentStatus } from './coinPreflight';
+import { buriedLookup } from './neverGoes';
 import { eitherChainSource, oneSatChainLookups } from './chainSources';
 import { wocChainLookups } from './seedChange';
 import {
@@ -131,6 +132,7 @@ export function makeExpiryDeps(w: ExpiryWiring): ExpiryDeps {
     // automatic coin check's rule decides "confirmed" (WhatsOnChain confirmed, or WhatsOnChain and the 1Sat index
     // naming the same spender); each WhatsOnChain lookup has a 5 s deadline (iOS 15-safe).
     conflict: conflictCheck({
+      buried: buriedLookup(f),
       // The 1Sat index takes "txid_vout", as every other caller sends it (storageReconcileBackground).
       index: txo?.getSpends
         ? (o: string[]) =>

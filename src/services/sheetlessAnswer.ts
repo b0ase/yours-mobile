@@ -39,6 +39,8 @@ export type SheetlessDeps = {
   mintIntents: Map<string, MintIntent & { spendSeen?: boolean }>;
   /** The site's running stream pass, already looked up (undefined without allowances). */
   streamPass: StreamPass | undefined;
+  /** The outputs of the action that raised a spending request, or undefined when that isn't certain. */
+  paysOf?: (request: SheetlessRequest) => string | undefined;
   /** The originator in the stream pass's form. */
   normalize: (originator: string) => string;
   now?: () => number;
@@ -62,7 +64,12 @@ export const answerWithoutSheet = (request: SheetlessRequest, deps: SheetlessDep
       return wallet.grantPermission(oneUseGrant(request.requestID));
   }
   const pass = deps.streamPass;
-  if (pass && request.originator && passCovers(pass, { ...request, originator: deps.normalize(request.originator) })) {
+  const asked = pass && {
+    ...request,
+    originator: request.originator && deps.normalize(request.originator),
+    pays: request.type === 'spending' ? deps.paysOf?.(request) : undefined,
+  };
+  if (pass && asked && passCovers(pass, asked)) {
     if (request.type === 'spending') pass.charged = request.spending?.satoshis;
     // No await before this call (see above).
     return wallet.grantPermission(oneUseGrant(request.requestID));

@@ -47,6 +47,7 @@ import { BottomMenuContext } from '../../contexts/BottomMenuContext';
 import { asMenuItem } from '../tabs/tabs';
 import { socialCloseTarget } from '../names/handlePrompt';
 import { BchatClient, defaultHttp, saveSession, type SignInItem } from '../chat/api';
+import { dropDrafts } from '../chat/drafts';
 import { isNative } from '../native';
 import { deviceOwnerAuth } from '../deviceOwnerAuth';
 import { IDMAP_OPEN_EVENT, SIGNINS_OPEN_EVENT, signInRow, takeIdentityMapRequest, takeSignInsRequest } from './signIns';
@@ -832,6 +833,7 @@ export const FeedSettings = ({ Section, Row, Divider, part }: Props) => {
             }
             onClick={() => {
               saveSession(null);
+              dropDrafts();
               setChatSignedOut(true);
             }}
             isFirst

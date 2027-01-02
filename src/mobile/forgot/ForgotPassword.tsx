@@ -1,27 +1,49 @@
-import { useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
+import { useServiceContext } from '../../hooks/useServiceContext';
 import type { Theme } from '../../theme.types';
-import { sheet } from '../biometricUnlock';
 import { YoursNative } from '../native';
+import { openWithPasskey } from '../passkey/askPasskey';
+import { saveBackupFile } from '../passkey/passkeyUi';
+import { loadLocalBackups, loadPasskeyUnlock } from '../passkey/seedBackup';
+import { accountLines, accountsHere } from './readWordsAnswer';
+import type { Accepted } from './removalConsent';
 import { forgotPasswordWipe, wipeLocalWallet } from './wipe';
+import { wordsWarning } from './wordsWarning';
+import { WordsWarningView } from './WordsWarningView';
 
 /** Unlock-screen escape hatch: wipe this device's wallet and restore from the 12 words. */
 export const ForgotPassword = ({ theme }: { theme: Theme }) => {
+  const { chromeStorageService } = useServiceContext();
+  const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
-  const run = async () => {
-    if (busy) return;
-    const ok = await sheet(
-      'Restore with recovery phrase?',
-      "This removes the wallet stored on this device. You can restore it from your 12 words, but some coins also need this wallet's records: change from older versions, payments from other wallets or to your $name, and time-locked coins. If your wallet has a Remote Backup, those come back with your 12 words; a backup file needs the password it was made with. If you're not sure, email support@bwalletx.com before you remove anything.",
-      'Remove and restore',
-      'Cancel',
-    );
-    if (!ok) return;
+  // The wallet is locked: nothing in it can be read. Only the accounts' names are known.
+  const load = useCallback(
+    async () =>
+      wordsWarning(
+        { kind: 'locked' },
+        {
+          about: 'wallet',
+          accounts: accountLines(accountsHere(chromeStorageService), null),
+          passkey: !!loadPasskeyUnlock(),
+          sealed: loadLocalBackups().length,
+        },
+      ),
+    [chromeStorageService],
+  );
+  const passkey = useMemo(() => asking && !!loadPasskeyUnlock(), [asking]);
+  const saveSealed = async () => {
+    let said = '';
+    for (const b of loadLocalBackups()) said = await saveBackupFile(b);
+    return said;
+  };
+  const run = async (accepted: Accepted) => {
+    setAsking(false);
     setBusy(true);
     setError('');
     const failed = await forgotPasswordWipe(
-      () => wipeLocalWallet({ chrome, native: YoursNative }),
+      () => wipeLocalWallet({ accepted, chrome, native: YoursNative }),
       () => window.location.reload(),
     );
     if (failed) {
@@ -34,7 +56,7 @@ export const ForgotPassword = ({ theme }: { theme: Theme }) => {
     <>
       <button
         type="button"
-        onClick={() => void run()}
+        onClick={() => setAsking(true)}
         disabled={busy}
         className="text-xs bg-transparent border-none p-2 mt-4 underline underline-offset-2 disabled:opacity-50"
         style={{ color: theme.color.global.gray, fontFamily: "'Inter', Arial, Helvetica, sans-serif" }}
@@ -49,6 +71,25 @@ export const ForgotPassword = ({ theme }: { theme: Theme }) => {
         >
           {error}
         </p>
+      )}
+      {asking && (
+        <WordsWarningView
+          account="wallet"
+          load={load}
+          removeLabel="Remove this wallet and restore from my words"
+          stay="Try the password again"
+          onPasskey={
+            passkey
+              ? () => {
+                  setAsking(false);
+                  openWithPasskey();
+                }
+              : undefined
+          }
+          onSaveSealed={saveSealed}
+          onCancel={() => setAsking(false)}
+          onRemove={(a) => void run(a)}
+        />
       )}
     </>
   );

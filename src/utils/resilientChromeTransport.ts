@@ -12,6 +12,8 @@
  */
 import { NOT_DELIVERED } from './sendErrors';
 import { APP_NAME } from '../mobile/storeBuild';
+import { holdForPayment } from '../mobile/account/payingNow';
+import { approvalIdOf } from '../services/approvalIds';
 import { ACCOUNT_CHANGED_CODE, AccountChangedError, PAYS_OR_SIGNS } from '../services/pageAccount';
 
 type Send = (message: unknown, cb: (response: unknown) => void) => void;
@@ -41,7 +43,9 @@ export type PageAccount = {
 const once = (rt: Runtime, action: string, params: unknown, account?: string): Promise<unknown> =>
   new Promise((resolve, reject) => {
     try {
-      rt.sendMessage({ action, params, originator: rt.id, ...(account && { account }) }, (response) => {
+      const approval = approvalIdOf(params);
+      const named = { ...(account && { account }), ...(approval && { approval }) };
+      rt.sendMessage({ action, params, originator: rt.id, ...named }, (response) => {
         const le = rt.lastError;
         if (le) {
           const m = le.message || 'Chrome messaging failed';
@@ -103,6 +107,8 @@ export const makeResilientTransport =
         throw e;
       }
     };
+    // While it pays, a tapped notice doesn't take the screen away (mobile/account/payingNow.ts).
+    const done = action === 'createAction' || action === 'signAction' ? holdForPayment() : undefined;
     try {
       return await send();
     } catch (e) {
@@ -111,6 +117,8 @@ export const makeResilientTransport =
         `[transport] ${action} not delivered (${(e as Error).message}); waking the background and retrying once`,
       );
       await wait(300);
-      return send();
+      return await send();
+    } finally {
+      done?.();
     }
   };

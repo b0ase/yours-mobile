@@ -130,8 +130,8 @@ export const YouPage = () => {
             onClick={() => setView({ v: 'rooms' })}
           />
           <p className="text-xs" style={{ color: MUTED }}>
-            Everything here belongs to your key, not to this phone. Restore your 12 words anywhere and it all comes back
-            the same. Nothing is ever created for you automatically.
+            Everything here belongs to your key, not to this phone. Your 12 words open the same key anywhere. To keep
+            everything that goes with it, save a backup file too. Nothing is ever created for you automatically.
           </p>
           <div className="rounded-2xl p-3 mt-1" style={{ background: PANEL, border: `1px solid ${LINE}` }}>
             <div className="text-[10px] uppercase tracking-widest mb-2" style={{ color: MUTED }}>

@@ -1,6 +1,7 @@
 import { PublicKey, Utils } from '@bsv/sdk';
 import type { OneSatContext } from '@1sat/actions';
 import { BchatClient, ChatApiError, defaultHttp, saveSession } from '../chat/api';
+import { draftsKey, dropDrafts } from '../chat/drafts';
 import { isNative } from '../native';
 import { signedInClient, identityKeyOf } from '../kyc/kycWallet';
 import { collectPaymailInbox, deletePaymail, lookupPaymail, paymailEnabled } from '../names/paymail';
@@ -10,6 +11,7 @@ import { clearUgcLocal, normHandle } from '../ugc/ugc';
 import { clearHelpDeskUnpin } from '../chat/helpDeskPin';
 import { bsvLockScanKeys } from '../locks/lockFinder';
 import { vouchersKey } from '../vouchers/api';
+import { mustBeAccepted, type Accepted } from '../forgot/removalConsent';
 import { settleWithin, within } from '../../utils/settleWithin';
 import { CLOSE_FOR_RELOAD_CAP_MS } from './closeForReload';
 
@@ -69,16 +71,20 @@ export const localKeysFor = (identityKey: string) => {
     `bwallet.kyc.summary.${identityKey}`,
     `bwallet.kyc.investor.${identityKey}`,
     `bwallet.kyc.audit.${identityKey}`,
-    ...(address ? [...bsvLockScanKeys(address), `bwx.tokenLocks.scanned.${address}`, vouchersKey(address)] : []),
+    ...(address
+      ? [...bsvLockScanKeys(address), `bwx.tokenLocks.scanned.${address}`, vouchersKey(address), draftsKey(address)]
+      : []),
   ];
 };
 
 export const deleteAccount = async (
   ctx: OneSatContext,
-  opts: { f?: Fetch; onStep?: (s: DeleteStep) => void } = {},
+  /** `accepted`: the answered warning about the 12 words. The name and its payment records go in here, for good. */
+  opts: { accepted: Accepted | null; f?: Fetch; onStep?: (s: DeleteStep) => void },
 ): Promise<DeleteResult> => {
   const f: Fetch = opts.f ?? ((u, i) => fetch(u, i));
   const identityKey = await identityKeyOf(ctx);
+  mustBeAccepted(opts.accepted, addressOf(identityKey));
   const notes: string[] = [];
 
   // 1. Paymail. Collect anything waiting first, so no payment is stranded.
@@ -129,6 +135,7 @@ export const deleteAccount = async (
   // 3. This account's local data.
   opts.onStep?.('local');
   saveSession(null);
+  dropDrafts();
   clearConsents();
   clearUgcLocal();
   clearHelpDeskUnpin();

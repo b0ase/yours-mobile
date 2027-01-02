@@ -246,7 +246,7 @@ describe('the label gates hold through the sheet-free branch', () => {
     });
     return { sheet: answered === null, granted };
   };
-  const pass: StreamPass = { grantId: 'g', originator: SITE, label: 'bvideox records', maxSats: 5000 };
+  const pass: StreamPass = { grantId: 'g', originator: SITE, label: 'bvideox records', maxSats: 5000, pays: 'h' };
 
   for (const [name, opts] of [
     ['a running mint', { mint: true }],

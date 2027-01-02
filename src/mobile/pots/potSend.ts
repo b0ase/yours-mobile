@@ -8,6 +8,7 @@ import { payeeDestination, type PayeeDestination } from './payeeBinding';
 import { isPayingPot, type Payee } from './pots';
 import { PNEE_TOKEN_ID } from '../notes/pnee';
 import { assertNotPaused } from '../config/killSwitch';
+import { isJigOutput, JIG_DUST, runOrUnknownTxids } from '../../sweep/runGuard';
 import { pickPneeInputs, pneeOverlayFee, type PneeCandidate } from './pneePot';
 
 /**
@@ -19,6 +20,8 @@ import { pickPneeInputs, pneeOverlayFee, type PneeCandidate } from './pneePot';
 
 let services: OneSatServices | null = null;
 const svc = () => (services ??= new OneSatServices('main'));
+/** Tests: the services to ask instead. */
+export const setPotServices = (s: unknown) => void (services = s as OneSatServices | null);
 
 const potAccount = (store: ChromeStorageService, potId: string) =>
   store.getAllAccounts().find((a) => a.addresses.identityAddress === potId) ?? null;
@@ -39,8 +42,16 @@ const allCoins = async (address: string): Promise<Coin[]> => {
     .filter((c) => c.txid && Number.isFinite(c.vout));
 };
 
-// Never spend 1-sat outputs (ordinals, tokens) as fee coins.
-const potCoins = async (address: string): Promise<Coin[]> => (await allCoins(address)).filter((c) => c.sats > 1);
+/**
+ * A pot's money. Never 1-sat outputs (ordinals, tokens), nor a coin of a Run NFT's size that is one, or whose transaction
+ * can't be read. An NFT of any other size is found when its transaction is read to spend it (isJigOutput below).
+ */
+const potCoins = async (address: string): Promise<Coin[]> => {
+  const coins = (await allCoins(address)).filter((c) => c.sats > 1);
+  const sized = coins.filter((c) => JIG_DUST.has(c.sats)).map((c) => c.txid);
+  const keep = sized.length ? await runOrUnknownTxids(sized, (t) => svc().beef.getRawTx(t)) : new Set<string>();
+  return coins.filter((c) => !(JIG_DUST.has(c.sats) && keep.has(c.txid)));
+};
 
 /** A pot's spendable BSV in sats (its own P2PKH coins). */
 export const potBalanceSats = async (store: ChromeStorageService, potId: string): Promise<number> => {
@@ -122,8 +133,10 @@ export const signFromPot = async (
   for (const c of coins.sort((a, b) => b.sats - a.sats)) {
     const raw = await svc().beef.getRawTx(c.txid);
     if (!raw.length) continue;
+    const source = Transaction.fromBinary([...raw]);
+    if (isJigOutput(source, c.vout)) continue;
     tx.addInput({
-      sourceTransaction: Transaction.fromBinary([...raw]),
+      sourceTransaction: source,
       sourceOutputIndex: c.vout,
       sequence: 0xffffffff,
       unlockingScriptTemplate: new P2PKH().unlock(pk),
@@ -279,8 +292,10 @@ export const signPneeFromPot = async (
     if (added >= satsNeed + 1000) break;
     const beef = await svc().beef.getBeef(c.txid);
     if (!beef.length) continue;
+    const source = Transaction.fromBEEF([...beef], c.txid);
+    if (isJigOutput(source, c.vout)) continue;
     tx.addInput({
-      sourceTransaction: Transaction.fromBEEF([...beef], c.txid),
+      sourceTransaction: source,
       sourceOutputIndex: c.vout,
       sequence: 0xffffffff,
       unlockingScriptTemplate: new P2PKH().unlock(pk),

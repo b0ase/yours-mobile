@@ -327,6 +327,20 @@ describe('it went out but the answer stalled (RB\'s dba9333f…): the chain or 1
     expect(w.calls.length).toBe(1);
   });
 
+  test('the same amount from somebody else: not taken for ours when the wallet lists ours as another transaction', async () => {
+    const now = Date.now();
+    const landed = async () => OTHER_TX;
+    setPending('k-stranger', { label: 'bwx-pay-s', sats: 5, at: now });
+    const mine = { listActions: async () => ({ actions: [{ txid: TX, status: 'unprocessed' }] }) };
+    const o = { onChain: async () => false, landed, now };
+    expect((await resolvePending('k-stranger', mine, o)).state).toBe('pending');
+    expect(getPending('k-stranger')).not.toBeNull();
+    expect(await resolvePending('k-stranger', mine, { ...o, landed: async () => TX })).toEqual({
+      state: 'sent',
+      txid: TX,
+    });
+  });
+
   test('after a reload: the wallet lists nothing, the chain has it: Sent', async () => {
     const id = tokenId(21);
     setPending(indexPayKey(id), {

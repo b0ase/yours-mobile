@@ -4,7 +4,7 @@ import { isReservedProtocol } from '../../services/reservedProtocols';
 import type { Sealed } from '../bmail/envelope';
 import type { Received } from '../bmail/store';
 import { bytesToSealed, sealedToBytes } from '../bmail/envelope';
-import { checkConfirmations, disputeLine, ingestMail, payWorker, type Send } from './api';
+import { checkConfirmations, disputeLine, ingestMail, notePaidSince, payWorker, type Send } from './api';
 import { addStatement, closeDispute, emptyLedger, notePayment, payCsv, periods, highPrice, totalsOf } from './ledger';
 import {
   PAY_PROTOCOL,
@@ -227,6 +227,19 @@ describe('pay statements', () => {
     l = notePayment(l, { txid, sats: a.netSats, statementId: a.id, status: 'confirmed', at: 3 });
     l = notePayment(l, { txid, sats: a.netSats, statementId: a.id, status: 'uncertain', at: 4 });
     expect(l.payments[0].status).toBe('confirmed');
+  });
+
+  test('a mined transaction that brought this wallet nothing is never shown as received; once it did, it counts', async () => {
+    await payWorker(payerW, base(), { send: relay(payer, { bad: true }) });
+    let l = await workerSync();
+    const mined = async () => ({}) as never;
+    l = await checkConfirmations(l, mined);
+    expect(l.payments[0].status).toBe('uncertain');
+    expect(periods(l)[0].receivedCents).toBe(0);
+    const sats = l.payments[0].sats;
+    l = await checkConfirmations(notePaidSince(l, [{ ...box[0], verifiedSats: sats }]), mined);
+    expect(l.payments[0]).toMatchObject({ status: 'confirmed', sats });
+    expect(periods(l)[0].receivedCents).toBe(85_000);
   });
 
   test('uncertain transfer: shown as pending but flagged, and the payer acts next', async () => {

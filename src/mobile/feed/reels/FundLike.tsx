@@ -5,6 +5,7 @@
  * bWalletX only: it lives in BexReel, which is absent from a store build (BEX_REEL_ENABLED), and it also
  * checks marketTradingEnabled / tokenRoomsEnabled.
  */
+import { usePayments } from '../../../hooks/usePayments';
 import { useState, type ReactNode } from 'react';
 import { HOLDERS_ROOM_LABEL } from '../../chat/roomClass';
 import { createPortal } from 'react-dom';
@@ -65,6 +66,7 @@ type Buy = Extract<LikePlan, { kind: 'buy' }> & { overlayFee: number };
 
 export const FundLike = ({ tokenId, ticker, rate }: { tokenId: string; ticker: string; rate: number }) => {
   const { apiContext, chromeStorageService } = useServiceContext();
+  const payOnce = usePayments(apiContext);
   const { addSnackbar } = useSnackbar();
   const { handleSelect } = useBottomMenu();
   const [liked, setLiked] = useState(() => loadFundLikes().has(tokenId.toLowerCase()));
@@ -84,46 +86,47 @@ export const FundLike = ({ tokenId, ticker, rate }: { tokenId: string; ticker: s
     handleSelect(asMenuItem('chat'));
   };
 
-  const buy = async (p: Buy) => {
-    setBusy(true);
-    try {
-      const outpoint = walletOutpoint(p.listing.outpoint);
-      await assertOrdLockV2(outpoint);
-      // Checked before signing: the wallet pays exactly the price on the sheet, or nothing.
-      const checked = await checkedPurchaseContext(apiContext, {
-        tokenId,
-        outpoint,
-        amount: BigInt(p.listing.amount ?? '0'),
-        priceSats: p.priceSats,
-        maxOverlayFee: p.overlayFee,
-      });
-      const res = await buyBsv21.execute(purchaseContext(checked, outpoint), {
-        tokenId,
-        outpoint,
-        amount: p.listing.amount ?? '0',
-        ...MODULE_FINISHES,
-      });
-      if (!res.txid || res.error) return addSnackbar(purchaseError(res.error), 'error');
-      void showOnWallet(chromeStorageService, tokenId);
-      addHistory({
-        txid: res.txid,
-        tokenId,
-        symbol: ticker,
-        amountLabel: p.listing.label,
-        totalSats: p.totalSats,
-        at: Date.now(),
-      });
-      clearMarketCache();
-      addFundLike(tokenId);
-      setLiked(true);
-      setPending(null);
-      setJoined(true);
-    } catch (e) {
-      addSnackbar(purchaseError(e), 'error');
-    } finally {
-      setBusy(false);
-    }
-  };
+  const buy = (p: Buy) =>
+    payOnce(p.listing.outpoint, async (apiContext) => {
+      setBusy(true);
+      try {
+        const outpoint = walletOutpoint(p.listing.outpoint);
+        await assertOrdLockV2(outpoint);
+        // Checked before signing: the wallet pays exactly the price on the sheet, or nothing.
+        const checked = await checkedPurchaseContext(apiContext, {
+          tokenId,
+          outpoint,
+          amount: BigInt(p.listing.amount ?? '0'),
+          priceSats: p.priceSats,
+          maxOverlayFee: p.overlayFee,
+        });
+        const res = await buyBsv21.execute(purchaseContext(checked, outpoint), {
+          tokenId,
+          outpoint,
+          amount: p.listing.amount ?? '0',
+          ...MODULE_FINISHES,
+        });
+        if (!res.txid || res.error) return addSnackbar(purchaseError(res.error), 'error');
+        void showOnWallet(chromeStorageService, tokenId);
+        addHistory({
+          txid: res.txid,
+          tokenId,
+          symbol: ticker,
+          amountLabel: p.listing.label,
+          totalSats: p.totalSats,
+          at: Date.now(),
+        });
+        clearMarketCache();
+        addFundLike(tokenId);
+        setLiked(true);
+        setPending(null);
+        setJoined(true);
+      } catch (e) {
+        addSnackbar(purchaseError(e), 'error');
+      } finally {
+        setBusy(false);
+      }
+    });
 
   const tap = async () => {
     if (busy) return;

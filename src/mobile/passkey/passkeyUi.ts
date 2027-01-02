@@ -1,3 +1,4 @@
+import { APP_NAME } from '../storeBuild';
 import { useEffect, useState } from 'react';
 import { detectPrfSupport, rpIdFor, SEEDLESS_ENABLED } from './prf';
 import { backupFileName, type SeedBackupBlob } from './seedBackup';
@@ -40,7 +41,7 @@ export const saveBackupFile = async (blob: SeedBackupBlob): Promise<string> => {
   const nav = typeof navigator === 'undefined' ? undefined : navigator;
   if (nav?.canShare?.({ files: [file] }) && nav.share) {
     try {
-      await nav.share({ files: [file], title: 'bWalletX recovery file' });
+      await nav.share({ files: [file], title: `${APP_NAME} recovery file` });
       return 'Pick "Save to Files" (or Mail, Drive) in the sheet to keep it.';
     } catch (e) {
       if (e instanceof DOMException && e.name === 'AbortError') return 'Not saved. Tap the button to try again.';

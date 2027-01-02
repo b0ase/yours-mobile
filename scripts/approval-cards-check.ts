@@ -5,7 +5,7 @@
  * measures with getBoundingClientRect and elementFromPoint. Exits 1 when anything is out of view.
  *
  *   bun scripts/approval-cards-check.ts            # everything
- *   PART=taps bun scripts/approval-cards-check.ts  # or PART=100, PART=200: one part, as CI does
+ *   PART=taps bun scripts/approval-cards-check.ts  # or PART=100, 200, pairing: one part, as CI does
  *   SHOTS=/some/folder bun scripts/approval-cards-check.ts
  *   ONLY='careful.*320x568' bun scripts/approval-cards-check.ts    # some of them
  *
@@ -19,6 +19,7 @@ import { extname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import puppeteer, { type Browser, type Page } from 'puppeteer';
 import { build } from 'vite';
+import { pairingChecks } from './lib/pairingCards';
 import { COUNTS, KINDS, drawn, type CardCase } from '../src/testing/approval-cards/cases';
 
 const root = resolve(fileURLToPath(new URL('.', import.meta.url)), '..');
@@ -29,7 +30,7 @@ const SIZES = [
   { name: '320x568 phone', w: 320, h: 568, inPage: false },
   { name: '375x667 phone', w: 375, h: 667, inPage: false },
 ];
-/** One part at a time keeps each run inside its limit: PART=taps, PART=100 or PART=200 (text size). All, without it. */
+/** One part at a time keeps each run inside its limit: PART=taps, 100 or 200 (text size), or pairing. All, without it. */
 const PART = process.env.PART ?? '';
 const TEXT = [100, 200].filter((t) => !PART || PART === String(t));
 const CHROME = [
@@ -591,14 +592,25 @@ const main = async () => {
   const shots = process.env.SHOTS;
   if (shots) mkdirSync(shots, { recursive: true });
   let server: Awaited<ReturnType<typeof serve>> | undefined;
-  try {
-    await bundle(out);
-    server = await serve(out);
-    browser = await puppeteer.launch({
+  const open = () =>
+    puppeteer.launch({
       executablePath: CHROME,
       headless: true,
-      args: process.env.CI ? ['--no-sandbox'] : ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist'],
+      args: [
+        ...(process.env.CI ? ['--no-sandbox'] : ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist']),
+        '--allow-file-access-from-files',
+      ],
     });
+  try {
+    if (!PART || PART === 'pairing') {
+      browser = await open();
+      await pairingChecks(browser, failures, { only: process.env.ONLY, shots });
+      if (PART) return;
+      await browser.close();
+    }
+    await bundle(out);
+    server = await serve(out);
+    browser = await open();
     const page = await browser.newPage();
     page.on('pageerror', (e) => failures.push(`page error: ${String(e)}`));
     if (PART ? PART === 'taps' : !process.env.ONLY) await tapChecks(page, server.url);

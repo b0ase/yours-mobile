@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ExternalLink, Lock } from 'lucide-react';
 import { SendConfirmation } from '../../components/SendConfirmation';
+import { useApprovedPayments } from '../../hooks/useApprovedPayments';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { useTheme } from '../../hooks/useTheme';
 import { BINDING_FEE_LABEL } from '../issuer/bindingFee';
@@ -128,7 +129,8 @@ const MintCard = ({
   update: (id: string, s: CardState) => void;
 }) => {
   const navigate = useNavigate();
-  const { apiContext, chromeStorageService } = useServiceContext();
+  const { apiContext: wallet, chromeStorageService } = useServiceContext();
+  const { apiContext, once } = useApprovedPayments(wallet);
   const { theme } = useTheme();
   const s = state && 'answers' in state ? state : undefined;
   const answers: MintAnswers = s?.answers ?? {};
@@ -416,7 +418,7 @@ const MintCard = ({
           rate={rate}
           theme={theme}
           busy={!!busy}
-          onConfirm={() => void mint(confirm)}
+          onConfirm={(id) => void once(() => mint(confirm), id)}
           onCancel={() => !busy && setConfirm(null)}
         />
       )}
@@ -443,7 +445,7 @@ const MintConfirm = ({
   rate: number;
   theme: ReturnType<typeof useTheme>['theme'];
   busy: boolean;
-  onConfirm: () => void;
+  onConfirm: (approval: string) => void;
   onCancel: () => void;
 }) => (
   <SendConfirmation

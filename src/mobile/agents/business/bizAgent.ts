@@ -23,8 +23,9 @@ import {
   Utils,
   type WalletInterface,
 } from '@bsv/sdk';
-import { allAgentsStopped } from '../agentAccounts';
+import { allAgentsStopped, SPEND_NOT_SAVED } from '../agentAccounts';
 import { assertNotPaused } from '../../config/killSwitch';
+import { isJigOutput } from '../../../sweep/runGuard';
 
 export const BIZ_AGENT_PROTOCOL: [2, string] = [2, 'bwalletx business agent'];
 export const DEFAULT_DAILY_CAP_USD = 10;
@@ -97,9 +98,13 @@ const readJson = <T>(s: KV | null, k: string, fb: T): T => {
     return fb;
   }
 };
-const writeJson = (s: KV | null, k: string, v: unknown) => {
+/** Saves, and says whether it is really there now. */
+const writeJson = (s: KV | null, k: string, v: unknown): boolean => {
+  const text = JSON.stringify(v);
+  let saved = false;
   try {
-    s?.setItem(k, JSON.stringify(v));
+    s?.setItem(k, text);
+    saved = s?.getItem(k) === text;
   } catch {
     /* storage unavailable */
   }
@@ -108,6 +113,7 @@ const writeJson = (s: KV | null, k: string, v: unknown) => {
   } catch {
     /* no window (tests) */
   }
+  return saved;
 };
 export const onBizAgentChange = (fn: () => void) => {
   window.addEventListener(EVENT, fn);
@@ -143,14 +149,14 @@ export const bizLedgerSpentToday = (ticker: string, s: KV | null = kv(), now = D
   const l = readJson<SpendDay | null>(s, SPEND(normTicker(ticker)), null);
   return l && l.day === dayStart(now) && l.usd > 0 ? l.usd : 0;
 };
-/** Book a payment on the day ledger once (by its id), before it is broadcast. */
-const bookSpend = (ticker: string, id: string, usd: number, at: number, s: KV | null) => {
+/** Book a payment on the day ledger once (by its id), before it is broadcast. False: it couldn't be saved. */
+const bookSpend = (ticker: string, id: string, usd: number, at: number, s: KV | null): boolean => {
   const t = normTicker(ticker);
   const day = dayStart(at);
   const l = readJson<SpendDay | null>(s, SPEND(t), null);
   const cur = l && l.day === day ? l : { day, usd: 0, ids: [] };
-  if (cur.ids.includes(id)) return;
-  writeJson(s, SPEND(t), { day, usd: cur.usd + usd, ids: [...cur.ids, id] } satisfies SpendDay);
+  if (cur.ids.includes(id)) return true;
+  return writeJson(s, SPEND(t), { day, usd: cur.usd + usd, ids: [...cur.ids, id] } satisfies SpendDay);
 };
 const replaceLog = (ticker: string, id: string, e: BizLogEntry, s: KV | null) =>
   writeJson(
@@ -256,6 +262,9 @@ export const checkBizSpend = (ticker: string, usd: number, s: KV | null = kv(), 
 // ── paying ───────────────────────────────────────────────────────────────────
 export type BizCoin = { txid: string; vout: number; sats: number; sourceTx: Transaction };
 
+/** Money, not something of value that arrived at the same address: a token or collectible (1 sat), or a Run NFT. */
+const isMoney = (c: BizCoin) => c.sats > 1 && !isJigOutput(c.sourceTx, c.vout);
+
 export type BizPayDeps = {
   wallet: Pick<WalletInterface, 'createHmac'>;
   /** Unspent coins of an address with their source txs. */
@@ -320,7 +329,7 @@ export async function bizAgentPay(p: BizPayment, d: BizPayDeps): Promise<BizPayR
     const a = getBizAgent(t, s)!;
     const key = await deriveBizAgentKey(d.wallet, t);
     if (key.toAddress() !== a.address) return refuse('Agent key does not match this wallet');
-    const coins = (await d.findCoins(a.address)).filter((c) => c.sats > 1);
+    const coins = (await d.findCoins(a.address)).filter(isMoney);
 
     const tx = new Transaction();
     tx.addOutput({ lockingScript: new P2PKH().lock(p.address), satoshis: p.sats });
@@ -349,7 +358,7 @@ export async function bizAgentPay(p: BizPayment, d: BizPayDeps): Promise<BizPayR
     // Booked before broadcast: counts toward the cap even if the app dies here, and on the day ledger, which the
     // log's size can't reset.
     const at = now();
-    bookSpend(t, id, usd, at, s);
+    if (!bookSpend(t, id, usd, at, s)) return refuse(SPEND_NOT_SAVED);
     appendLog(t, { at, action: 'pending', detail: p.detail, usd, txid, id }, s);
     try {
       await d.broadcast(tx.toHex());
@@ -405,7 +414,7 @@ export async function bizAgentSweep(
   if (!a) throw new Error('No agent account for this room');
   const key = await deriveBizAgentKey(d.wallet, t);
   if (key.toAddress() !== a.address) throw new Error('Agent key does not match this wallet');
-  const coins = (await d.findCoins(a.address)).filter((c) => c.sats > 1);
+  const coins = (await d.findCoins(a.address)).filter(isMoney);
   if (!coins.length) return { sats: 0, txid: null };
   const identityKey = (await d.wallet.getPublicKey({ identityKey: true })).publicKey;
   const derivationPrefix = Utils.toBase64(Random(8));
@@ -472,4 +481,4 @@ export const defaultFindBizCoins = async (address: string): Promise<BizCoin[]> =
 
 /** Balance in sats of the agent account. */
 export const bizAgentBalance = async (address: string, find = defaultFindBizCoins) =>
-  (await find(address)).reduce((sum, c) => sum + c.sats, 0);
+  (await find(address)).filter(isMoney).reduce((sum, c) => sum + c.sats, 0);

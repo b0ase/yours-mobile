@@ -94,7 +94,7 @@ describe('held payments under the balance (task 54 review, rounds 2 and 3)', () 
     const src = readFileSync(new URL('./HeldPayments.tsx', import.meta.url), 'utf8');
     expect(src).toContain('onSend={(t) => setConfirming(items.find((p) => p.txid === t))}');
     expect(src.match(/act\([^)]*'send'/g)).toEqual(["act(p.txid, 'send'"]);
-    expect(src).toContain("if (p) void act(p.txid, 'send', true);");
+    expect(src).toContain("if (p) void once(() => act(p.txid, 'send', true));");
     expect(src).toContain('<SendConfirmation');
   });
   test('another device’s payment that didn’t go through: when, how much and to whom; nothing to press', () => {

@@ -1,18 +1,18 @@
-import { useContext, useEffect, useMemo } from 'react';
+import { useContext, useEffect, useMemo, useRef } from 'react';
 import { useServiceContext } from '../../hooks/useServiceContext';
+import { useSnackbar } from '../../hooks/useSnackbar';
+import { openAfterPaying } from '../account/payingNow';
 import { BottomMenuContext } from '../../contexts/BottomMenuContext';
 import { loadSession, SESSION_EVENT } from '../chat/api';
-import { requestChatSegment, requestRoomByTicker } from '../chat/segmentNav';
-import { asMenuItem } from '../tabs/tabs';
-import { requestSignIns } from '../settings/signIns';
+import { onNoticeForAnother } from '../chat/noticeOwner';
+import { asMenuItem, showTab } from '../tabs/tabs';
 import { isNative } from '../native';
 import { onSocialChange, socialReturnWaiting } from '../social/socialLogin';
 import { routeFromQuery, type PushRoute } from './logic';
 import { onPushRoute, syncPush, takeRouteFrom } from './register';
 import { announcePaymailArrived } from '../names/paymailArrive';
-import { offerAppLink } from '../spaces/inviteLinks';
-import { requestPartnerRequest } from '../placement/partnership/openRequest';
-import { openBMail, openBMailDraft, openBMailMeeting } from '../bmail/store';
+import { openBMailDraft } from '../bmail/store';
+import { openPushRoute } from './openRoute';
 import { COMPOSE_QUERY_KEYS, parseComposeQuery } from '../bmail/meeting';
 import { IS_EXTENSION } from '../extension';
 import { isTauri } from '../webApp';
@@ -38,6 +38,11 @@ const PushEngine = () => {
   // Selecting the tab is enough: the TopNav/tab bar's useBottomMenu (inside the router) routes it.
   const ctxSelect = useContext(BottomMenuContext)?.handleSelect;
   const handleSelect = useMemo(() => ctxSelect ?? (() => {}), [ctxSelect]);
+  const { addSnackbar } = useSnackbar();
+  const say = useRef((_words: string) => {});
+  say.current = (words) => addSnackbar(words, 'info');
+  // A notice that had waited, for an account that isn't the open one any more.
+  useEffect(() => onNoticeForAnother((words) => say.current(words)), []);
   const identityAddress = chromeStorageService?.getCurrentAccountObject?.()?.account?.addresses?.identityAddress;
 
   // Registration follows the bChat session (shared by the app, like the Chat tab's): sign-in registers
@@ -62,30 +67,17 @@ const PushEngine = () => {
 
   // Tap → Chat tab → the room (or the DM) → open it.
   useEffect(() => {
-    const go = (r: PushRoute) => {
-      if (r.segment === 'signins') {
-        handleSelect(asMenuItem('settings'));
-        requestSignIns();
-        return;
-      }
-      // space_live: the same path as a bwalletx://space/<slug> link (dropped where Spaces are off).
-      if (r.segment === 'space') return offerAppLink(`bwalletx://space/${r.ticker}`);
-      // Shared account request: the Lock page › Partnership shares, scrolled to the request.
-      if (r.segment === 'partner') return requestPartnerRequest(r.ticker, r.id ?? null);
-      // meeting_invite before it starts: the bMail Inbox, on the invite (owner, 26 Oct 2026). No ticker: the Inbox.
-      if (r.segment === 'mail') return r.ticker ? openBMailMeeting(r.ticker) : openBMail();
-      // A chat notice that names no room: the Chat tab. A missed call: Chat › Calls.
-      if (r.segment === 'chat' || r.segment === 'calls') {
-        handleSelect(asMenuItem('chat'));
-        if (r.segment === 'calls') requestChatSegment('calls');
-        return;
-      }
-      // A live meeting on Desktop or the extension also opens the bChatX room page (logic.ts meetingRoute builds
-      // openUrl from the ticker; it is always https://www.bchatx.com/room/<TICKER>).
-      if (r.openUrl && (IS_EXTENSION || isTauri())) openInBrowser(r.openUrl);
-      handleSelect(asMenuItem('chat'));
-      requestRoomByTicker(r.ticker, r.segment === 'dms', r.doc);
-    };
+    const go = (r: PushRoute) =>
+      // Not while a payment is going through: its screen stays until it's done, or the notice is tapped again.
+      openAfterPaying(
+        JSON.stringify(r),
+        () =>
+          openPushRoute(r, {
+            tab: (tab) => showTab(tab, (x) => handleSelect(asMenuItem(x))),
+            browser: IS_EXTENSION || isTauri() ? openInBrowser : null,
+          }),
+        (words) => say.current(words),
+      );
     const off = onPushRoute(go);
     // Web Push: the service worker opened this page with ?push=… or posts to an open one.
     try {

@@ -20,6 +20,7 @@ test('it waits for the run, then deletes, and nothing opens the list again', asy
       const { payDue } = await import('./payDue');
       const { paidBills } = await import('./paidBills');
       const { wipeLocalWallet } = await import('../forgot/wipe');
+      const { acceptedForTest } = await import('../../testing/removalAccepted');
       const now = Date.now();
       makePot('1Pot', 'Rent', undefined, now);
       const { id } = addSubscription({ potId: '1Pot', payee: { name: 'L', address: '1L' },
@@ -32,6 +33,7 @@ test('it waits for the run, then deletes, and nothing opens the list again', asy
       await reached;
       const cb = (_m, f) => (f?.(), undefined);
       await wipeLocalWallet({
+        accepted: acceptedForTest(),
         chrome: { runtime: { sendMessage: cb }, storage: { local: { clear: async () => void log.push('clear') }, session: { clear: async () => {} } } },
         native: { biometricRemove: async () => void log.push('first removal'), secureKeys: async () => ({ keys: [] }), secureRemove: async () => {} },
         session: { setItem() {} }, closePairings() {}, closeWallet() {}, endCalls: async () => {}, wait: async () => {},

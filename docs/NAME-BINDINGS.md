@@ -58,7 +58,7 @@ counterparty: pubkey })` (`src/mobile/names/binding.ts`).
 
 - On sync, the wallet signs a binding for each of its names that isn't signed by it yet (`bindMyNames`, silent:
   it only ever signs "my name → my key").
-- Paying a bWalletX name: **signed** shows "Signed by its owner"; **not signed yet** shows a grey note and still
+- Paying a bWalletX name: **signed** says whether its key is one you already know for that name, or the first one seen; **not signed yet** shows a grey note and still
   pays (names are being signed as wallets open); **bad** blocks the payment.
 
 ## Log

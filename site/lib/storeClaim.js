@@ -57,6 +57,9 @@ async function scriptsVerify(tx) {
   }
 }
 
+/** After the reason of a payment the network didn't have when it was noted. */
+const NOT_SEEN = ' (not on the network when noted: check the payment arrived before refunding)';
+
 /**
  * deps:
  *  - kind: 'buy' | 'order' | 'deposit' (the paid-txid ledger's kind);
@@ -133,6 +136,8 @@ function makeStoreClaim(deps) {
       return verdict;
     }
     const sats = Number(row.quote_sats);
+    // A signed payment that was never sent is no money to give back: say so beside it.
+    const there = (await network(txid)) !== 'missing';
     try {
       const { row: s, created } = await surplus.record({
         txid,
@@ -141,7 +146,7 @@ function makeStoreClaim(deps) {
         quote_id: row.quote_id,
         identity_key: row.identity_key,
         sats,
-        reason,
+        reason: there ? reason : `${reason}${NOT_SEEN}`,
       });
       if (created && typeof surplus.notify === 'function')
         await Promise.resolve(

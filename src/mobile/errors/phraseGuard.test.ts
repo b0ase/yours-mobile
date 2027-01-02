@@ -98,6 +98,30 @@ const FORMATS: Array<[string, string]> = [
   ],
 ];
 
+describe('a phrase written as the first four letters of each word', () => {
+  const short = (words: string[]) =>
+    words.map((w) => [...w.normalize('NFKD').replace(/\p{M}/gu, '')].slice(0, 4).join(''));
+  for (const lang of ['english', 'spanish', 'french', 'italian', 'czech', 'portuguese'])
+    for (const bits of [128, 256] as const)
+      test(`${lang}, ${bits === 128 ? 12 : 24} words`, () => {
+        for (const words of fixedPhrases(30, bits, [], bip39.wordlists[lang], lang)) {
+          const s = short(words);
+          for (const text of [s.join(' '), s.map((w, i) => `${i + 1}. ${w.toUpperCase()}`).join('\n')]) {
+            expect(hidePhrases(text)).toBe('[recovery words hidden]');
+            expect(looksLikeSecret(`my seed is\n${text}`)).toBe(true);
+          }
+        }
+      });
+  test('code and prose made of short words is left alone', () => {
+    for (const p of [
+      'name: s.name, version: s.version, description: meta.description.trim().slice(0, 1000), spec, author: { name }',
+      'MAIL_READ_BASKET, CALL_SESSION_BASKET, COLLECTIBLES_READ_BASKET, COLLECTIBLE_PROOF_BASKET, CONTACTS_READ_BASKET',
+      'They said that this wall will need some more work done when they come back from town next week, then left.',
+    ])
+      expect(containsPhrase(p)).toBe(false);
+  });
+});
+
 describe('recovery phrases in any format', () => {
   for (const [name, text] of FORMATS) {
     test(`redactSecrets hides every word: ${name}`, () => {
@@ -759,5 +783,53 @@ describe('the phrase word first, then its number (round-5 review of b-Aware row 
       expect(containsPhrase(p)).toBe(false);
       expect(looksLikeSecret(p)).toBe(false);
     }
+  });
+});
+
+describe('the first five or more letters, and words run together', () => {
+  const PHRASES = [
+    'legal winner thank year wave sausage worth useful legal winner thank yellow',
+    'letter advice cage absurd amount doctor acoustic avoid letter advice cage above',
+    'void come effort suffer camp survey warrior heavy shoot primary clutch crush open amazing screen patrol group space point ten exist slush involve unfold',
+  ];
+  test('each word cut at five, six or seven letters', () => {
+    for (const p of PHRASES)
+      for (const n of [5, 6]) {
+        const t = p
+          .split(' ')
+          .map((w) => w.slice(0, n))
+          .join(' ');
+        expect([t, containsPhrase(t)]).toEqual([t, true]);
+      }
+  });
+  test('run together, whole or four letters each, in any case', () => {
+    for (const p of PHRASES) {
+      const words = p.split(' ');
+      for (const t of [
+        words.join(''),
+        words.map((w) => w.slice(0, 4)).join(''),
+        words.map((w) => w[0].toUpperCase() + w.slice(1)).join(''),
+      ]) {
+        expect([t, containsPhrase(t)]).toEqual([t, true]);
+        expect(hidePhrases(`my words: ${t}, ok?`)).toBe('my words: [recovery words hidden], ok?');
+      }
+    }
+  });
+  test('a long run that is no phrase is left alone', () => {
+    for (const t of [
+      'legalwinnerthankyear',
+      'Donaudampfschifffahrtselektrizitaetenhauptbetriebswerkbauunterbeamtengesellschaft',
+      'pneumonoultramicroscopicsilicovolcanoconiosis',
+      'a'.repeat(100),
+      'thequickbrownfoxjumpsoverthelazydogandrunsawayintotheforest',
+      'QmYwAPJzvTaGLxPqzuwCsNfRkhEbDtMoiVnXyKjLaWqZs',
+    ])
+      expect([t, containsPhrase(t)]).toEqual([t, false]);
+  });
+  test('a long text of long words is answered quickly', () => {
+    const t = `${'abandon'.repeat(30)} `.repeat(2000);
+    const at = performance.now();
+    containsPhrase(t);
+    expect(performance.now() - at).toBeLessThan(4000);
   });
 });

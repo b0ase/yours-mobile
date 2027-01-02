@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { FileSignature } from 'lucide-react';
 import type { ChatRoom } from './messages';
 import type { BchatClient } from './api';
@@ -11,7 +11,7 @@ import {
   signDocUrl,
   type BannerAction,
 } from './pendingDoc';
-import { takeRoomDoc } from './segmentNav';
+import { onRoomTicker, takeRoomDoc } from './segmentNav';
 import { bchatxFrameRoute, docHashFor } from './signLink';
 import { openDappBrowser } from '../dappBrowser';
 import { nativeSealRoute } from './nativeSeal';
@@ -40,10 +40,18 @@ const PendingDocBanner = ({
   /** Tells the room about a withdrawn offer (WithdrawOffer). */
   client?: Pick<BchatClient, 'offerWithdrawn'>;
 }) => {
-  // Taken once, when this room opens: a tap for this room (and this document) highlights the banner.
+  // A tap for this room (and this document) highlights the banner: taken when the room opens, or while it is open.
   const navigate = useNavigate();
   const openSign = useRoomSign();
-  const [fromPush] = useState(() => takeRoomDoc(room.ticker));
+  const [fromPush, setFromPush] = useState(() => takeRoomDoc(room.ticker));
+  useEffect(
+    () =>
+      onRoomTicker(() => {
+        const d = takeRoomDoc(room.ticker);
+        if (d) setFromPush(d);
+      }),
+    [room.ticker],
+  );
   const doc = docToOffer(room, fromPush);
   const href = doc ? signDocUrl(room.ticker, doc, docHashFor(room.ticker, doc)) : null;
   if (!href || !doc) return null;

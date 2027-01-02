@@ -317,3 +317,22 @@ export const bitsignPaidBackend = (
   free: async (messages, system, turnId) =>
     parseTurnReply(await call('POST', '/api/bitsign/agent/free', freeBody(messages, system, turnId))),
 });
+
+/** Addresses this account has paid for messages, each seen on the confirm sheet the first time. Newest first. */
+const PAID_TO = (account: string) => `bwallet.agent.paidTo.${account}`;
+export const loadPaidTo = (account: string | undefined): string[] => {
+  try {
+    const list: unknown = account ? JSON.parse(localStorage.getItem(PAID_TO(account)) ?? '[]') : [];
+    return Array.isArray(list) ? list.filter((a): a is string => typeof a === 'string') : [];
+  } catch {
+    return [];
+  }
+};
+export const savePaidTo = (account: string, address: string): void => {
+  try {
+    const next = [address, ...loadPaidTo(account).filter((a) => a !== address)].slice(0, 5);
+    localStorage.setItem(PAID_TO(account), JSON.stringify(next));
+  } catch {
+    /* not kept: it is shown again next time */
+  }
+};

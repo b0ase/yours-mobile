@@ -4,7 +4,8 @@
  * the fragment only. Links stay on this device (encrypted); bit-sign only learns handle + address.
  * Shown only when bit-sign says this user manages the room (chat/invitesApi.ts). bWalletX only.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { usePayments } from '../../hooks/usePayments';
+import { type ComponentProps, useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Copy, Share2, X } from 'lucide-react';
 import type { OneSatContext } from '@1sat/actions';
@@ -29,6 +30,7 @@ import {
 import { copyLink, shareText } from './shareLink';
 import { formatRaw, type TokenGate } from './tokenRooms';
 import { useBackClose } from '../backStack';
+import { useHoldForPayment } from '../account/payingNow';
 import { BPulse } from '../../components/BPulse';
 
 const GOLD = 'var(--bw-accent-hi)';
@@ -51,7 +53,8 @@ type Step =
   | { kind: 'confirm'; handles: string[]; satsEach: number }
   | { kind: 'busy'; line: string };
 
-export const XInvitesSheet = ({ client, ctx, ticker, roomName, gate, onClose }: XInvitesSheetProps) => {
+const XInvitesForRoom = ({ client, ctx, ticker, roomName, gate, onClose }: XInvitesSheetProps) => {
+  const payOnce = usePayments(ctx);
   useBackClose(true, onClose);
   const api = useMemo(() => new InvitesApi((m, p, b, a) => client.request(m, p, b, a)), [client]);
   const tokenId = gate.key.replace(/^bsv21:/, '');
@@ -63,6 +66,7 @@ export const XInvitesSheet = ({ client, ctx, ticker, roomName, gate, onClose }: 
   const [chips, setChips] = useState<string[]>([]);
   const [typed, setTyped] = useState('');
   const [step, setStep] = useState<Step>({ kind: 'list' });
+  useHoldForPayment(step.kind === 'busy');
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
   const [fresh, setFresh] = useState<StoredInvite[]>([]);
@@ -102,48 +106,49 @@ export const XInvitesSheet = ({ client, ctx, ticker, roomName, gate, onClose }: 
     }
   };
 
-  const create = async (handles: string[], satsEach: number) => {
-    setError('');
-    setStep({ kind: 'busy', line: 'Sending…' });
-    // Keys are made here and live only in memory, the encrypted local store and the links.
-    const keys = handles.map(() => newInviteKey());
-    const addresses = keys.map(addressOf);
-    try {
-      const funded = await fundInvites(ctx, { tokenId, amountRaw, addresses, satsEach, ticker });
-      const pairs = handles.map((h, i) => ({ x_handle: h, funded_address: addresses[i] }));
-      // Keep the keys on this device before anything else can fail, so the tokens are never stranded.
-      const pre: StoredInvite[] = pairs.map((p, i) => ({
-        code: `pending-${funded.txid.slice(0, 8)}-${i}`,
-        ...p,
-        wif: keys[i].toWif(),
-        txid: funded.txid,
-        url: '',
-        created_at: new Date().toISOString(),
-      }));
-      await rememberInvites(ctx.wallet, ticker, pre);
-      setStep({ kind: 'busy', line: 'Registering…' });
-      const created = await api.create(ticker, pairs, funded.txid, funded.beef);
-      const byAddr = new Map(pre.map((p) => [p.funded_address, p]));
-      const done: StoredInvite[] = created.flatMap((c) => {
-        const p = byAddr.get(c.funded_address);
-        return p ? [{ ...p, code: c.code, url: inviteLink(c.url_base, p.wif, p.txid) }] : [];
-      });
-      const doneAddr = new Set(done.map((d) => d.funded_address));
-      const kept = (await loadStoredInvites(ctx.wallet, ticker)).filter(
-        (s) => !(s.code.startsWith('pending-') && doneAddr.has(s.funded_address)),
-      );
-      await saveStoredInvites(ctx.wallet, ticker, [...kept, ...done]);
-      setFresh(done);
-      setChips([]);
-      setTyped('');
-      await load();
-      setStep({ kind: 'list' });
-    } catch (e) {
-      setError(errText(e));
-      await load();
-      setStep({ kind: 'list' });
-    }
-  };
+  const create = (handles: string[], satsEach: number) =>
+    payOnce('invites', async (ctx) => {
+      setError('');
+      setStep({ kind: 'busy', line: 'Sending…' });
+      // Keys are made here and live only in memory, the encrypted local store and the links.
+      const keys = handles.map(() => newInviteKey());
+      const addresses = keys.map(addressOf);
+      try {
+        const funded = await fundInvites(ctx, { tokenId, amountRaw, addresses, satsEach, ticker });
+        const pairs = handles.map((h, i) => ({ x_handle: h, funded_address: addresses[i] }));
+        // Keep the keys on this device before anything else can fail, so the tokens are never stranded.
+        const pre: StoredInvite[] = pairs.map((p, i) => ({
+          code: `pending-${funded.txid.slice(0, 8)}-${i}`,
+          ...p,
+          wif: keys[i].toWif(),
+          txid: funded.txid,
+          url: '',
+          created_at: new Date().toISOString(),
+        }));
+        await rememberInvites(ctx.wallet, ticker, pre);
+        setStep({ kind: 'busy', line: 'Registering…' });
+        const created = await api.create(ticker, pairs, funded.txid, funded.beef);
+        const byAddr = new Map(pre.map((p) => [p.funded_address, p]));
+        const done: StoredInvite[] = created.flatMap((c) => {
+          const p = byAddr.get(c.funded_address);
+          return p ? [{ ...p, code: c.code, url: inviteLink(c.url_base, p.wif, p.txid) }] : [];
+        });
+        const doneAddr = new Set(done.map((d) => d.funded_address));
+        const kept = (await loadStoredInvites(ctx.wallet, ticker)).filter(
+          (s) => !(s.code.startsWith('pending-') && doneAddr.has(s.funded_address)),
+        );
+        await saveStoredInvites(ctx.wallet, ticker, [...kept, ...done]);
+        setFresh(done);
+        setChips([]);
+        setTyped('');
+        await load();
+        setStep({ kind: 'list' });
+      } catch (e) {
+        setError(errText(e));
+        await load();
+        setStep({ kind: 'list' });
+      }
+    });
 
   const revoke = async (s: StoredInvite) => {
     setError('');
@@ -389,3 +394,5 @@ const LinkRow = ({
     </button>
   </div>
 );
+
+export const XInvitesSheet = (p: ComponentProps<typeof XInvitesForRoom>) => <XInvitesForRoom key={p.ticker} {...p} />;

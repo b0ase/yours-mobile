@@ -97,7 +97,7 @@ describe('threadRows', () => {
     ]);
     expect(rows[0]).toMatchObject({ status: 'pending', id: 'local:l1', localId: undefined });
     expect(rows[1]).toMatchObject({ status: 'failed', localId: 'l2' });
-    expect(rows[2]).toMatchObject({ quoteAuthor: '$carol', quoteText: 'hello' });
+    expect(rows[2]).toMatchObject({ quoteAuthor: '$carol, as quoted', quoteText: 'hello' });
     expect(rows[3]).toMatchObject({ note: 'Only you can see this', variant: 'b' });
   });
 });

@@ -1,3 +1,4 @@
+import { usePayments } from '../../hooks/usePayments';
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
@@ -35,6 +36,7 @@ export const TipSheet = ({ to, context, onClose }: { to: TipRecipient; context: 
   useBackClose(true, onClose);
   const keyboard = useKeyboardInset();
   const { apiContext } = useServiceContext();
+  const payOnce = usePayments(apiContext);
   const { addSnackbar } = useSnackbar();
   const rate = useBsvUsd();
   const fx = currentFx();
@@ -68,23 +70,24 @@ export const TipSheet = ({ to, context, onClose }: { to: TipRecipient; context: 
   const sats = custom ? (customAmount === null ? null : fiatToTipSats(customAmount, fx, rate)) : presets[pick];
   const bad = tipAmountError(sats);
 
-  const send = async () => {
-    if (!route || !shown || bad || sats === null || busy) return;
-    setBusy(true);
-    setError('');
-    const out = await runTip({
-      route,
-      sats,
-      name,
-      label: money(sats, rate),
-      context,
-      send: (r, n) => sendTip(apiContext, r, n, name, note, shown),
+  const send = () =>
+    payOnce('tip', async (apiContext) => {
+      if (!route || !shown || bad || sats === null || busy) return;
+      setBusy(true);
+      setError('');
+      const out = await runTip({
+        route,
+        sats,
+        name,
+        label: money(sats, rate),
+        context,
+        send: (r, n) => sendTip(apiContext, r, n, name, note, shown),
+      });
+      setBusy(false);
+      if (!out.ok) return setError(out.error);
+      addSnackbar(out.toast, out.kind);
+      onClose();
     });
-    setBusy(false);
-    if (!out.ok) return setError(out.error);
-    addSnackbar(out.toast, out.kind);
-    onClose();
-  };
 
   return createPortal(
     <div

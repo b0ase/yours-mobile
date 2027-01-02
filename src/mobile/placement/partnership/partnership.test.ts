@@ -28,6 +28,7 @@ import {
   splitCharges,
   splitPayment,
   splitProblem,
+  type AgreementInput,
   type Partner,
 } from './partnership';
 
@@ -86,6 +87,10 @@ describe('admit a partner (rebalance pro rata)', () => {
     expect(() => admitPartner(ICE, { handle: 'fred', name: 'F' }, 1000)).toThrow('already');
     expect(() => admitPartner(ICE, { handle: 'max', name: 'M' }, 10_000)).toThrow();
     expect(() => admitPartner(ICE, { handle: 'max', name: 'M' }, 0)).toThrow();
+  });
+  test('a share so big that somebody already in is left with none is refused', () => {
+    expect(() => admitPartner(ICE, { handle: 'max', name: 'M' }, 9_999)).toThrow('no share at all');
+    expect(admitPartner(ICE, { handle: 'max', name: 'M' }, 9_900).every((p) => p.shareBps > 0)).toBe(true);
   });
   test('locked holdings follow the new split', () => {
     const next = admitPartner(ICE, { handle: 'max', name: 'Max' }, 1000);
@@ -180,7 +185,7 @@ describe('agreement', () => {
   });
   test('an agreement made with the older majority wording still checks', () => {
     // Byte-for-byte the section 3 warning line every majority agreement carried before 14 Nov 2026.
-    const old = text.replace(
+    const old = agreementText(input, 'partners-only').replace(
       /^ {3}Majority: .*$/m,
       '   Majority: if most partners agree, shares can move even without one partner — and a lost phone never freezes the business.',
     );
@@ -198,6 +203,59 @@ describe('agreement', () => {
       'differs',
     );
     expect(agreementWording({ ...oldDraft, agreementSha256: '0'.repeat(64) })).toBeNull();
+  });
+  describe('section 8: who signs', () => {
+    // Letter for letter as bit-sign writes them (src/lib/partnership.ts agreementText), fingerprints from its own code.
+    const PARTNERS_ONLY =
+      '8. Signatures\n' +
+      '   Each partner signs this exact text with their wallet. The agreement takes effect when all have signed.';
+    const ROOM_TOO =
+      '8. Signatures\n' +
+      '   Each partner signs this exact text with their wallet, and so does somebody who runs the room, if anybody does.\n' +
+      '   The agreement takes effect when they have all signed.';
+    const SERVER = {
+      'partners-only': {
+        tail: PARTNERS_ONLY,
+        majority: '0c0c71e674c6b9c61ffdcee2ba68b2e4b3172c2ced7c10655d1d72abcdd2f185',
+        unanimous: '682f0c71d97316c8ba3b2bb2f4bd13c26077f51c36d45596658ce227e27f58b1',
+      },
+      current: {
+        tail: ROOM_TOO,
+        majority: '9a8048f688bfa1a776e757b6c56d2f3688068077fc4f134e510afb7530d44a25',
+        unanimous: '0e148627f13c9c9e817476b4c832ccb62dbad00b6a48eb49880c758bf59b9506',
+      },
+    } as const;
+    const fresh = (body: string, rule: AgreementInput['rule'] = input.rule) => ({
+      ...draft,
+      rule,
+      agreementText: body,
+      agreementSha256: sha256Hex(body),
+      status: 'draft',
+      signed: [],
+    });
+    for (const wording of ['current', 'partners-only'] as const)
+      for (const kind of ['majority', 'unanimous'] as const)
+        test(`a fresh draft in the ${wording} wording, ${kind}, is the server’s own text and can be signed`, () => {
+          const rule = kind === 'majority' ? input.rule : ({ kind } as const);
+          const body = agreementText({ ...input, rule }, wording);
+          expect(body.endsWith(SERVER[wording].tail)).toBe(true);
+          expect(sha256Hex(body)).toBe(SERVER[wording][kind]);
+          expect(agreementProblem(fresh(body, rule), input.ticker)).toBeNull();
+          expect(agreementWording(fresh(body, rule), input.ticker)).toBe(wording);
+        });
+    test('any other wording is still refused, whoever has signed it', () => {
+      for (const tail of [
+        ROOM_TOO.replace('if anybody does', 'if they like'),
+        ROOM_TOO.replace('when they have all signed', 'when one has signed'),
+        ROOM_TOO.replace('\n   The agreement', ' The agreement'),
+        `${ROOM_TOO}\n   b may sign for anybody who is away.`,
+        `${PARTNERS_ONLY}\n${ROOM_TOO}`,
+        '8. Signatures',
+      ]) {
+        const body = text.slice(0, text.indexOf('8. Signatures')) + tail;
+        expect(agreementProblem({ ...fresh(body), signed: ['fred'] }, input.ticker)).toContain('differs');
+      }
+    });
   });
   test('bit-sign #713: a fresh draft in the old wording is refused; the new wording checks', () => {
     const old = agreementText(input, 'legacy');

@@ -531,3 +531,65 @@ describe("the wallet's own module actions still work after the review fixes (1sa
       expect(base.calls).toEqual(['createAction', 'signAction']);
     });
 });
+
+describe('two asset actions of one caller take turns', () => {
+  /** A module that remembers by the caller's name alone, as the library's does. */
+  const setUp = () => {
+    const remembered = new Map<string, string>();
+    const signed: [string, string | undefined][] = [];
+    const waits: Record<string, Promise<void>> = {};
+    const module = {
+      onRequest: async (req: { args: unknown; originator?: string }) => {
+        remembered.set(String(req.originator), (req.args as { description: string }).description);
+        return { args: req.args };
+      },
+      onResponse: async (res: unknown, ctx: { originator?: string }) => {
+        signed.push([(res as { for: string }).for, remembered.get(String(ctx.originator))]);
+        return res;
+      },
+    };
+    const mgr = {
+      underlying: { abortAction: async () => ({ aborted: true }) },
+      verifyRequestedOutputsPresent: () => new Map(),
+      computeNetSpend: () => ({ netSpent: 0, lineItems: [] }),
+      ensureSpendingAuthorization: async () => true,
+      callCreateActionWithPModules: async (args: unknown, modules: Map<string, typeof module>, originator?: string) => {
+        const name = (args as { description: string }).description;
+        const [m] = modules.values();
+        await m.onRequest({ args, originator });
+        await waits[name];
+        if (name === 'fails') throw new Error('no');
+        return m.onResponse({ for: name }, { originator });
+      },
+    };
+    const g = guardPModuleSpends(mgr, { adminOriginator: ADMIN });
+    const act = (description: string, who = SITE) =>
+      g.callCreateActionWithPModules({ description }, new Map([['1sat', module]]), who);
+    return { act, signed, waits };
+  };
+  test('the second waits for the first, so each is finished with its own records', async () => {
+    for (const who of [SITE, ADMIN]) {
+      const { act, signed, waits } = setUp();
+      let go = () => {};
+      waits.first = new Promise((r) => (go = r));
+      const a = act('first', who);
+      const b = act('second', who);
+      await act('other', 'https://other.example');
+      go();
+      await Promise.all([a, b]);
+      expect(signed).toEqual([
+        ['other', 'other'],
+        ['first', 'first'],
+        ['second', 'second'],
+      ]);
+    }
+  });
+  test('one that fails does not hold up the next', async () => {
+    const { act, signed } = setUp();
+    const a = act('fails');
+    const b = act('next');
+    await expect(a).rejects.toThrow('no');
+    await b;
+    expect(signed).toEqual([['next', 'next']]);
+  });
+});

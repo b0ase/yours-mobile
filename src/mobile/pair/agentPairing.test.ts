@@ -170,6 +170,26 @@ describe('paired CLI spends: Stop all, Stop, pause and the daily cap', () => {
     expect(signed).toBe(0);
   });
 
+  test('a mint its limits can’t count is refused before signing, and nothing is left held', async () => {
+    const g = mintGrant();
+    const was = JSON.stringify(g.mint);
+    expect(await callCode(g, 'mint', mintParams, deps({ saveGrant: () => false }))).toBe('REFUSED');
+    const store = globalThis.localStorage;
+    const set = store.setItem;
+    store.setItem = (k, v) => {
+      if (k.startsWith('bwallet.agentSpend')) throw new Error('quota');
+      set(k, v);
+    };
+    try {
+      expect(await callCode(g, 'mint', mintParams, deps())).toBe('REFUSED');
+    } finally {
+      store.setItem = set;
+    }
+    expect(signed).toBe(0);
+    expect(JSON.stringify(g.mint)).toBe(was);
+    expect(await callCode(g, 'mint', mintParams, deps())).toBe('OK');
+  });
+
   test('buy and send from a paired CLI are refused under Stop all or the pause before anything runs', async () => {
     const g = makeGrant('1A', 'trader', ['trade', 'send'], 7, Date.now());
     setAllAgentsStopped(true);

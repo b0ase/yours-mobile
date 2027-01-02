@@ -10,6 +10,7 @@ import { usdToSats } from '../money/money';
 import { lookupPaymail } from '../names/paymail';
 import { OFFERS_ENABLED } from '../storeBuild';
 import { resultIsQueued } from '../../services/bigDelayed';
+import { newApproval, withApproval } from '../../services/approvalIds';
 import { acceptAndPay, localPending, retryPending, type AcceptResult } from './accept';
 import {
   destination,
@@ -125,11 +126,11 @@ export const useOffers = () => {
   const [records, setRecords] = useState<OfferRecord[]>([]);
   useEffect(() => {
     let live = true;
-    void mergeOffers(payloads).then((r) => live && setRecords(r));
+    void mergeOffers(payloads, company).then((r) => live && setRecords(r));
     return () => {
       live = false;
     };
-  }, [payloads]);
+  }, [payloads, company]);
 
   const isDirector = !!company && company.directors.includes(me);
   const isCompany = !!company && company.key === me;
@@ -279,7 +280,7 @@ export const useOffers = () => {
       const myHandle = (await lookupPaymail(f, me).catch(() => undefined)) ?? '';
       const paymail = o.manifest.payment.payee;
       const deps = {
-        wallet,
+        wallet: withApproval({ wallet }, { approval: newApproval(), n: 0 }).wallet,
         destination: (sats: number) => destination(f, paymail, sats),
         submit: (x: Parameters<typeof submit>[2]) => submit(f, paymail, x),
         pending: localPending(me),

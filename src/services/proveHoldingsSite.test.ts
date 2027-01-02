@@ -47,4 +47,18 @@ describe('runSiteProveHoldings', () => {
     const d = deps({ granted: async () => true, prove: async () => Promise.reject(new Error('needs handle')) });
     expect(await runSiteProveHoldings('https://bchatx.com', d)).toMatchObject({ code: 'ERROR', error: 'needs handle' });
   });
+  it('the USB key is checked each time, after the sheet; without it nothing is signed', async () => {
+    const order: string[] = [];
+    const d = deps({
+      ask: async () => (order.push('ask'), true),
+      present: async () => void order.push('present'),
+      prove: async () => (order.push('prove'), 1),
+    });
+    await runSiteProveHoldings('https://bchatx.com', d);
+    await runSiteProveHoldings('https://bchatx.com', { ...d, granted: async () => true });
+    expect(order).toEqual(['ask', 'present', 'prove', 'present', 'prove']);
+    const gone = deps({ granted: async () => true, present: () => Promise.reject(new Error('no key')) });
+    expect(await runSiteProveHoldings('https://bchatx.com', gone)).toMatchObject({ success: false, error: 'no key' });
+    expect(gone.prove).not.toHaveBeenCalled();
+  });
 });

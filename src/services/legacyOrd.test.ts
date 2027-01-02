@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { guardSpending } from '../mobile/config/killSwitch';
 import { describe, expect, test } from 'bun:test';
 import { BigNumber, ECDSA, Hash, PrivateKey, PublicKey, Signature } from '@bsv/sdk';
 import {
@@ -149,6 +151,27 @@ describe('legacy pay key (walletWif)', () => {
     expect(w.calls).toEqual(['getPublicKey', 'getPublicKey']);
     undo();
     expect(watchedLegacyPayAddress()).toBeUndefined();
+  });
+
+  test('the spending pause covers these keys: a transaction isn’t signed, a text still is', async () => {
+    const w = fakeWallet();
+    const undo = installLegacySigner(w as never, { ord: key, pay });
+    guardSpending(w, async () => {
+      throw new Error('paused');
+    });
+    for (const args of [
+      { protocolID: LEGACY_PAY_PROTOCOL, keyID: LEGACY_PAY_KEY_ID },
+      { protocolID: LEGACY_ORD_PROTOCOL, keyID: 'legacy ord' },
+    ]) {
+      expect(w.createSignature({ ...args, hashToDirectlySign: Hash.sha256([9]) } as never)).rejects.toThrow('paused');
+      expect((await w.createSignature({ ...args, data: [9] } as never)).signature.length).toBeGreaterThan(60);
+    }
+    undo();
+    // In the wallet too: the pause goes on after the keys.
+    const init = readFileSync(new URL('../initWallet.ts', import.meta.url), 'utf8');
+    const at = (s: string) => init.split(s).length === 2 && init.indexOf(s);
+    expect(at('installLegacySigner(baseWallet')).toBeGreaterThan(0);
+    expect(at('installLegacySigner(baseWallet') < at('guardSpending(baseWallet)')).toBe(true);
   });
 
   test('the pay protocol is refused to outside apps', () => {

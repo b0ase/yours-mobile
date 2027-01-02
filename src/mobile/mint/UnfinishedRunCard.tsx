@@ -1,3 +1,4 @@
+import { usePayments } from '../../hooks/usePayments';
 import { useEffect, useState } from 'react';
 import type { OneSatContext } from '@1sat/actions';
 import { accountWatch } from '../account/accountWatch';
@@ -42,6 +43,7 @@ const UnfinishedRunCard = ({
   satsPerKb: number;
   onMinted: () => void;
 }) => {
+  const payOnce = usePayments(apiContext);
   const [run, setRun] = useState<UnfinishedRun | null>(first);
   const [busy, setBusy] = useState('');
   const [msg, setMsg] = useState(first.note ?? '');
@@ -105,11 +107,13 @@ const UnfinishedRunCard = ({
       if (now.sending) return;
       setBusy('Minting…');
       try {
-        await mintNumberedRun(apiContext, {
-          ...resumeInput(now),
-          save: keepPlace(now),
-          onProgress: (p) => setBusy(`Minted ${n(p.minted)} of ${n(p.total)}…`),
-        });
+        await payOnce(now.id, (ctx) =>
+          mintNumberedRun(ctx, {
+            ...resumeInput(now),
+            save: keepPlace(now),
+            onProgress: (p) => setBusy(`Minted ${n(p.minted)} of ${n(p.total)}…`),
+          }),
+        );
         clearRun(now);
         setRun(null);
         setMsg(`All ${n(now.editions)} copies of “${now.title}” are minted.`);

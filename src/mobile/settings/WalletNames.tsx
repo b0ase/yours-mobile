@@ -29,8 +29,10 @@ import {
   removeName,
   type ExtraNameFee,
 } from '../names/extraNames';
+import { findPaidNameFee } from '../names/nameFee';
 import type { HandlesInfo } from '../chat/api';
 import { SendConfirmation } from '../../components/SendConfirmation';
+import { useApprovedPayments } from '../../hooks/useApprovedPayments';
 import { useTheme } from '../../hooks/useTheme';
 import { PAID_FEATURES_ENABLED, STORE_NAME_NOTE, paidNameBlocked } from '../storeBuild';
 import { PROVIDER, actionText, confirmText, nameActions } from './nameActions';
@@ -45,7 +47,8 @@ const MAX_PLAIN_NAMES = 5;
  * have more than one, "but NOT invisibly"). The main one is its identity, token and room.
  */
 export const WalletNames = () => {
-  const { apiContext, chromeStorageService } = useServiceContext();
+  const { apiContext: wallet, chromeStorageService } = useServiceContext();
+  const { apiContext, once } = useApprovedPayments(wallet);
   const identityAddress = chromeStorageService.getCurrentAccountObject().account?.addresses?.identityAddress ?? '';
   const [names, setNames] = useState<WalletName[] | null>(null);
   const [menu, setMenu] = useState(''); // paymail whose ⋯ menu is open
@@ -113,6 +116,7 @@ export const WalletNames = () => {
     );
   };
   const add = async (confirmed = false) => {
+    setFeeConfirm(false);
     const a = toAlias(draft);
     if (!PAYMAIL_ALIAS_RE.test(a)) return setError('Use a-z, 0-9, - or _ (up to 32)');
     let fee = confirmed ? nameFee : null;
@@ -130,9 +134,9 @@ export const WalletNames = () => {
       // A store build offers only free names: no price, no sheet, no payment.
       if (paidNameBlocked(fee)) return setError(STORE_NAME_NOTE);
       setNameFee(fee);
-      if (fee) return setFeeConfirm(true);
+      // Paid for before, and not added yet: it is used, with nothing to ask.
+      if (fee && !(await findPaidNameFee(apiContext, a).catch(() => null))) return setFeeConfirm(true);
     }
-    setFeeConfirm(false);
     // The wallet signs the new name's binding ("name -> my key", docs/NAME-BINDINGS.md) straight after the claim,
     // so other wallets can check it before paying. A failed signature leaves the name unsigned, never unclaimed.
     const go = async () => {
@@ -427,7 +431,7 @@ export const WalletNames = () => {
           lineItems={[{ address: `Add ${toAlias(draft)}`.slice(0, 16), amount: feeLabel }]}
           total={feeLabel}
           isProcessing={busy === 'add'}
-          onConfirm={() => void add(true)}
+          onConfirm={(id) => void once(() => add(true), id)}
           onCancel={() => setFeeConfirm(false)}
         />
         {confirm && (

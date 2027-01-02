@@ -22,6 +22,7 @@ import { NRT_ENABLED, PAID_FEATURES_ENABLED, TOKEN_ROOMS_ENABLED } from '../stor
 import { DEFAULT_SUPPLY, getPersonalLink, onPersonalChange, personalTicker, validateSupply } from './personalToken';
 import { getMyName } from './myName';
 import { SendConfirmation } from '../../components/SendConfirmation';
+import { useApprovedPayments } from '../../hooks/useApprovedPayments';
 import { CurvePicker } from '../curves/CurvePicker';
 import { STANDARD_SUPPLY, curveProblem } from '../curves/curveChoice';
 import { maxPrice, standardCurve, usd, type Curve } from '../../lib/curves';
@@ -49,7 +50,8 @@ const GRAY = '#98A2B3';
 
 export const PersonalTokenLauncher = ({ onClose }: { onClose: () => void }) => {
   useBackClose(true, onClose);
-  const { apiContext, chromeStorageService } = useServiceContext();
+  const { apiContext: wallet, chromeStorageService } = useServiceContext();
+  const { apiContext, once } = useApprovedPayments(wallet);
   const legacy = useLegacyKeys();
   const account = chromeStorageService.getCurrentAccountObject().account;
   const identityAddress = account?.addresses?.identityAddress ?? '';
@@ -95,8 +97,8 @@ export const PersonalTokenLauncher = ({ onClose }: { onClose: () => void }) => {
   }, [apiContext, claimed, link, withToken, legacy]);
 
   const importToken = async () => {
-    if (choice?.kind !== 'import') return;
     setImporting(false);
+    if (choice?.kind !== 'import') return;
     setBusy(true);
     setTokenMsg('');
     try {
@@ -311,7 +313,7 @@ export const PersonalTokenLauncher = ({ onClose }: { onClose: () => void }) => {
           ]}
           total={`~${moneyNow(PERSONAL_FEE_ESTIMATE_SATS)}`}
           isProcessing={busy}
-          onConfirm={() => void mintToken()}
+          onConfirm={(id) => void once(() => mintToken(), id)}
           onCancel={() => setConfirming(false)}
         />
         <SendConfirmation
@@ -325,7 +327,7 @@ export const PersonalTokenLauncher = ({ onClose }: { onClose: () => void }) => {
           ]}
           total="Free"
           isProcessing={busy}
-          onConfirm={() => void importToken()}
+          onConfirm={(id) => void once(importToken, id)}
           onCancel={() => setImporting(false)}
         />
       </div>

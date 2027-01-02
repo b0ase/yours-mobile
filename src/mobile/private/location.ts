@@ -20,6 +20,7 @@
  * HEIC / HEIF / AVIF (Exif and XMP items via iinf / iloc), MP4 / MOV / 3GP / M4A (©xyz, loci, location mdta keys,
  * ISO 6709 values, XMP, GPS metadata tracks), WebM / MKV. Any other file: embedded EXIF blocks and location text.
  */
+import { inflateBounded } from '../../services/signDataScan';
 
 export type LocationVerdict = 'none' | 'found' | 'unknown';
 
@@ -294,11 +295,35 @@ function pngText(b: Bytes, type: string, s: number, e: number): LocationVerdict 
   const compressed = type === 'zTXt' || (type === 'iTXt' && b[z + 1] === 1);
   // The keyword too: ImageMagick writes one text chunk per EXIF tag ("exif:GPSLatitude").
   if (textHasLocation(b, s, z)) return 'found';
-  // A compressed XMP / raw profile can't be read without inflating it: it may carry anything.
-  if (compressed) return meta && !/^exif:/.test(keyword) ? 'unknown' : 'none';
-  if (textHasLocation(b, z + 1, e)) return 'found';
   const raw = /^raw profile type (\S+)/.exec(keyword);
+  if (compressed) {
+    // zTXt: the method, then the data. iTXt: flag, method, language, its own word for the keyword, then the data.
+    let at = z + 2;
+    if (type === 'iTXt') for (let n = ((at = z + 3), 0); n < 2; n++) at = b.indexOf(0, at) + 1 || e;
+    const text = at < e ? inflateBounded(b.subarray(at, e)) : null;
+    if (text && textHasLocation(text.bytes)) return 'found';
+    if (text && !text.truncated) return raw ? rawProfile(latin1(text.bytes, 0, text.bytes.length), raw[1]) : 'none';
+    return meta && !/^exif:/.test(keyword) ? 'unknown' : 'none'; // it doesn't read, or is too big to
+  }
+  if (textHasLocation(b, z + 1, e)) return 'found';
   if (raw) return rawProfile(latin1(b, z + 1, e), raw[1]);
+  return 'none';
+}
+
+/** A photo carried inside a text file (an SVG or a page) as base64. Only location that is found counts. */
+function photosInText(b: Bytes): LocationVerdict {
+  const zipped = b[0] === 0x1f && b[1] === 0x8b ? inflateBounded(b) : null;
+  const t = zipped ? zipped.bytes : b;
+  if (zipped && textHasLocation(t)) return 'found';
+  const text = latin1(t, 0, t.length);
+  for (const m of text.matchAll(/data:([\w/+.-]*)[^,"'()<>]{0,100};base64,([A-Za-z0-9+/=\s]{40,})/gi)) {
+    try {
+      const raw = Uint8Array.from(atob(m[2].replace(/\s+/g, '')), (c) => c.charCodeAt(0));
+      if (locationVerdict(raw, m[1]) === 'found') return 'found';
+    } catch {
+      /* not base64 after all */
+    }
+  }
   return 'none';
 }
 
@@ -927,7 +952,7 @@ export function locationVerdict(input: Uint8Array | ArrayLike<number>, mime = ''
   else if (magic(b, 0x42, 0x4d) && /bmp/i.test(mime)) [v, still] = ['none', true];
   else if (isBmff(b)) v = bmff(b, /^audio\//i.test(mime.trim()));
   else if (magic(b, 0x1a, 0x45, 0xdf, 0xa3)) v = worst(anyNeedle(b, MKV_NEEDLES) ? 'found' : 'none', wholeFileScan(b));
-  else if (/svg|xml/i.test(mime)) [v, still] = ['none', true];
+  else if (/svg|xml|html/i.test(mime)) return worst(photosInText(b), wholeFileScan(b)) === 'found' ? 'found' : 'none';
   if (v === null) {
     if (visual) return 'unknown';
     // Any other file (a PDF, a RAW sent as octet-stream, a zip): GPS EXIF of an embedded photo, or location text.

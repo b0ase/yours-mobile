@@ -946,8 +946,13 @@ describe('conflicted payments (an input spent on chain by a different, confirmed
 
 describe('conflictCheck: the automatic coin check rule', () => {
   const O = `${P}.1`;
-  const check = (ix: string | null | undefined | 'throw', woc: { txid: string; confirmed: boolean } | null | 'throw') =>
+  const check = (
+    ix: string | null | undefined | 'throw',
+    woc: { txid: string; confirmed: boolean } | null | 'throw',
+    deep = true,
+  ) =>
     conflictCheck({
+      buried: async (by) => deep && by === X,
       index: async () => {
         if (ix === 'throw') throw new Error('429');
         return [ix];
@@ -957,14 +962,15 @@ describe('conflictCheck: the automatic coin check rule', () => {
         return woc;
       },
     })(O, X);
-  test('WhatsOnChain confirmed (index silent or agreeing) → conclusive', async () => {
+  test('WhatsOnChain confirmed (index silent or agreeing), and six blocks deep → conclusive', async () => {
     expect(await check(undefined, { txid: X, confirmed: true })).toBe(true);
     expect(await check(null, { txid: X, confirmed: true })).toBe(true);
     expect(await check('throw', { txid: X, confirmed: true })).toBe(true);
     expect(await check(X, { txid: X, confirmed: true })).toBe(true);
   });
-  test('both sources name the same spender in the mempool → conclusive', async () => {
-    expect(await check(X, { txid: X, confirmed: false })).toBe(true);
+  test('the spender isn’t six blocks deep, whoever names it → not conclusive', async () => {
+    expect(await check(X, { txid: X, confirmed: false }, false)).toBe(false);
+    expect(await check(X, { txid: X, confirmed: true }, false)).toBe(false);
   });
   test('one source only, sources disagree, or a lookup fails → not conclusive', async () => {
     expect(await check(undefined, { txid: X, confirmed: false })).toBe(false);

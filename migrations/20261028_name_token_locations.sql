@@ -12,7 +12,7 @@ create table if not exists public.name_token_origins (
   kind text not null check (kind in ('paymail', 'opns')),
   origin text not null unique check (origin ~ '^[0-9a-f]{64}_[0-9]+$'),
   minted_by text check (minted_by is null or minted_by ~ '^0[23][0-9a-f]{64}$'),
-  binding_seq int,
+  binding_seq bigint,
   created_at timestamptz not null default now()
 );
 alter table public.name_token_origins enable row level security;

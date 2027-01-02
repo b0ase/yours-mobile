@@ -8,6 +8,7 @@ import {
   RINGING_LAYER,
   labelToSend,
   nameToSave,
+  rowName,
   termsBeforeAnswer,
   whoIs,
 } from './callLook';
@@ -164,5 +165,15 @@ describe('who is called', () => {
     expect(store).toContain('client.block(peer.key, labelToSend(peer));');
     for (const f of ['./CallScreen.tsx', './CallsList.tsx', './Directory.tsx', './BPhoneSettings.tsx'])
       expect(src(f)).not.toMatch(/\.(block|place)\(/);
+  });
+});
+
+describe('the name of a call in the list', () => {
+  const none = () => undefined;
+  test("is the one in your book; otherwise the key, and the caller's own word said to be that", () => {
+    expect(rowName(KEY, '$zoe', 'Mum', none)).toBe('Mum');
+    expect(rowName(KEY, '$zoe', undefined, none)).toBe(`${shortKey(KEY)} (says $zoe)`);
+    for (const says of [null, undefined, '', shortKey(KEY)])
+      expect(rowName(KEY, says, undefined, none)).toBe(shortKey(KEY));
   });
 });

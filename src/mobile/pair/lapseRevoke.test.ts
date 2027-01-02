@@ -169,6 +169,18 @@ describe('A lapsed pairing withdraws its grants (b-Aware report)', () => {
     await expectAskedAgain(store);
   });
 
+  test('thirty days after it was made it ends, however busy it is', async () => {
+    clear();
+    useStore();
+    const channel = 'HHHHHHHHHHHHHHHHHHHHHH';
+    await pair(channel);
+    edit(channel, { createdAt: Date.now() - 29 * DAY });
+    expect(sessions.pairedSites().map((s) => s.c)).toContain(channel);
+    edit(channel, { createdAt: Date.now() - 31 * DAY, lastUsed: Date.now() });
+    expect(sessions.pairedSites().map((s) => s.c)).not.toContain(channel);
+    await settle();
+  });
+
   test('agent session expiry revokes the paired key', async () => {
     clear();
     const { store, revoked } = useStore();
@@ -247,4 +259,24 @@ describe('A lapsed pairing withdraws its grants (b-Aware report)', () => {
     // The new pairing has its own key and none of the live one's grants (b-Aware 24 Oct 2026).
     expect((await store.listGrants({ originator: PAIRED_KEY })).length).toBe(0);
   });
+});
+
+test('a pairing without the number, for a site listed since, ends with its grants and pairs again', async () => {
+  clear();
+  const { store, revoked } = useStore();
+  await pair('NNNNNNNNNNNNNNNNNNNNNN');
+  await seedGrants(store);
+  expect(sessions.pairedSites()).toHaveLength(1);
+  try {
+    sessions.setNumberSites(['https://other.example']);
+    expect(sessions.pairedSites()).toHaveLength(1);
+    sessions.setNumberSites([HOST]);
+    expect(sessions.pairedSites()).toHaveLength(0);
+    await settle();
+    expect(revoked).toContain(normalizeOriginator(PAIRED_KEY));
+    expect(stored()).toHaveLength(0);
+  } finally {
+    sessions.setNumberSites(null);
+  }
+  await expectAskedAgain(store);
 });

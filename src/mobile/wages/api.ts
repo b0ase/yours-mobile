@@ -133,10 +133,19 @@ export const ingestMail = async (
   return { ledger, scanned: [...scanned] };
 };
 
+/** A payment this wallet has since taken in counts from then on, for what it really brought. */
+export const notePaidSince = (l: Ledger, received: Received[]): Ledger =>
+  received.reduce((out, r) => {
+    const txid = r.env?.postage?.txid;
+    const was = txid && r.verifiedSats > 0 ? out.payments.find((p) => p.txid === txid) : undefined;
+    return was?.status === 'uncertain' ? notePayment(out, { ...was, sats: r.verifiedSats, status: 'pending' }) : out;
+  }, l);
+
 /** Late confirmation: a payment with a Merkle proof is confirmed (status only ever goes up). */
 export const checkConfirmations = async (l: Ledger, proof: ProofFetcher = wocProof()): Promise<Ledger> => {
   let out = l;
-  for (const p of l.payments.filter((x) => x.status !== 'confirmed')) {
+  // 'uncertain': this wallet hasn't taken the money in, so a block holding the named transaction says nothing about it.
+  for (const p of l.payments.filter((x) => x.status === 'pending')) {
     if (await proof(p.txid).catch(() => null)) out = setPaymentStatus(out, p.txid, 'confirmed');
   }
   return out;
@@ -151,7 +160,7 @@ const update = (me: string, f: (l: Ledger) => Ledger) => {
 export const refreshWages = async (wallet: WalletInterface, received: Received[], proof?: ProofFetcher) => {
   const me = await myKey(wallet);
   const st = await ingestMail(me, received, (r) => openMail(wallet, r.env), loadWages(me));
-  const next = { ...st, ledger: await checkConfirmations(st.ledger, proof) };
+  const next = { ...st, ledger: await checkConfirmations(notePaidSince(st.ledger, received), proof) };
   saveWages(me, next);
   return next;
 };

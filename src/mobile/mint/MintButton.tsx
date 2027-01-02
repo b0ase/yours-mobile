@@ -48,6 +48,7 @@ import {
   STORE_BUILD,
 } from '../storeBuild';
 import { SendConfirmation } from '../../components/SendConfirmation';
+import { useApprovedPayments } from '../../hooks/useApprovedPayments';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { useTheme } from '../../hooks/useTheme';
 import { getOutputName } from '../../utils/format';
@@ -224,7 +225,8 @@ export const MintSheet = ({
   file?: File | null;
 }) => {
   useBackClose(true, onClose);
-  const { apiContext, chromeStorageService } = useServiceContext();
+  const { apiContext: wallet, chromeStorageService } = useServiceContext();
+  const { apiContext, once } = useApprovedPayments(wallet);
   const { theme } = useTheme();
   const startTile = start ? MINT_TILES.find((t) => t.id === start && t.when() && (t.media || t.step)) : undefined;
   const [step, setStep] = useState<Step>(startTile ? (startTile.media ? 'media' : startTile.step!) : 'choose');
@@ -567,7 +569,7 @@ export const MintSheet = ({
   };
 
   const mint = async () => {
-    if (!picked || !cost) return;
+    if (!picked || !cost) return setConfirming(false);
     // Re-check at the moment of broadcast (texts may have been edited).
     if (blockedText({ title, description, collection })) {
       setConfirming(false);
@@ -602,7 +604,10 @@ export const MintSheet = ({
         return;
       }
       if (numbered && kindSel) {
-        if (!copyCover) return setFormError('Preparing the copy picture… try again in a moment.');
+        if (!copyCover) {
+          setConfirming(false);
+          return setFormError('Preparing the copy picture… try again in a moment.');
+        }
         // Kept on the device before anything is sent, under the account open now (UnfinishedRunCard carries it on).
         const kept: UnfinishedRun = {
           id: crypto.randomUUID(),
@@ -1257,7 +1262,7 @@ export const MintSheet = ({
         ]}
         total={cost ? moneyWithSats(cost.totalSats, exchangeRate) : undefined}
         isProcessing={busy}
-        onConfirm={() => void mint()}
+        onConfirm={(id) => void once(mint, id)}
         onCancel={() => !busy && setConfirming(false)}
       />
     </div>

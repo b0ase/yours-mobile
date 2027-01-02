@@ -296,7 +296,7 @@ describe('live balance after a payment (RB, scammerscartel.com, 23 Nov 2026: $0 
     // MAX and send-all refuse a stale number ("Updating balance…"): no 10,000 fill or confirmation.
     const max = page.slice(page.indexOf('const fillInputWithAllBsv = () => {'));
     expect(max.slice(0, 120)).toContain('if (!balanceFresh) {');
-    expect(page).toContain('if (isSendAllBsv && !balanceFresh) {');
+    expect(page).toContain("if (everything !== 'no' && !balanceFresh) {");
     // Every other BSV figure is the shared one.
     expect(page).toContain('balance={shownBsv}');
     expect(page).toContain('balance: shownBsv,');

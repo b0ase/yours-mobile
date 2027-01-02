@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { SendConfirmation } from '../../../components/SendConfirmation';
+import { useApprovedPayments } from '../../../hooks/useApprovedPayments';
 import { useServiceContext } from '../../../hooks/useServiceContext';
 import { useTheme } from '../../../hooks/useTheme';
 import { estimateCost, notifyMinted } from '../../mint/mint';
@@ -43,7 +44,8 @@ const useChatToken = () => {
  * These are NOT official Mint notes.
  */
 export const MakeNotePage = () => {
-  const { apiContext, chromeStorageService } = useServiceContext();
+  const { apiContext: wallet, chromeStorageService } = useServiceContext();
+  const { apiContext, once } = useApprovedPayments(wallet);
   const { theme } = useTheme();
   const handle = normHandle(useChatHandle());
   const token = useChatToken();
@@ -102,7 +104,7 @@ export const MakeNotePage = () => {
   const cost = note ? estimateCost(svgBytes(note.svg), satsPerKb) : null;
 
   const mint = async () => {
-    if (!note || !cost || !handle || !token) return;
+    if (!note || !cost || !handle || !token) return setConfirming(false);
     setBusy(true);
     setError('');
     try {
@@ -249,7 +251,7 @@ export const MakeNotePage = () => {
           ]}
           totalSats={cost?.totalSats}
           isProcessing={busy}
-          onConfirm={() => void mint()}
+          onConfirm={(id) => void once(mint, id)}
           onCancel={() => !busy && setConfirming(false)}
         />,
         document.body,

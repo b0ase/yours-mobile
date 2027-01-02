@@ -53,7 +53,11 @@ import { IS_EXTENSION } from '../../mobile/extension';
 import { SEEDLESS_ENABLED } from '../../mobile/passkey/prf';
 import { PasskeyCreatePanel, PasskeyUnlockButton } from '../../mobile/passkey/PasskeyCreate';
 import { restoringFromComputer } from '../../mobile/passkey/openHere';
-import { keystorePasswordFromPrf, passkeyName, savePasskeyUnlock } from '../../mobile/passkey/seedBackup';
+import { wantChangeSearch } from '../../services/changeSearchStore';
+import { keystorePasswordFromPrf, noteWhatOpensIt, passkeyName, pendWhatOpensIt } from '../../mobile/passkey/seedBackup';
+import type { NewPasskey } from '../../mobile/passkey/makePasskey';
+import { hasRoom } from './discardJustMade';
+import { WalletHereError } from '../../services/accountErrors';
 import { offerSavePassword } from '../../mobile/passkey/passkeyUi';
 import { takeTransferredWallet } from '../../mobile/passkey/session';
 import { switchBeforeReload } from './finishSwitch';
@@ -114,6 +118,8 @@ const RestoreAccountInner = ({ onNavigateBack, newWallet = false, onNewAccount }
   const [viaExt, setViaExt] = useState(false);
   // A passkey restore has nothing left to ask (the passkey is the password), so it goes straight to unlock.
   const viaPasskey = useRef(false);
+  /** The passkey the password comes from. Written down once the wallet is stored with it. */
+  const newPasskey = useRef<(NewPasskey & { password: string }) | null>(null);
   const cancelRestore = () => {
     cancelled.current = true;
     note('cancelled by the user');
@@ -242,6 +248,8 @@ const RestoreAccountInner = ({ onNavigateBack, newWallet = false, onNewAccount }
         return;
       }
 
+      // Only if this is still the passkey's password, not one typed since.
+      const pk = newPasskey.current?.password === password ? newPasskey.current : null;
       await sleep(50);
       const keys = await keysService.generateSeedAndStoreEncrypted(
         password,
@@ -251,12 +259,21 @@ const RestoreAccountInner = ({ onNavigateBack, newWallet = false, onNewAccount }
         ordDerivation,
         identityDerivation,
         importWallet,
+        async (next) => {
+          if (newWallet) pendWhatOpensIt(pk, next);
+          // Its older change is looked for once it is open (services/changeSearch.ts). Never in the way of the restore.
+          await wantChangeSearch(next.identityKey).catch((e: unknown) => console.warn('[restore] change search:', e));
+        },
       );
       if (!keys?.mnemonic) {
         addSnackbar("Couldn't add the account.", 'error');
         return;
       }
 
+      if (newWallet) {
+        noteWhatOpensIt(pk);
+        if (pk) void offerSavePassword(pk.name, password);
+      }
       console.log('[restore] keys stored at', at());
       note(`keys stored (${at()})`);
       // A fresh restore pins the bWallet Help Desk again (its unpin is per device only).
@@ -546,8 +563,7 @@ const RestoreAccountInner = ({ onNavigateBack, newWallet = false, onNewAccount }
             if (newWallet)
               void keystorePasswordFromPrf(pk.prf).then((pw) => {
               pk.prf.fill(0);
-              savePasskeyUnlock({ rpId: pk.rpId, credentialId: pk.credentialId });
-              void offerSavePassword(passkeyName(), pw);
+              newPasskey.current = { rpId: pk.rpId, credentialId: pk.credentialId, name: passkeyName(), password: pw };
               applyPasskeyPassword(pw);
             });
           }}
@@ -734,7 +750,10 @@ const RestoreAccountInner = ({ onNavigateBack, newWallet = false, onNewAccount }
       {SEEDLESS_ENABLED && !newWallet && <PasskeyUnlockButton label="Use passkey" onPassword={applyPasskeyPassword} />}
       {needPasskey && (
         <PasskeyCreatePanel
-          onPassword={(pw) => {
+          room={() => hasRoom(chromeStorageService, null, false)}
+          onHere={() => addSnackbar(restoreErrorMessage(new WalletHereError()), 'error')}
+          onPassword={(pw, passkey) => {
+            newPasskey.current = { ...passkey, password: pw };
             setNeedPasskey(false);
             applyPasskeyPassword(pw);
           }}

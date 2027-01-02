@@ -1,3 +1,4 @@
+import { usePayments } from '../../hooks/usePayments';
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ApprovalCard, Chip } from '../../components/approval/ApprovalCard';
@@ -42,6 +43,7 @@ export function BuySheet({
   onClose: () => void;
 }) {
   const { apiContext } = useServiceContext();
+  const payOnce = usePayments(apiContext);
   const [step, setStep] = useState<Step>({ k: 'quoting' });
   const [details, setDetails] = useState(false);
   const [bigReceipt, setBigReceipt] = useState(false);
@@ -59,24 +61,25 @@ export function BuySheet({
     };
   }, [apiContext.wallet, pack]);
 
-  const pay = async () => {
-    if (step.k !== 'ready' && !(step.k === 'error' && step.q)) return;
-    const q = step.q!;
-    setStep({ k: 'paying', q });
-    try {
-      // The shop's picture on the receipt (owner: an NPG purchase prints NPG art); plain gold if it can't load.
-      const art = await artDataUri(receiptArtUrl(pack));
-      const res = await payBuyQuote(apiContext, f, q, { label, art });
-      if (res.pending) {
-        setStep({ k: 'pending', res });
-        return;
+  const pay = () =>
+    payOnce('buy', async (apiContext) => {
+      if (step.k !== 'ready' && !(step.k === 'error' && step.q)) return;
+      const q = step.q!;
+      setStep({ k: 'paying', q });
+      try {
+        // The shop's picture on the receipt (owner: an NPG purchase prints NPG art); plain gold if it can't load.
+        const art = await artDataUri(receiptArtUrl(pack));
+        const res = await payBuyQuote(apiContext, f, q, { label, art });
+        if (res.pending) {
+          setStep({ k: 'pending', res });
+          return;
+        }
+        setStep({ k: 'done', res });
+        playChime();
+      } catch (e) {
+        setStep({ k: 'error', msg: e instanceof Error ? e.message : 'Payment failed', q });
       }
-      setStep({ k: 'done', res });
-      playChime();
-    } catch (e) {
-      setStep({ k: 'error', msg: e instanceof Error ? e.message : 'Payment failed', q });
-    }
-  };
+    });
 
   if (step.k === 'pending' || step.k === 'onItsWay') {
     const title = step.k === 'pending' ? 'Payment sent' : 'Payment on its way';

@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Certificate, MasterCertificate, PrivateKey, ProtoWallet, Utils } from '@bsv/sdk';
 import { ADMIN, SITE, THEM, siteWallet as setup } from '../testing/siteKeyWallet';
+import { buildSheetModel, CERTIFICATE_LIST_LINE } from './permissionBundle';
 import { isOneUseRequestID } from './sharedKeySigning';
 
 describe('a certificate opens only the field that was asked for', () => {
@@ -67,4 +68,19 @@ test('wiring: initWallet puts it on the manager every site call goes through', (
   expect(src.indexOf('guardCertificateListing(sitePermissions')).toBeGreaterThan(
     src.indexOf('const sitePermissions ='),
   );
+});
+
+describe('the line for a certificate list', () => {
+  const item = (requestID: string, protocolID: [number, string], usageType: string) =>
+    ({ requestID, type: 'protocol', originator: SITE, protocolID, counterparty: 'self', usageType }) as never;
+  const list = item('list', [1, 'certificate list'], 'generic');
+  const identity = item('id', [1, 'identity key retrieval'], 'identityKey');
+  const line = (items: never[]) =>
+    buildSheetModel({ originator: SITE, items }).lines.find((l) => l.requestID === 'list')!;
+
+  test('says what the site learns; beside anything else the person ticks it, alone the button answers it', () => {
+    expect(line([list]).text).toBe(CERTIFICATE_LIST_LINE);
+    expect(line([list]).checked).toBe(true);
+    expect(line([identity, list]).checked).toBe(false);
+  });
 });

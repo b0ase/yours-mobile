@@ -5,6 +5,7 @@ import { listOpns, registerOpns } from '@1sat/actions';
 import { ChevronDown, ChevronUp, Search } from 'lucide-react';
 import { Input } from '../../components/Input';
 import { SendConfirmation } from '../../components/SendConfirmation';
+import { useApprovedPayments } from '../../hooks/useApprovedPayments';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { useTheme } from '../../hooks/useTheme';
 import { bareName, checkOpnsAvailability, type Availability } from './names';
@@ -21,7 +22,7 @@ import { BINDING_FEE_LABEL } from '../issuer/bindingFee';
 import { showOnWallet } from '../tokens/indexFund';
 import { getPaymail, ownedFromOutputs, setPaymail, syncAccountNames, type OwnedName } from './accountName';
 import { syncBchatHandle } from './bchatHandle';
-import { payNameFee } from './nameFee';
+import { claimWithFee, findPaidNameFee, payNameFee } from './nameFee';
 import { fetchExchangeRate } from '../../utils/wallet';
 import {
   claimPaymail,
@@ -88,7 +89,8 @@ export const GetYourName = ({
   hidePaymail?: boolean;
 }) => {
   const { theme } = useTheme();
-  const { apiContext, chromeStorageService } = useServiceContext();
+  const { apiContext: wallet, chromeStorageService } = useServiceContext();
+  const { apiContext, once } = useApprovedPayments(wallet);
   const account = chromeStorageService.getCurrentAccountObject().account;
   const identityAddress = account?.addresses?.identityAddress ?? '';
   const ordAddress = account?.addresses?.ordAddress ?? '';
@@ -309,16 +311,20 @@ export const GetYourName = ({
     setFeeConfirm(false);
     // A store build offers only free names (5+ characters): a priced one is not claimable, and nothing is paid.
     if (!ownPaymail && paidNameBlocked(nameFee)) return setMsg(STORE_NAME_NOTE);
-    if (nameFee && !ownPaymail && !paid) return setFeeConfirm(true);
+    const priced = nameFee && !ownPaymail ? nameFee : null;
     setBusy(true);
     setMsg('');
     try {
-      const fee = nameFee && !ownPaymail ? await payNameFee(apiContext, nameFee, alias) : {};
-      const pm = await claimPaymail(f, apiContext.wallet, alias, {
-        ordAddress,
-        name: cleanDisplayName(yourName) || cleanDisplayName(profileName) || undefined,
-        ...fee,
-      });
+      // Paid for before, and not claimed yet: nothing to ask, and nothing more to pay.
+      if (priced && !paid && !(await findPaidNameFee(apiContext, alias).catch(() => null))) return setFeeConfirm(true);
+      const receipt = priced ? await payNameFee(apiContext, priced, alias) : {};
+      const pm = await claimWithFee(apiContext, alias, receipt, (fee) =>
+        claimPaymail(f, apiContext.wallet, alias, {
+          ordAddress,
+          name: cleanDisplayName(yourName) || cleanDisplayName(profileName) || undefined,
+          ...fee,
+        }),
+      );
       setPaymail(identityAddress, pm);
       setPm(pm);
       await syncBchatHandle(apiContext, pm, { signIn: true });
@@ -764,7 +770,7 @@ export const GetYourName = ({
         lineItems={[{ address: `Claim $${alias}`.slice(0, 16), amount: nameFeeLabel(nameFee, rate) }]}
         total={nameFeeLabel(nameFee, rate)}
         isProcessing={busy}
-        onConfirm={() => void claim(true)}
+        onConfirm={(id) => void once(() => claim(true), id)}
         onCancel={() => setFeeConfirm(false)}
       />
       <SendConfirmation
@@ -773,7 +779,7 @@ export const GetYourName = ({
         lineItems={pending ? confirmLines(pending) : []}
         total={`~${moneyNow(pending ? fee(pending) : REGISTER_FEE_ESTIMATE_SATS)} network fee`}
         isProcessing={busy}
-        onConfirm={() => pending && confirm(pending)}
+        onConfirm={(id) => pending && void once(() => confirm(pending), id)}
         onCancel={() => setPending(null)}
       />
     </div>

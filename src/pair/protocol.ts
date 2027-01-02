@@ -15,11 +15,16 @@ import { APP_NAME } from '../mobile/storeBuild';
 
 export const PAIR_VERSION = '1';
 export const PAIR_INFO = 'bwallet-pair-v1';
+export const PAIR_NUMBER_INFO = 'bwallet pair number v1';
+/** The wallet's close when a number was typed that isn't the page's: that pairing is over, and its code with it. */
+export const WRONG_NUMBER = 'wrong number';
 // www: the bare domain redirects there, and app-link checks (Apple's AASA) don't follow redirects.
 export const PAIR_HOST = 'www.bwallet.space';
 const PAIR_HOSTS = new Set([PAIR_HOST, 'bwallet.space']);
 export const DEFAULT_RELAY = 'relay.bwallet.space';
 export const QR_LIFETIME_S = 120;
+/** The furthest ahead a code may say it ends: our own last two minutes, the rest is for a clock that is off. */
+export const MAX_CODE_AHEAD_S = 15 * 60;
 
 /**
  * The only relay a wallet will use (security audit 19 Oct 2026, H1). A pairing link names its relay, and the relay
@@ -63,6 +68,8 @@ export type PairLink = {
    */
   ln?: string;
   lx?: string;
+  /** The page shows the pairing's two digits (derivePairNumber) and the person types them here. Never with a return. */
+  nm?: 1;
 };
 
 export const LOGIN_NONCE_RE = /^[A-Za-z0-9_-]{8,128}$/;
@@ -97,8 +104,9 @@ export type PairMessage =
    * it; that is also how a pairing that started as v1 upgrades. Older sites ignore both.
    * `forAccount: 1`: this wallet knows the payment calls for one named account (above). Said in every `ready`, sealed,
    * so the relay can neither add nor remove it. Older sites ignore it.
+   * `nm: 1`: the person typed the page's number for this pairing (derivePairNumber).
    */
-  | { t: 'ready'; wcv?: 2; nc?: string; login?: { k: string; sig: string }; ls?: 1; forAccount?: 1 }
+  | { t: 'ready'; wcv?: 2; nc?: string; login?: { k: string; sig: string }; ls?: 1; forAccount?: 1; nm?: 1 }
   | { t: 'ping' }
   | { t: 'close'; reason: string };
 
@@ -116,8 +124,9 @@ export type RelayFrame = {
  * `cd`: the code length this wallet is showing. Sent (as 8) only when the link asked for `cd=8`, so a site knows the
  * wallet understood it; a hello without it comes from an older wallet showing 4 digits.
  */
+/** `nm: 1`: this wallet's card asks for the page's two digits, so the page shows them instead of the code. */
 /** `wcv: 2`: the relay holds the wallet role for this pairing's session claim; the site re-binds it on reconnects. */
-export type HelloFrame = { t: 'hello'; k: string; info: WalletInfo; cd?: CodeDigits; wcv?: 2 };
+export type HelloFrame = { t: 'hello'; k: string; info: WalletInfo; cd?: CodeDigits; wcv?: 2; nm?: 1 };
 export type SealedFrame = { s: number; n: string; d: string };
 
 const enc = new TextEncoder();
@@ -153,6 +162,7 @@ export function pairUrl(link: PairLink): string {
     q.set('ln', link.ln);
     q.set('lx', link.lx);
   }
+  if (link.nm) q.set('nm', '1');
   return `https://${PAIR_HOST}/pair?${q}`;
 }
 
@@ -230,6 +240,10 @@ export function parsePairUrl(
   const o = new URL(link.o);
   if (o.origin !== link.o) throw new Error('Bad pairing code');
   if (!Number.isFinite(link.e) || link.e < nowS) throw new Error('This code has expired. Ask the site for a new one.');
+  if (link.e > nowS + MAX_CODE_AHEAD_S)
+    throw new Error(
+      "This code lasts longer than a pairing code may. Check this device's clock, or ask the site for a new one.",
+    );
   const sig = g('s');
   if (sig && /^30[0-9a-f]{10,150}$/i.test(sig)) link.s = sig.toLowerCase();
   // v2 return fields: malformed ones are dropped (the link still pairs, just without a return), never fatal.
@@ -249,6 +263,7 @@ export function parsePairUrl(
     link.ln = g('ln');
     link.lx = g('lx');
   }
+  if (g('nm') === '1') link.nm = 1;
   return link;
 }
 
@@ -439,6 +454,21 @@ export async function deriveSession(mine: PrivateKey, theirs: string, channel: s
     code = String(((h[0] << 8) | h[1]) % 10000).padStart(4, '0');
   }
   return { key, code };
+}
+
+/**
+ * The two digits both sides work out for a new pairing ("07"), from the secret they share (@bwalletx/connect
+ * src/protocol.ts has the same). They are never sent. For a new pairing only: never when a stored one reconnects.
+ */
+export async function derivePairNumber(mine: PrivateKey, theirs: string, channel: string): Promise<string> {
+  const ikm = new Uint8Array(mine.deriveSharedSecret(PublicKey.fromString(theirs)).encode(true) as number[]);
+  const base = await crypto.subtle.importKey('raw', ikm, 'HKDF', false, ['deriveBits']);
+  const h = await crypto.subtle.deriveBits(
+    { name: 'HKDF', hash: 'SHA-256', salt: fromB64url(channel), info: enc.encode(PAIR_NUMBER_INFO) },
+    base,
+    32,
+  );
+  return String(new DataView(h).getUint32(0) % 100).padStart(2, '0');
 }
 
 /** How a comparison code is shown: 8 digits in two groups of 4 ("1234 5678"), 4 digits as they are. */

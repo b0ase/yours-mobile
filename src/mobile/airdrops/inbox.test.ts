@@ -108,3 +108,11 @@ describe('address poisoning', () => {
     expect(poisonWarning('1SomethingElseEntirely1234567890', d)).toBeNull();
   });
 });
+
+it('a pasted address with characters nobody sees still gets its warning', () => {
+  const d = { suspects: ['1AbcdXXXXXXXXXXXXXXXXXXXXXXXXwxyz'], sentTo: [] };
+  const said = poisonWarning(d.suspects[0], d);
+  expect(said).toBeTruthy();
+  for (const odd of ['\u200b', '\u2060', '\ufeff', '\u00ad', '\u202e', ' ', '\u00a0', '\n'])
+    expect(poisonWarning(`${d.suspects[0].slice(0, 9)}${odd}${d.suspects[0].slice(9)}`, d)).toBe(said);
+});

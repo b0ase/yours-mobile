@@ -20,13 +20,14 @@ import {
   Tag,
   Trash2,
 } from 'lucide-react';
-import { openBMail } from '../bmail/store';
-import { CALLS_ROUTE } from '../calls/route';
 import { useBottomMenu } from '../../hooks/useBottomMenu';
-import { asMenuItem } from '../tabs/tabs';
+import { asMenuItem, showTab } from '../tabs/tabs';
 import { feedTimeLabel } from '../feed/post';
 import { bavatarSvg } from '../bavatar/bavatar';
 import { listButtons, unreadCount, type NotifyItem, type NotifyKind } from './notify';
+import { useSnackbar } from '../../hooks/useSnackbar';
+import { openAfterPaying } from '../account/payingNow';
+import { openNotifyTarget } from './openTarget';
 import { clearItems, readAll, readOne } from './store';
 import { useNotifyItems } from './useNotifyItems';
 import './notifications-page.css';
@@ -62,6 +63,7 @@ export default function NotificationsPage() {
   const [filter, setFilter] = useState<Filter>('all');
   const navigate = useNavigate();
   const { handleSelect } = useBottomMenu();
+  const { addSnackbar } = useSnackbar();
   const counts = useMemo(() => {
     const c: Record<Filter, number> = { all: items.length, messages: 0, items: 0, mentions: 0 };
     for (const f of FILTERS) if (f.kinds) c[f.id] = items.filter((i) => f.kinds!.includes(i.kind)).length;
@@ -76,13 +78,11 @@ export default function NotificationsPage() {
 
   const open = (i: NotifyItem) => {
     readOne(i.id);
-    const t = i.target;
-    if (!t) return;
-    if (t.type === 'post') return navigate('/m/feed');
-    if (t.type === 'bmail') return openBMail();
-    if (t.type === 'calls') return navigate(CALLS_ROUTE);
-    if (t.type === 'connections') return navigate('/m/settings');
-    handleSelect(asMenuItem(t.type === 'room' ? 'chat' : 'bsv'));
+    openAfterPaying(
+      JSON.stringify(i.target),
+      () => openNotifyTarget(i.target, { navigate, select: (tab) => showTab(tab, (x) => handleSelect(asMenuItem(x))) }),
+      (words) => addSnackbar(words, 'info'),
+    );
   };
 
   return (

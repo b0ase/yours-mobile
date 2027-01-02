@@ -1,3 +1,4 @@
+import { usePayments } from '../../hooks/usePayments';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   BIG_LOCK_QUESTION,
@@ -157,6 +158,7 @@ const LockScreen = ({ initialVerify }: { initialVerify?: string }) => {
   const navigate = useNavigate();
   const location = useLocation();
   const { apiContext, chromeStorageService } = useServiceContext();
+  const payOnce = usePayments(apiContext);
   const { addSnackbar } = useSnackbar();
   const acct = chromeStorageService.getCurrentAccountObject().account;
   const account = acct?.addresses.identityAddress ?? '';
@@ -501,40 +503,42 @@ const LockScreen = ({ initialVerify }: { initialVerify?: string }) => {
     }
   };
 
-  const doRelock = async (planId: string, piece: { height: number; sats: number; usdTarget?: number }) => {
-    setBusy(true);
-    try {
-      await relock(
-        apiContext,
-        account,
-        planId,
-        [{ vout: 0, height: piece.height, sats: piece.sats, usdTarget: piece.usdTarget }],
-        undefined,
-        chromeStorageService,
-      );
-      addSnackbar('Surplus re-locked', 'success');
-      setPayouts((ps) => ps?.map((x) => (x.plan.id === planId ? { ...x, relock: undefined } : x)) ?? null);
-      await refresh();
-    } catch (e) {
-      addSnackbar(e instanceof Error ? e.message : 'Re-lock failed', 'error');
-    } finally {
-      setBusy(false);
-    }
-  };
+  const doRelock = (planId: string, piece: { height: number; sats: number; usdTarget?: number }) =>
+    payOnce(planId, async (apiContext) => {
+      setBusy(true);
+      try {
+        await relock(
+          apiContext,
+          account,
+          planId,
+          [{ vout: 0, height: piece.height, sats: piece.sats, usdTarget: piece.usdTarget }],
+          undefined,
+          chromeStorageService,
+        );
+        addSnackbar('Surplus re-locked', 'success');
+        setPayouts((ps) => ps?.map((x) => (x.plan.id === planId ? { ...x, relock: undefined } : x)) ?? null);
+        await refresh();
+      } catch (e) {
+        addSnackbar(e instanceof Error ? e.message : 'Re-lock failed', 'error');
+      } finally {
+        setBusy(false);
+      }
+    });
 
-  const doBatch = async (planId: string, b: ReturnType<typeof resplitTail>) => {
-    setBusy(true);
-    try {
-      await relock(apiContext, account, planId, b.pieces, b.pendingAmounts, chromeStorageService);
-      addSnackbar('Next payouts locked', 'success');
-      setPayouts((ps) => ps?.map((x) => (x.plan.id === planId ? { ...x, batch: undefined } : x)) ?? null);
-      await refresh();
-    } catch (e) {
-      addSnackbar(e instanceof Error ? e.message : 'Re-lock failed', 'error');
-    } finally {
-      setBusy(false);
-    }
-  };
+  const doBatch = (planId: string, b: ReturnType<typeof resplitTail>) =>
+    payOnce(planId, async (apiContext) => {
+      setBusy(true);
+      try {
+        await relock(apiContext, account, planId, b.pieces, b.pendingAmounts, chromeStorageService);
+        addSnackbar('Next payouts locked', 'success');
+        setPayouts((ps) => ps?.map((x) => (x.plan.id === planId ? { ...x, batch: undefined } : x)) ?? null);
+        await refresh();
+      } catch (e) {
+        addSnackbar(e instanceof Error ? e.message : 'Re-lock failed', 'error');
+      } finally {
+        setBusy(false);
+      }
+    });
 
   // ── verify ──
   const [txInput, setTxInput] = useState(view.kind === 'verify' ? (view.tx ?? '') : '');

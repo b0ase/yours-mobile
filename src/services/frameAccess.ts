@@ -72,6 +72,40 @@ export const framePolicy = (sender: FrameSender | undefined): FramePolicy => {
   return { ok: true, framed: true, frameHost, topHost };
 };
 
+/** The wallet's own web pages: a site they frame is the wallet's own app frame (mobile/bappFrame). Exact origins. */
+const WALLET_PAGES: readonly string[] = ['https://web.bwalletx.com', 'https://desktop.bwalletx.com'];
+/**
+ * [frame, top]: the only other framed page that may sign a person in. TokenBlaster's games play in bChatX's rooms and
+ * go live from there. Exact origins, this way round only; the text it signs names the frame's own origin.
+ */
+const SIGN_IN_FRAMES: readonly (readonly [string, string])[] = [
+  ['https://www.tokenblaster.lol', 'https://www.bchatx.com'],
+];
+
+/**
+ * May this framed page ask for a sign-in or a service link (signInBinding.ts isBoundSignCall)? Its own origin must be
+ * the top page's, or the top page must be the wallet itself, or the pair must be listed. Returns the top page's origin
+ * when it may not. From Chrome's sender only; a top frame is not framed. Frames the wallet hosts itself come through
+ * handleSiteCall with the postMessage event's origin and have no frameId.
+ */
+export const frameSignInRefusal = (sender: FrameSender | undefined): string | null => {
+  if (!sender || sender.frameId === undefined || sender.frameId === 0) return null;
+  const originOf = (v: string | undefined) => {
+    try {
+      return new URL(v ?? '').origin;
+    } catch {
+      return 'null';
+    }
+  };
+  const frame = originOf(sender.origin);
+  const top = originOf(sender.tab?.url);
+  if (frame === 'null' || top === 'null') return 'an unknown page';
+  if (frame === top || WALLET_PAGES.includes(top) || SIGN_IN_FRAMES.some(([f, t]) => f === frame && t === top))
+    return null;
+  return top;
+};
+export const FRAMED_SIGN_IN_REFUSAL = 'A page inside another site can’t ask for a sign-in';
+
 /**
  * Hosts that count as family for framing besides THEME_SITES (familySite). tokenblaster.lol is TokenBlaster's
  * live domain (themeSites lists tokenblaster.com) and its arcade games play inside bChatX rooms.

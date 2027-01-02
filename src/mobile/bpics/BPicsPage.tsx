@@ -20,6 +20,7 @@ import { useNavigate } from 'react-router-dom';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { useTheme } from '../../hooks/useTheme';
 import { SendConfirmation } from '../../components/SendConfirmation';
+import { useApprovedPayments } from '../../hooks/useApprovedPayments';
 import { cachedExchangeRate, fetchExchangeRate } from '../../utils/wallet';
 import { useBackClose } from '../backStack';
 import { BLOCKED_MESSAGE, blockedText, formatBytes, notifyMinted, validateForm, wocTxUrl } from '../mint/mint';
@@ -1028,7 +1029,8 @@ const Lightbox = ({
 type Picked = { uri: string; base64: string; contentType: string; bytes: number };
 
 const MintPicSheet = ({ onClose, onMinted }: { onClose: () => void; onMinted: (m: JustMinted) => void }) => {
-  const { apiContext, chromeStorageService } = useServiceContext();
+  const { apiContext: wallet, chromeStorageService } = useServiceContext();
+  const { apiContext, once } = useApprovedPayments(wallet);
   const { theme } = useTheme();
   useBackClose(true, onClose);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -1076,7 +1078,7 @@ const MintPicSheet = ({ onClose, onMinted }: { onClose: () => void; onMinted: (m
   };
 
   const mint = async () => {
-    if (!pic || !cost) return;
+    if (!pic || !cost) return setConfirming(false);
     if (blockedText(words)) {
       setConfirming(false);
       return setError(BLOCKED_MESSAGE);
@@ -1327,7 +1329,7 @@ const MintPicSheet = ({ onClose, onMinted }: { onClose: () => void; onMinted: (m
         ]}
         total={cost ? moneyWithSats(cost.totalSats, rate) : undefined}
         isProcessing={busy}
-        onConfirm={() => void mint()}
+        onConfirm={(id) => void once(mint, id)}
         onCancel={() => !busy && setConfirming(false)}
       />
     </>

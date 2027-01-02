@@ -460,6 +460,17 @@ describe('the payee is checked before the sheet (backlog rank 1)', () => {
     expect(asked).toBe(1);
   });
 
+  test('the order is held to the address and key that were checked, not to whatever the first payment is given', async () => {
+    makePot('1Pot', 'Apps', undefined, NOW);
+    const checked = { address: '1BoatSLRHtKNngkdXEeobR76b53LETtpyT', pubkey: `02${'ab'.repeat(32)}` };
+    const r = req({}, { at: NOW });
+    const d = { approve: async () => '1Pot', bsvUsd: () => 50, checkPayee: async () => checked, now: () => NOW };
+    const { id } = (await handleSubscribeCall('subscribe', r, ORIGIN, d)) as { id: string };
+    const payee = getSub(id)!.payee;
+    expect(payee).toMatchObject({ pinnedAddress: checked.address, pinnedKey: checked.pubkey });
+    expect(payee.pinOnFirstPay).toBeUndefined();
+  });
+
   test('a Bitcoin address payee has nothing to look up', async () => {
     makePot('1Pot', 'Apps', undefined, NOW);
     let looked = 0;

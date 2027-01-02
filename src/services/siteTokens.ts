@@ -47,6 +47,7 @@ import { DEPOSIT_BASKET } from '@1sat/types';
 import { canonicalInputs, canonicalOutpoint } from './canonicalOutpoint';
 import { collectibleLockedTo } from './collectibleLock';
 import { everyOutput } from './everyOutput';
+import { tokenFacts } from './inboundSync';
 import { beefSources, tokenBacking, type BackingArgs } from './tokenBacking';
 import { randomIdTag } from './tokenSendHeal';
 import { APP_NAME, MARKET_ENABLED, SITE_MARKET_ACTIONS_ENABLED, STORE_NAME_NOTE } from '../mobile/storeBuild';
@@ -532,6 +533,9 @@ const addTickets = (originator: string, counts: Record<string, number>) => {
 export const _ticketsFor = (originator: string, basket = TOKEN_BASKET) =>
   (tickets.get(`${originator}|${basket}`) ?? []).reduce((n, t) => n + t.left, 0);
 
+/** "0.005 BSV". */
+const bsvText = (sats: unknown): string => `${(Number(sats ?? 0) / 1e8).toFixed(8).replace(/\.?0+$/, '')} BSV`;
+
 /**
  * Wrap the outermost wallet (the one background.ts hands every site): receive keys, validated deliveries and
  * wallet-signed sells for outside originators. Calls from the wallet itself pass straight through.
@@ -886,9 +890,15 @@ export function guardSiteTokens<T extends object>(wallet: T, deps: SiteTokenDeps
       variant: 'token',
       tone: 'danger',
     }));
+    /** Tokens sold that no output carries on, by token id. */
+    const missing = new Map<string, bigint>();
+    for (const c of sold) missing.set(c.id.toLowerCase(), (missing.get(c.id.toLowerCase()) ?? 0n) + c.amt);
     for (const o of args.outputs ?? []) {
       const hex = o.lockingScript ?? '';
       const t = readTokenTransfer(hex);
+      const facts = tokenFacts(hex);
+      const carried = facts?.id && /^\d+$/.test(facts.amt) ? BigInt(facts.amt) : 0n;
+      if (facts?.id && missing.has(facts.id)) missing.set(facts.id, missing.get(facts.id)! - carried);
       if (t && o.basket === TOKEN_BASKET)
         panels.push({
           title: `${t.amt.toLocaleString()} ${short(t.id)}`,
@@ -907,10 +917,28 @@ export function guardSiteTokens<T extends object>(wallet: T, deps: SiteTokenDeps
         });
       else {
         const p2pkh = /^76a914([0-9a-f]{40})88ac$/i.exec(hex);
+        const note = /^(00)?6a/i.test(hex) && !o.satoshis;
+        // Its basket was checked on the way in: locked to the wallet's own key, or a token deployed to one.
+        const basket = typeof o.basket === 'string' ? o.basket.trim().toLowerCase() : '';
+        const ours = basket === TOKEN_BASKET || SHOWN_BASKETS.has(basket);
+        if (!p2pkh && !note && !ours) {
+          // Neither a plain payment nor a token transfer in the usual form (a listing, a contract): the wallet says so
+          // itself, and the site's own words stay under its name.
+          panels.push({
+            title: facts
+              ? `${carried.toLocaleString()} ${short(facts.id ?? facts.tick ?? 'token')} leave to a script, not an address`
+              : 'To a script, not an address',
+            subtitle: `${facts ? '' : `${bsvText(o.satoshis)}. `}Site's label: ${String(o.outputDescription ?? '').slice(0, 60) || 'none'}`,
+            variant: facts ? 'token' : 'value',
+            ...(facts ? {} : { amountSats: o.satoshis ?? 0, valueIcon: 'pay' }),
+            tone: 'danger',
+          });
+          continue;
+        }
         const to = p2pkh ? Utils.toBase58Check(Utils.toArray(p2pkh[1], 'hex'), [0]) : 'a script';
         panels.push({
           title: o.outputDescription?.slice(0, 80) || 'Output',
-          subtitle: `To ${short(to)}`,
+          subtitle: `${bsvText(o.satoshis)} to ${short(to)}`, // the prompt shows amountSats only when pointed at
           subtitleCopy: to,
           variant: 'value',
           amountSats: o.satoshis ?? 0,
@@ -918,6 +946,17 @@ export function guardSiteTokens<T extends object>(wallet: T, deps: SiteTokenDeps
         });
       }
     }
+    for (const [id, amt] of missing)
+      if (amt > 0n) {
+        const sym = sold.find((c) => c.id.toLowerCase() === id)?.sym;
+        panels.splice(sold.length, 0, {
+          title: `${amt.toLocaleString()} ${sym ? `$${sym}` : short(id)} go nowhere`,
+          subtitle: 'No output carries them: they may be lost',
+          subtitleCopy: id,
+          variant: 'token',
+          tone: 'danger',
+        });
+      }
     return {
       kind: 'transaction',
       originator,

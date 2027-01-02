@@ -96,4 +96,68 @@ describe('master restore over a live wallet', () => {
     expect(order).toEqual(['prepare@0']);
     expect(writes.length).toBe(2);
   });
+
+  /** An account the restore accepts, with its plain record. */
+  const real = async (key: string, over: object = {}, inKeys: object = {}) => {
+    const id = PrivateKey.fromRandom();
+    const address = id.toPublicKey().toAddress();
+    const keys = {
+      walletWif: PrivateKey.fromRandom().toWif(),
+      ordWif: PrivateKey.fromRandom().toWif(),
+      identityWif: id.toWif(),
+      ...inKeys,
+    };
+    const record = {
+      name: 'Real',
+      addresses: { identityAddress: address },
+      encryptedKeys: await encrypt(JSON.stringify(keys), key),
+      settings: {},
+      ...over,
+    } as unknown as Account;
+    return { address, record };
+  };
+  const restore = (service: ChromeStorageService, accounts: Record<string, Account>, selected: string) =>
+    WalletBackupService.restoreFromExtractedData(
+      service,
+      { chromeStorage: legacyArchive(accounts, selected), isLegacy: true },
+      NEW_KEY,
+      () => {},
+    );
+
+  test('an account the file only names is not in it: one on this device that would be locked out stops the restore', async () => {
+    const live = { resident: await account('Agent', OLD_KEY) };
+    const { address, record } = await real(NEW_KEY);
+    const { service, writes } = fakeStorage(live);
+    const named = { name: 'Agent' } as unknown as Account;
+    await expect(restore(service, { [address]: record, resident: named }, address)).rejects.toThrow(/Agent/);
+    expect(writes).toEqual([]);
+  });
+
+  test('a restore from the old backup format says to make a new one', async () => {
+    const { address, record } = await real(NEW_KEY);
+    const r = await restore(fakeStorage({}).service, { [address]: record }, address);
+    expect(r.storageNote).toBe('That backup is in an old format. Make a new backup in Settings.');
+  });
+
+  test("a device with accounts keeps its own auto-lock; a new one takes the file's", async () => {
+    const mine = await real(NEW_KEY, { settings: { lockTimeout: 5, lockTimeoutChosen: true } });
+    const file = await real(NEW_KEY, { settings: { lockTimeout: 0, lockTimeoutChosen: true } });
+    const lockOf = (writes: unknown[]) =>
+      (writes[0] as [string, { accounts: Record<string, Account> }])[1].accounts[file.address].settings.lockTimeout;
+    const here = fakeStorage({ [mine.address]: mine.record });
+    await restore(here.service, { [file.address]: file.record }, file.address);
+    expect(lockOf(here.writes)).toBe(5);
+    const fresh = fakeStorage({});
+    const longer = { ...file.record, settings: { lockTimeout: 30 } } as unknown as Account;
+    await restore(fresh.service, { [file.address]: longer }, file.address);
+    expect(lockOf(fresh.writes)).toBe(30);
+  });
+
+  test('keys that name another address than their own are refused', async () => {
+    const other = PrivateKey.fromRandom().toPublicKey().toAddress();
+    const { address, record } = await real(NEW_KEY, {}, { walletAddress: other });
+    const { service, writes } = fakeStorage({});
+    await expect(restore(service, { [address]: record }, address)).rejects.toThrow(/doesn't match its keys/);
+    expect(writes).toEqual([]);
+  });
 });

@@ -1,16 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, Fingerprint } from 'lucide-react';
 import { useTheme } from '../../hooks/useTheme';
-import { createPasskeyWithPrf, getPrf } from './prf';
-import { currentRpId, offerSavePassword } from './passkeyUi';
-import {
-  keystorePasswordFromPrf,
-  loadPasskeyUnlock,
-  savePasskeyUnlock,
-  unlockPasswordFromPrf,
-  passkeyName,
-} from './seedBackup';
-import { setPasskeySession } from './session';
+import { getPrf } from './prf';
+import { currentRpId } from './passkeyUi';
+import { loadPasskeyUnlock, unlockPasswordFromPrf } from './seedBackup';
+import { makePasskey, type NewPasskey } from './makePasskey';
+import { onOpenWithPasskey } from './askPasskey';
 import { assertNotPaused } from '../config/killSwitch';
 import { BPulse } from '../../components/BPulse';
 
@@ -18,7 +13,18 @@ import { BPulse } from '../../components/BPulse';
  * Create Account with ?via=passkey: make the passkey, derive the wallet password from it, and hand that to the
  * normal create path. The 12 words are still made and shown next, and sealed with this passkey automatically.
  */
-export const PasskeyCreatePanel = ({ onPassword }: { onPassword: (password: string) => void }) => {
+export const PasskeyCreatePanel = ({
+  room,
+  onHere,
+  onPassword,
+}: {
+  /** Asked before a passkey is made: is there room for a new wallet? */
+  room: () => Promise<boolean>;
+  /** There isn't: a wallet is here. Nothing was made. */
+  onHere: () => void;
+  /** The caller writes down the passkey, once a wallet is stored with this password. */
+  onPassword: (password: string, passkey: NewPasskey) => void;
+}) => {
   const { theme } = useTheme();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -27,16 +33,12 @@ export const PasskeyCreatePanel = ({ onPassword }: { onPassword: (password: stri
     setError('');
     try {
       await assertNotPaused('passkeyCreate');
-      const rpId = currentRpId();
-      const name = passkeyName();
-      const { credentialId, prf } = await createPasskeyWithPrf(rpId, name);
-      setPasskeySession({ rpId, credentialId, prf: prf.slice() });
-      savePasskeyUnlock({ rpId, credentialId });
-      const pw = await keystorePasswordFromPrf(prf);
-      void offerSavePassword(name, pw);
-      onPassword(pw);
+      const r = await makePasskey({ room, rpId: currentRpId() });
+      if (r === 'here') onHere();
+      else onPassword(r.password, r.passkey);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+    } finally {
       setBusy(false);
     }
   };
@@ -71,23 +73,31 @@ export const PasskeyCreatePanel = ({ onPassword }: { onPassword: (password: stri
 export const PasskeyUnlockButton = ({
   onPassword,
   label = 'Unlock with passkey',
+  answers = false,
 }: {
   onPassword: (password: string) => void;
   label?: string;
+  /** Forgot password's "Open with my passkey" presses this button (the unlock page's). */
+  answers?: boolean;
 }) => {
   const [error, setError] = useState('');
   const u = loadPasskeyUnlock();
+  const press = () => {
+    if (!u) return;
+    setError('');
+    void getPrf(u.rpId, u.credentialId)
+      .then(async ({ prf }) => onPassword(await unlockPasswordFromPrf(u, prf)))
+      .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
+  };
+  const now = useRef(press);
+  now.current = press;
+  useEffect(() => (answers ? onOpenWithPasskey(() => now.current()) : undefined), [answers]);
   if (!u) return null;
   return (
     <div className="flex flex-col items-center w-full" data-testid="passkey-unlock">
       <button
         type="button"
-        onClick={() =>
-          void getPrf(u.rpId, u.credentialId).then(
-            async ({ prf }) => onPassword(await unlockPasswordFromPrf(u, prf)),
-            (e: unknown) => setError(e instanceof Error ? e.message : String(e)),
-          )
-        }
+        onClick={press}
         className="flex items-center gap-2 bg-transparent border-0 cursor-pointer text-sm font-semibold"
         style={{ color: '#F5C542' }}
       >

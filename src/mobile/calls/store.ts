@@ -10,6 +10,7 @@ import { provenNotSent, watchSend } from '../../services/notSent';
 import { usdToSats } from '../money/money';
 import { PAID_CALLS_ENABLED } from '../storeBuild';
 import { CallsClient, walletCallSigner, type BlockEntry } from './api';
+import { blockedCallers, setBlockedCallers } from './blockedCallers';
 import { fetchPeerBPhone, myRateCard } from './bphone';
 import { bindPayee } from './payee';
 // Type only: the class (and livekit-client, ~0.55 MB) loads when a call joins (joinMedia), not at app start.
@@ -156,6 +157,7 @@ export function startCalls(ctx: OneSatContext, known?: () => string | null) {
   if (ctxRef === ctx && client) return;
   if (busy(snap.call)) void hangUp();
   ctxRef = ctx;
+  setBlockedCallers(null);
   client = new CallsClient(defaultHttp(isNative), walletCallSigner(ctx), undefined, undefined, undefined, known);
   schedule(0);
 }
@@ -176,6 +178,7 @@ export function stopCalls() {
   timer = null;
   client = null;
   ctxRef = null;
+  setBlockedCallers(null);
   set({ ready: false });
 }
 
@@ -706,6 +709,10 @@ export const dismiss = () => dispatch({ type: 'DISMISS' });
 export async function blockCaller(peer: Peer) {
   if (!client) throw new Error('Calls are not ready');
   await client.block(peer.key, labelToSend(peer));
+  // Asked again in full, unless the whole list is already known here.
+  const known = blockedCallers();
+  if (known) setBlockedCallers([...known, peer.key]);
+  else void listBlocked().catch(() => undefined);
   const s = snap.call;
   if (s.phase === 'incoming' && s.peer.key === peer.key) dispatch({ type: 'DECLINE' });
 }
@@ -713,11 +720,16 @@ export async function blockCaller(peer: Peer) {
 export async function unblockCaller(key: string) {
   if (!client) throw new Error('Calls are not ready');
   await client.unblock(key);
+  const known = blockedCallers();
+  if (known) setBlockedCallers([...known].filter((k) => k !== key.toLowerCase()));
 }
 
 export async function listBlocked(): Promise<BlockEntry[]> {
   if (!client) return [];
-  return client.blocks();
+  const asked = client;
+  const blocks = await asked.blocks();
+  if (client === asked) setBlockedCallers(blocks.map((b) => b.key));
+  return blocks;
 }
 
 export const callsReady = () => client !== null;

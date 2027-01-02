@@ -154,10 +154,21 @@ export const signChallenge = (challenge: string, key: PrivateKey): string => bsm
 
 /* ---------- what the sheet shows ---------- */
 
-export const PREVIEW_MAX = 280;
-/** The post text as the sheet shows it: whole up to PREVIEW_MAX characters, then cut with an ellipsis. */
-export const previewText = (text: string): string =>
-  text.length <= PREVIEW_MAX ? text : `${Array.from(text).slice(0, PREVIEW_MAX).join('')}…`;
+/** About what fits without scrolling: a longer post says how long it is above the text. */
+const FITS = 280;
+const short = (id: string) => `${id.slice(0, 6)}…${id.slice(-4)}`;
+/** The lines above the post's text on the sheet: what the text alone doesn't show. Empty for a short plain post. */
+export const postNotes = (input: PostInput): string[] => [
+  ...(Array.from(input.text).length > FITS
+    ? [`${Array.from(input.text).length.toLocaleString('en-GB')} characters. Scroll to read all of it.`]
+    : []),
+  ...(input.replyTxid ? [`A reply to ${short(input.replyTxid)}`] : []),
+  ...(input.files?.length
+    ? [
+        `With ${input.files.length === 1 ? '1 file' : `${input.files.length} files`}: ${input.files.map((f) => short(f.slice(4))).join(', ')}`,
+      ]
+    : []),
+];
 
 /** Miner fee in dollars, e.g. "$0.0004" / "under $0.01" / "$0.03"; sats when there's no rate. */
 export const feeLabel = (sats: number, bsvUsd: number): string => {

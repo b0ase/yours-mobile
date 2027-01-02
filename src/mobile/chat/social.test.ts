@@ -6,6 +6,8 @@ import {
   mentionQuery,
   mentionSuggestions,
   reactionsByMessage,
+  quoteFor,
+  quoteName,
   replyOf,
   replyRefFor,
   typingLabel,
@@ -84,4 +86,21 @@ test('typing label', () => {
   expect(typingLabel(['alice'])).toBe('$alice is typing…');
   expect(typingLabel(['a', 'b'])).toBe('$a and $b are typing…');
   expect(typingLabel(['a', 'b', 'c'])).toBe('$a and 2 others are typing…');
+});
+
+describe('the quote drawn on a reply', () => {
+  const said = msg({ id: 'p', author_handle: 'alice', body: 'I will pay 5' });
+  const reply = (r: object) => msg({ id: 'r', author_handle: 'mal', event_payload: { reply_to: r } });
+  test('is the message itself when it is here, whatever the reply says it was', () => {
+    const q = quoteFor(reply({ id: 'p', author: 'bob', snippet: 'I will pay 500' }), [said])!;
+    expect(q).toEqual({ id: 'p', author: 'alice', snippet: 'I will pay 5' });
+    expect(quoteName(q)).toBe('$alice');
+  });
+  test('is marked as the word of the one replying when it is not', () => {
+    const q = quoteFor(reply({ id: 'gone', author: 'alice', snippet: 'I will pay 500' }), [said])!;
+    expect(q.unseen).toBe(true);
+    expect(quoteName(q)).toBe('$alice, as quoted');
+    expect(quoteName({ ...q, author: null })).toBe('As quoted');
+    expect(quoteFor(said, [said])).toBeNull();
+  });
 });

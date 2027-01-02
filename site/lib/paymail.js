@@ -13,6 +13,8 @@
 'use strict';
 const { Beef, KeyDeriver, P2PKH, PrivateKey, PublicKey, ProtoWallet, Random, Transaction, Utils } = require('@bsv/sdk');
 
+/** An offer receipt's status when it paid the offer in full. */
+const FULL = 'received_pending_allotment';
 const BRC29 = [2, '3241645161d8'];
 const SIGN_PROTOCOL = [2, 'bwallet paymail'];
 const SIGN_KEY_ID = '1';
@@ -101,6 +103,13 @@ function socialAcceptHint(alias) {
 /** A renamed name keeps forwarding to the new one this long, then is released (owner, 9 Oct 2026). */
 const FORWARD_MS = 90 * 24 * 60 * 60 * 1000;
 const PUBKEY_RE = /^0[23][0-9a-f]{64}$/;
+/**
+ * A name's version goes up by one each time it is signed or sent; wallets send the last one plus one. A step this big is
+ * never a wallet's, and would use up the numbers the name's next owners need.
+ */
+const MAX_SEQ_STEP = 1000;
+const SEQ_TOO_HIGH = 'seq is too far ahead: use the last one plus one';
+const tooFarAhead = (seq, prev) => seq > (Number(prev?.seq) || 0) + MAX_SEQ_STEP;
 /** Anti-squatting (owner, 10 Oct 2026): one name change per 30 days per wallet (the first claim is free
  * of it), and at most NAME_IP_DAILY new names per client IP per day (env PAYMAIL_NAMES_PER_IP_DAY). */
 const CHANGE_COOLDOWN_MS = 30 * 24 * 60 * 60 * 1000;
@@ -674,12 +683,60 @@ const bindingOut = (b) => ({
 
 const deriver = new KeyDeriver(new PrivateKey(1));
 /** BRC-29 P2PKH destination for `identityKey`; returns script + derivation the wallet needs. */
-function deriveDestination(identityKey, satoshis) {
-  const derivationPrefix = Utils.toBase64(Random(16));
-  const derivationSuffix = Utils.toBase64(Random(16));
+function deriveDestination(
+  identityKey,
+  satoshis,
+  derivationPrefix = Utils.toBase64(Random(16)),
+  derivationSuffix = Utils.toBase64(Random(16)),
+) {
   const pub = deriver.derivePublicKey(BRC29, `${derivationPrefix} ${derivationSuffix}`, identityKey, false);
   const script = new P2PKH().lock(pub.toAddress()).toHex();
   return { script, satoshis, derivationPrefix, derivationSuffix };
+}
+
+/**
+ * A destination that isn't stored, for a name that has had its share of stored ones this hour: anybody may ask for a
+ * destination, so a limit on asking would let one caller stop a name from being paid. Everything needed to recognise
+ * the payment later is in the reference itself: the time, eight random characters, and a code only this server can
+ * make. Null without the server's key (then the caller is told to wait, as before).
+ */
+const UNSTORED_FOR_S = 7 * 24 * 3600;
+const unstoredCode = (env, label, identityKey, head) =>
+  crypto
+    .createHmac('sha256', `paymail unstored destination ${env.SUPABASE_SERVICE_ROLE_KEY}`)
+    .update(`${label} ${identityKey} ${head}`)
+    .digest();
+function unstoredDestination(env, identityKey, satoshis, nowMs, head) {
+  if (!env.SUPABASE_SERVICE_ROLE_KEY) return null;
+  const h =
+    head ||
+    Math.floor(nowMs / 1000)
+      .toString(16)
+      .padStart(8, '0') + Utils.toHex(Random(4));
+  const part = (label) => unstoredCode(env, label, identityKey, h).subarray(0, 16);
+  return {
+    reference: h + part('reference').toString('hex').slice(0, 16),
+    out: deriveDestination(identityKey, satoshis, part('prefix').toString('base64'), part('suffix').toString('base64')),
+  };
+}
+/** The pending row for a reference made above, from the payment itself; null when we didn't make it or it is too old. */
+function unstoredPayment(env, row, reference, tx, nowMs) {
+  if (!/^[0-9a-f]{32}$/.test(reference)) return null;
+  const age = nowMs / 1000 - parseInt(reference.slice(0, 8), 16);
+  if (age < -60 || age > UNSTORED_FOR_S) return null;
+  const made = unstoredDestination(env, row.identity_key, 1, nowMs, reference.slice(0, 16));
+  if (!made || !crypto.timingSafeEqual(Buffer.from(made.reference), Buffer.from(reference))) return null;
+  const paid = tx.outputs.find((o) => o.lockingScript.toHex() === made.out.script);
+  const satoshis = Number(paid && paid.satoshis);
+  if (!Number.isSafeInteger(satoshis) || satoshis < 1) return null;
+  return {
+    reference,
+    alias: row.alias,
+    identity_key: row.identity_key,
+    satoshis,
+    outputs: [{ ...made.out, satoshis }],
+    status: 'pending',
+  };
 }
 
 /** Parse a raw tx hex or BEEF hex. Returns { tx, beefHex|null }. */
@@ -999,6 +1056,26 @@ function makeHandlers({
     ];
   };
 
+  /**
+   * Two full payments for one offer recorded at the same moment: neither saw the other before it was written. Looked at
+   * again right after, the first one stands and the others are marked as extra, whoever looks.
+   */
+  const settleTwins = async (ref, receipt, txid) => {
+    if (receipt.status !== FULL || !store.listReceiptsByRef || !store.markDuplicateReceipt) return;
+    try {
+      const full = ((await store.listReceiptsByRef(ref)) || []).filter((r) => r.status === FULL);
+      for (const extra of full.slice(1)) {
+        const kept = extra.txid === txid ? receipt : (await store.getReceipt(extra.txid))?.record;
+        if (!kept) continue;
+        const record = { ...kept, status: 'received_duplicate', duplicateOf: full[0].txid };
+        await store.markDuplicateReceipt(extra.txid, record);
+        if (extra.txid === txid) Object.assign(receipt, record);
+      }
+    } catch (e) {
+      console.error('offer receipt: twins not checked', txid, ref, String(e?.message || e).slice(0, 120));
+    }
+  };
+
   // Receipt for a payment to a company paymail carrying the offer OP_RETURN (template §B). allotment: null, always.
   const recordOfferReceipt = async (co, row, tx, txid, vouts, body) => {
     if (!store.getOffer || !store.insertReceipt) return null;
@@ -1028,7 +1105,7 @@ function makeHandlers({
     if (store.listReceiptsByRef) {
       try {
         const earlier = (await store.listReceiptsByRef(op.ref)) || [];
-        paidBy = earlier.find((r) => r.txid !== txid && r.status === 'received_pending_allotment')?.txid ?? null;
+        paidBy = earlier.find((r) => r.txid !== txid && r.status === FULL)?.txid ?? null;
       } catch (e) {
         console.error(
           'offer receipt: earlier receipts unreadable, held as duplicate',
@@ -1066,6 +1143,7 @@ function makeHandlers({
       paidBy,
     });
     await store.insertReceipt({ txid, ref: op.ref, alias: row.alias, status: receipt.status, record: receipt });
+    await settleTwins(op.ref, receipt, txid);
     await notifyOffer(offer.director_handle, receipt).catch(() => false);
     return receipt;
   };
@@ -1149,6 +1227,7 @@ function makeHandlers({
       c: feeChain,
       broadcast,
       parse: parseIncoming,
+      seen: store.getFeeSeen && { get: store.getFeeSeen, put: store.putFeeSeen },
     });
     if (!chk.ok) return { error: [402, { error: chk.error, namePrice: priceOut }] };
     if (!store.useFeeTx) return { error: [503, { error: 'Name payments are not available right now' }] };
@@ -1438,6 +1517,7 @@ function makeHandlers({
       if (prev && String(prev.identity_key).toLowerCase() !== identityKey)
         return [409, { error: 'This name was signed by another wallet; it can only move by a signed handover' }];
       if (prev && Number(prev.seq) >= seq) return [409, { error: 'seq must go up', seq: Number(prev.seq) }];
+      if (tooFarAhead(seq, prev)) return [400, { error: SEQ_TOO_HIGH, seq: Number(prev?.seq) || 0 }];
       const b = {
         alias,
         identity_key: identityKey,
@@ -1474,8 +1554,11 @@ function makeHandlers({
       if (!row || String(row.identity_key).toLowerCase() !== from)
         return [403, { error: 'Only the wallet the name points to can hand it over' }];
       const b = await store.getBinding(alias);
-      const floor = b && String(b.identity_key).toLowerCase() === from ? Number(b.seq) : 0;
+      // Whoever signed it: accepting checks the release against the newest version there is, so one below it could
+      // never be accepted. That is the case for a name moved here with the last owner's signature still on it.
+      const floor = Number(b?.seq) || 0;
       if (seq <= floor) return [409, { error: 'seq must go up', seq: floor }];
+      if (tooFarAhead(seq, b)) return [400, { error: SEQ_TOO_HIGH, seq: Number(b?.seq) || 0 }];
       await store.putHandover({
         alias,
         from_key: from,
@@ -1530,6 +1613,11 @@ function makeHandlers({
       const row = await store.getAlias(alias);
       if (!row || String(row.identity_key).toLowerCase() !== h.from_key)
         return [409, { error: 'The name changed hands since the release' }];
+      // Its owner may have signed a newer version since the release, and payers go by the highest they have seen: the
+      // older one never replaces it. Nor does one so far ahead that little is left above it. The name stays where it is.
+      const cur = await store.getBinding(alias);
+      if ((cur && Number(cur.seq) >= seq) || tooFarAhead(seq, cur))
+        return [409, { error: 'The name changed since it was sent. Ask for it to be sent again' }];
       // Explicit: moves only while the name still points at the releasing key (no blind PATCH by alias). A refused
       // move spends the handover (the release no longer matches the name); a move that FAILED (an error) puts the
       // claimed handover back, unless a new one was written meanwhile, so the recipient can accept again.
@@ -1721,18 +1809,21 @@ function makeHandlers({
       if (!Number.isFinite(satoshis) || satoshis < 1 || satoshis > MAX_SATS)
         return [400, { error: 'invalid-satoshis' }];
       const since = new Date(now() - 60 * 60 * 1000).toISOString();
-      if ((await store.countRecentPayments(row.alias, since)) > p2pHourlyLimit(row.alias))
-        return [429, { error: 'rate-limited' }];
-      const out = deriveDestination(row.identity_key, satoshis);
-      const reference = Utils.toHex(Random(16));
-      await store.insertPayment({
-        reference,
-        alias: row.alias,
-        identity_key: row.identity_key,
-        satoshis,
-        outputs: [out],
-        status: 'pending',
-      });
+      // Over the hour's limit the destination isn't stored, but the name can still be paid (unstoredDestination).
+      const full = (await store.countRecentPayments(row.alias, since)) > p2pHourlyLimit(row.alias);
+      const unstored = full ? unstoredDestination(env, row.identity_key, satoshis, now()) : null;
+      if (full && !unstored) return [429, { error: 'rate-limited' }];
+      const out = unstored ? unstored.out : deriveDestination(row.identity_key, satoshis);
+      const reference = unstored ? unstored.reference : Utils.toHex(Random(16));
+      if (!unstored)
+        await store.insertPayment({
+          reference,
+          alias: row.alias,
+          identity_key: row.identity_key,
+          satoshis,
+          outputs: [out],
+          status: 'pending',
+        });
       // The derivation inputs go back with the script (b_feedback 67) so the paying wallet can re-derive the
       // script from the payee's identity key and refuse a script we didn't derive. Old clients ignore them.
       const { derivationPrefix, derivationSuffix } = out;
@@ -1750,14 +1841,16 @@ function makeHandlers({
       const [s, row] = await publicAlias(handle);
       if (s !== 200) return [s, row];
       const reference = String((body && body.reference) || '');
-      const pay = reference && (await store.getPayment(reference));
-      if (!pay || pay.alias !== row.alias) return [404, { error: 'unknown-reference' }];
+      const stored = reference && (await store.getPayment(reference));
       let parsed;
       try {
         parsed = parseIncoming(body.beef || body.hex);
       } catch {
-        return [400, { error: 'invalid-transaction' }];
+        parsed = null;
       }
+      const pay = stored || (parsed && unstoredPayment(env, row, reference, parsed.tx, now()));
+      if (!pay || pay.alias !== row.alias) return [404, { error: 'unknown-reference' }];
+      if (!parsed) return [400, { error: 'invalid-transaction' }];
       const txid = parsed.tx.id('hex');
       if (pay.status !== 'pending') {
         if (pay.txid === txid) return [200, { txid, note: 'already received' }];
@@ -1803,6 +1896,19 @@ function makeHandlers({
         sender_handle: String((body.metadata && body.metadata.sender) || '').slice(0, 128) || null,
         note: String((body.metadata && body.metadata.note) || '').slice(0, 256) || null,
       };
+      // Not stored until now. One the network has always goes in; others only while there is room for them.
+      if (!stored) {
+        const hour = new Date(now() - 60 * 60 * 1000).toISOString();
+        if (!onNetwork && (await store.countRecentPayments(row.alias, hour)) > 5 * p2pHourlyLimit(row.alias))
+          return [
+            503,
+            {
+              error: 'not-seen-yet',
+              message: 'The network does not have this payment yet. Send it again in a minute.',
+            },
+          ];
+        await store.insertPayment(pay);
+      }
       if (!onNetwork) {
         // Kept 'pending' with its txid (the table has no other state for it; no migration) and nobody is told. The
         // inbox moves it to 'received' once the network has it (promoteSeen), and so does a repeat delivery.

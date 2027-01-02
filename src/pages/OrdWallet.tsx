@@ -1,3 +1,4 @@
+import { usePayments } from '../hooks/usePayments';
 import validate from 'bitcoin-address-validation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { WalletOutput } from '@bsv/sdk';
@@ -187,6 +188,7 @@ export const OrdWallet = () => {
   const { theme } = useTheme();
   const [pageState, setPageState] = useState<PageState>('main');
   const { apiContext } = useServiceContext();
+  const payOnce = usePayments(apiContext);
   // ORDLOCK_LISTING_DISABLED — auto-cancel session guard (once per OrdWallet mount).
   const ordLockCancelSessionRef = useRef<string | null>(null);
 
@@ -389,7 +391,8 @@ export const OrdWallet = () => {
         transfers.push({ id, address: addresses[ordinal.outpoint] });
       }
 
-      const transferRes = await sendOrdinals.execute(apiContext, { transfers });
+      const transferRes = await payOnce('send', (ctx) => sendOrdinals.execute(ctx, { transfers }));
+      if (!transferRes) return;
 
       if (!transferRes.txid || transferRes.error) {
         console.error('[OrdWallet] Transfer failed:', transferRes.error);

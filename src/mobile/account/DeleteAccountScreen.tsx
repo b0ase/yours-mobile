@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowLeft, Loader2 } from 'lucide-react';
 import { useBackClose } from '../backStack';
@@ -7,7 +7,10 @@ import { useServiceContext } from '../../hooks/useServiceContext';
 import { loadSession } from '../chat/api';
 import { walletSigner } from '../chat/signer';
 import { YoursNative } from '../native';
+import { accountLines, accountsHere, forgetKept, warnAbout, type Acct } from '../forgot/readWordsAnswer';
+import { mustBeAccepted, stillAnswered, type Accepted } from '../forgot/removalConsent';
 import { WIPE_FAILED_HINT, wipeLocalWallet } from '../forgot/wipe';
+import { WordsWarningView } from '../forgot/WordsWarningView';
 import { deleteKey } from '../agent/keyStore';
 import { PROVIDER_IDS } from '../agent/providers';
 import { openDappBrowser } from '../dappBrowser';
@@ -81,6 +84,24 @@ export const DeleteAccountScreen = ({ onBack }: { onBack: () => void }) => {
    * the selection: after the switch it names the account being KEPT (key-wipe review of 04f9513b, H1).
    */
   const target = useRef<RemoveTarget | null>(null);
+  /** The warning about the 12 words comes before anything goes, the name and its payment records included. */
+  const [asking, setAsking] = useState<(Acct & { to: 'delete' | 'remove' }) | null>(null);
+  const accepted = useRef<Accepted | null>(null);
+  /** The warning is about the account that goes, also when another one is open by the time it is asked again. */
+  const ask = (to: 'delete' | 'remove', id: string | undefined) => {
+    if (!id) return setError('Unlock the wallet first.');
+    const name = accountsHere(chromeStorageService).find((a) => a.id === id)?.name ?? 'This account';
+    setAsking({ to, id, name });
+  };
+  const load = useCallback(() => {
+    const a = asking ?? { id: '', name: '' };
+    const all = accountsHere(chromeStorageService);
+    return warnAbout(
+      chromeStorageService,
+      a,
+      all.length > 1 ? { othersStay: true } : { accounts: accountLines(all, a.id) },
+    );
+  }, [chromeStorageService, asking]);
 
   /**
    * Last step: take the account off this phone (the whole wallet when it is the only one). Capped and checked
@@ -88,11 +109,14 @@ export const DeleteAccountScreen = ({ onBack }: { onBack: () => void }) => {
    */
   const removeFromPhone = async () => {
     if (removing || !target.current) return;
+    // This button can wait for hours after the warning was answered.
+    if (!stillAnswered(accepted.current)) return ask('remove', target.current.deleted);
     setRemoving(true);
     setRemoveError('');
     const chrome = (globalThis as any).chrome;
     let wholeWallet = false;
     try {
+      mustBeAccepted(accepted.current, target.current.deleted);
       await removeFromDevice({
         target: target.current,
         readAccounts: async () =>
@@ -101,12 +125,17 @@ export const DeleteAccountScreen = ({ onBack }: { onBack: () => void }) => {
         closeWallet: IS_EXTENSION
           ? undefined
           : () => chrome.runtime.sendMessage({ action: CLOSE_FOR_RELOAD_ACTION }) as Promise<unknown>,
-        forget: (a) => removeAccountHere(chromeStorageService, a),
+        forget: (a) => removeAccountHere(chromeStorageService, a, accepted.current),
         dropCaches: (a) => void indexedDB.deleteDatabase(`txos-${a}-${chromeStorageService.getNetwork()}`),
         wipeWallet: async () => {
           wholeWallet = true;
           for (const p of PROVIDER_IDS) await settleWithin(() => deleteKey(p), 3_000);
-          await wipeLocalWallet({ chrome, native: YoursNative, restore: false });
+          await wipeLocalWallet({
+            accepted: accepted.current,
+            chrome,
+            native: YoursNative,
+            restore: false,
+          });
         },
         reload: () => {
           if (!wholeWallet) return closeAndReload(wallet);
@@ -120,19 +149,23 @@ export const DeleteAccountScreen = ({ onBack }: { onBack: () => void }) => {
     }
   };
 
-  const run = async () => {
+  const run = async (ok: Accepted) => {
+    setAsking(null);
     if (!apiContext) return setError('Unlock the wallet first.');
+    accepted.current = ok;
     setBusy(true);
     setError('');
     try {
       const deleted = current; // the account apiContext signs for, read before anything switches
+      mustBeAccepted(ok, deleted);
       const next = others[0]?.addresses.identityAddress;
       // The main account's saved copy of the user's accounts goes with it (accountSync/engine.ts).
       if (deleted)
         await deleteSavedCopyIfAny({ store: chromeStorageService }, deleted).catch((e) => {
           throw new Error(`The saved copy of your accounts couldn't be deleted. ${errorText(e)}`);
         });
-      const r = await deleteAccount(apiContext, { onStep: setStep });
+      const r = await deleteAccount(apiContext, { accepted: ok, onStep: setStep });
+      if (deleted) forgetKept(deleted);
       target.current ??= { deleted, next };
       setNotes(r.notes);
       setStep(null);
@@ -225,8 +258,8 @@ export const DeleteAccountScreen = ({ onBack }: { onBack: () => void }) => {
                 Back up first
               </div>
               <p className="text-[13px] leading-snug text-white">
-                Your funds are not deleted: they stay on the blockchain. Without your recovery phrase you will lose
-                access to them. Settings › Wallet Backup.
+                Your funds are not deleted: they stay on the blockchain. To open all of them again you need your
+                recovery phrase and a backup file. The phrase alone may not find everything. Settings › Wallet Backup.
               </p>
             </div>
             <label className="text-xs font-semibold" style={{ color: MUTED }} htmlFor="delete-confirm">
@@ -252,7 +285,7 @@ export const DeleteAccountScreen = ({ onBack }: { onBack: () => void }) => {
               </div>
             )}
             <button
-              onClick={() => void run()}
+              onClick={() => (apiContext ? ask('delete', current) : setError('Unlock the wallet first.'))}
               disabled={!ok || busy}
               className="rounded-full py-3 text-sm font-bold disabled:opacity-40 flex items-center justify-center gap-2"
               style={{ background: RED, color: '#1a0000' }}
@@ -274,6 +307,22 @@ export const DeleteAccountScreen = ({ onBack }: { onBack: () => void }) => {
           </>
         )}
       </div>
+      {asking && (
+        <WordsWarningView
+          account={asking.id}
+          load={load}
+          canBackUp
+          askedAgain={asking.to === 'remove'}
+          removeLabel={asking.to === 'remove' ? `Remove ${asking.name} from this phone` : 'Delete my account anyway'}
+          onCancel={() => setAsking(null)}
+          onRemove={(a) => {
+            if (asking.to === 'delete') return void run(a);
+            setAsking(null);
+            accepted.current = a;
+            void removeFromPhone();
+          }}
+        />
+      )}
     </div>,
     document.body,
   );

@@ -8,6 +8,7 @@
  * Pure: no chrome, no React. Tested in sendErrors.test.ts.
  */
 import { APP_NAME } from '../mobile/storeBuild';
+import { ALREADY_APPROVED, MAY_HAVE_GONE_OUT } from '../services/approvedOnce';
 
 /** 'yes': it went out on chain (e.g. a $name payment whose delivery to the payee's host failed afterwards). */
 export type MoneyMoved = 'no' | 'unknown' | 'yes';
@@ -189,6 +190,10 @@ export function classifySendError(e: unknown, phase: 'before-sign' | 'send' = 's
   // A $name payment broadcast on chain whose delivery to the payee's host failed afterwards: it went out (17c H2). First,
   // so its "Failed to fetch" / "429" / "timed out" never reads as a network failure with "Nothing was sent".
   if (/delivery-failed:/i.test(raw)) return make('sent-unconfirmed', DELIVERY_UNCONFIRMED_MESSAGE, 'yes');
+
+  // The same approval asked again, and the wallet can't tell how the first ended (services/approvedOnce.ts). In its own words.
+  if ((e as { code?: unknown } | null)?.code === ALREADY_APPROVED || raw.includes(MAY_HAVE_GONE_OUT))
+    return make('broadcast-unknown', MAY_HAVE_GONE_OUT, 'unknown');
 
   if (/another wallet extension|OTHER_WALLET_EXTENSION/i.test(raw))
     return make(
