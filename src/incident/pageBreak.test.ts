@@ -6,18 +6,28 @@
  */
 import 'fake-indexeddb/auto';
 import { afterAll, afterEach, beforeAll, expect, test } from 'bun:test';
+import { CHECK_LIMIT } from '../services/pullIntegrity';
 import { rng } from '../testing/twoDeviceSim/chain';
+import { _setFullPassClock, FULL_PASS_SLICE_MS } from '../services/fullPass';
 import { teardownSim, World, type Device } from '../testing/twoDeviceSim/world';
 
 let w: World;
 const T = 120_000;
 const real = { fetch: globalThis.fetch, warn: console.warn, log: console.log };
+/** What a page takes of its pull's turn (services/fullPass.ts). Not the real clock: a busy machine would cut a pull short. */
+let pageMs = 0;
+let clock = 0;
 beforeAll(() => {
+  _setFullPassClock(() => (clock += pageMs));
   globalThis.fetch = ((u: string, i?: RequestInit) => w.chain.fetch(u, i)) as typeof fetch;
   console.warn = console.log = () => undefined;
 });
-afterEach(() => w.close());
+afterEach(() => {
+  pageMs = 0;
+  return w.close();
+});
 afterAll(() => {
+  _setFullPassClock();
   globalThis.fetch = real.fetch;
   Object.assign(console, { warn: real.warn, log: real.log });
   teardownSim();
@@ -94,6 +104,41 @@ test(
       expect(count.pages).toBeGreaterThan(1);
       expect([d.name, ...(await exact(d))]).toEqual([d.name, 0, false]);
     }
+  },
+  T,
+);
+
+test(
+  'a pull whose turn ends at every page: still being checked until the last of them, then every coin',
+  async () => {
+    await unmined(7, 2);
+    inPages(5);
+    pageMs = FULL_PASS_SLICE_MS;
+    const d = await w.addDevice('slow');
+    let turns = 1;
+    for (await look(d); await w.unsureOnceRead(d); turns++) {
+      expect(turns).toBeLessThan(20);
+      await look(d);
+    }
+    expect(turns).toBeGreaterThan(3);
+    expect(await exact(d)).toEqual([0, false]);
+  },
+  T,
+);
+
+test(
+  'more new payments than one pull looks at: it says so, and the next pulls see to the rest',
+  async () => {
+    w = await World.open({ seed: 5 });
+    for (let i = 0; i < CHECK_LIMIT + 10; i++) await w.receive('A', 20_000 + i);
+    await w.settleAndCheck();
+    for (let i = 0; i < CHECK_LIMIT + 5; i++) await w.send(w.A, 1_000 + i);
+    await w.sync('A');
+    w.advance(3 * 60_000);
+    await look(w.B);
+    expect([(await exact(w.B))[1], w.B.more]).toEqual([true, true]);
+    await look(w.B);
+    expect([await exact(w.B), w.B.more]).toEqual([[0, false], false]);
   },
   T,
 );

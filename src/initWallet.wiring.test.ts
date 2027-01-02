@@ -465,7 +465,7 @@ describe('the real initWallet wiring', () => {
     expect(heal).toMatch(/fullPassIfDue\(sik, healFailed\)/);
     expect(heal).toMatch(/withFullPassMode\(ownSik\(\), 'defer', \(\) => setActiveStorage\('local'\)\)/);
     expect(heal).toMatch(/healFailed = true;\s*throw e;/);
-    expect(src).toMatch(/verifier\.onMore = \(\) =>[\s\S]*deviceSync\.syncNow\(\)/);
+    expect(src).toMatch(/verifier\.onMore = \(\) => \{[\s\S]{0,200}deviceSync\.pullMore\(\)/);
   });
 
   test('the re-pull schedule knows the phone and its network, and says so before a pass on mobile data (re-check)', () => {

@@ -1321,6 +1321,8 @@ export const initWallet = async (
             if (report?.caughtUp) restoreCaughtUp();
             pullHealth.succeeded(report);
             void recordPullOk();
+            // More new payments than one pull looks at: the rest soon, as until then the balance is still being checked.
+            if (report?.more) stopBackupCheck.verifier.onMore?.();
             if (report?.plan === 'healing') {
               console.warn(
                 `[deviceSync] ${report.missingTx} payment(s) arrived without some of their coins: pulling them again`,
@@ -1457,7 +1459,7 @@ export const initWallet = async (
     if (moreTimer || admitClosed) return;
     moreTimer = setTimeout(() => {
       moreTimer = undefined;
-      void deviceSync.syncNow();
+      void deviceSync.pullMore();
     }, FULL_PASS_NEXT_SLICE_MS);
   };
   if (!notifyOnWalletChanges(baseWallet, deviceSync.changed))

@@ -238,6 +238,29 @@ describe('device sync: the owner’s devices stay in step through the backup (2 
     expect(await a).toMatchObject({ ok: true, pulled: true });
   });
 
+  test('the rest of a pull that stopped part-way, asked for while that run still pushes: pulled once the run is done', async () => {
+    for (const ask of ['syncNow', 'pullMore'] as const) {
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      const calls: string[] = [];
+      const { sync } = harness({
+        pull: async () => void calls.push('pull'),
+        push: async () => {
+          calls.push('push');
+          await gate;
+        },
+      });
+      const first = sync.syncNow();
+      await new Promise((r) => setTimeout(r, 0));
+      const rest = sync[ask]();
+      release();
+      await Promise.all([first, rest]);
+      expect(calls).toEqual(ask === 'pullMore' ? ['pull', 'push', 'pull', 'push'] : ['pull', 'push']);
+      sync.stop();
+      if (ask === 'pullMore') expect(await sync.pullMore()).toMatchObject({ ok: false });
+    }
+  });
+
   test('review 20, N4: a pull waiting on a push never runs at the same time as a pushNow that started meanwhile', async () => {
     let releaseA!: () => void;
     const gateA = new Promise<void>((r) => (releaseA = r));

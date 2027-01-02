@@ -187,6 +187,8 @@ export type IntegrityReport = {
   awaiting: number;
   knownMissing: number;
   givenUp: number;
+  /** Some that could be looked at now weren't (CHECK_LIMIT, the time budget, a payment waiting): the next pull does. */
+  more: boolean;
 };
 
 export type AfterPull = {
@@ -265,6 +267,7 @@ async function checkAfterPull(o: AfterPull): Promise<IntegrityReport> {
     awaiting: 0,
     knownMissing: 0,
     givenUp: 0,
+    more: false,
   };
   const count = (mark: FullPassMark) => {
     const a = Object.values(mark.awaitOutputs ?? {});
@@ -307,10 +310,10 @@ async function checkAfterPull(o: AfterPull): Promise<IntegrityReport> {
     }
   }
 
-  const due = Object.entries(awaiting)
+  const allDue = Object.entries(awaiting)
     .filter(([, e]) => (e.nextAt ?? 0) <= now)
-    .sort((a, b) => a[1].at - b[1].at)
-    .slice(0, o.limit ?? CHECK_LIMIT);
+    .sort((a, b) => a[1].at - b[1].at);
+  const due = allDue.slice(0, o.limit ?? CHECK_LIMIT);
   const verdicts = new Map<string, Verdict>();
   const t0 = Date.now();
   const budget = o.budgetMs ?? CHECK_BUDGET_MS;
@@ -360,6 +363,8 @@ async function checkAfterPull(o: AfterPull): Promise<IntegrityReport> {
       );
     }
   }
+
+  report.more = verdicts.size < allDue.length;
 
   return o.manager.runAsSync(async () => {
     const row = await syncStateFor(o.store, o.identityKey, o.readerSik);

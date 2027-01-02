@@ -360,6 +360,14 @@ export function createDeviceSync(deps: DeviceSyncDeps) {
   return {
     /** Pull the other devices' changes, then push this device's ("Sync with my other devices", wallet open). */
     syncNow: () => once('full'),
+    /**
+     * The rest of a pull that stopped part-way. A run still going stopped there itself (its push comes after its pull), so
+     * joining it, as syncNow does, would bring nothing more: this waits for it to end, then pulls.
+     */
+    pullMore: async (): Promise<DeviceSyncResult> => {
+      await running?.catch(() => undefined);
+      return stopped ? CLOSED : once('full');
+    },
     pushNow,
     /** Something changed here: update the backup shortly (debounced; the latest change resets the wait). */
     changed: () => {
