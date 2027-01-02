@@ -147,7 +147,7 @@ export type Device = {
   storeReports: unknown[];
   /** Results of every device-sync run. */
   syncs: { ok: boolean; error?: string }[];
-  /** The last pull left payments it could have looked at: the app pulls again soon. */
+  /** The last pull asked for another soon (initWallet's onMore): its turn ended, or it left payments to look at. */
   more?: boolean;
   /** autoCoinResync's persisted state (chrome.storage.local in the app) and its reports. */
   resync: { kv: Record<string, unknown>; reports: AutoResyncReport[] };
@@ -489,6 +489,9 @@ export class World {
           if (tail === 'tail')
             log('[deviceSync] the backup has rows this device never had (pushed late): pulling from the first');
           const bounded = withDeadlines(reader as object) as Parameters<typeof sm.syncFromReader>[1];
+          const here = this.devices.find((x) => x.name === name);
+          if (here) here.more = false;
+          verifier.onMore = () => void (here && (here.more = true));
           await withFullPassMode(sik, 'slice', () => sm.syncFromReader(this.identityKey, bounded));
           // The app's post-pull step, on a build that has one (services/pullIntegrity.ts, fix/sync-atomic-pull),
           // wired as initWallet wires it: the backup's output rows read with findOutputsAuth.
@@ -512,8 +515,7 @@ export class World {
                 log,
               })
               .catch((e: unknown) => void log('[sync-integrity] the coin check after the pull did not run:', e));
-            const here = this.devices.find((x) => x.name === name);
-            if (here) here.more = !!r?.more;
+            if (r?.more) verifier.onMore();
             if (r?.plan && r.plan !== 'none') log(`[deviceSync] after the pull: ${r.plan}`);
           }
           return undefined;

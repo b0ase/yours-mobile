@@ -187,7 +187,7 @@ export type IntegrityReport = {
   awaiting: number;
   knownMissing: number;
   givenUp: number;
-  /** Some that could be looked at now weren't (CHECK_LIMIT, the time budget, a payment waiting): the next pull does. */
+  /** Some that could be looked at now weren't (CHECK_LIMIT, the time budget, a payment waiting), and the backup answers. */
   more: boolean;
 };
 
@@ -364,7 +364,9 @@ async function checkAfterPull(o: AfterPull): Promise<IntegrityReport> {
     }
   }
 
-  report.more = verdicts.size < allDue.length;
+  // Only if this one got somewhere: a backup that says nothing about any of them would be asked without end.
+  report.more =
+    verdicts.size < allDue.length && (!verdicts.size || [...verdicts.values()].some((v) => v.kind !== 'unclear'));
 
   return o.manager.runAsSync(async () => {
     const row = await syncStateFor(o.store, o.identityKey, o.readerSik);

@@ -116,8 +116,10 @@ test(
     pageMs = FULL_PASS_SLICE_MS;
     const d = await w.addDevice('slow');
     let turns = 1;
-    for (await look(d); await w.unsureOnceRead(d); turns++) {
+    // Only as often as the app would: when the last one asked for it.
+    for (await look(d); d.more; turns++) {
       expect(turns).toBeLessThan(20);
+      expect((await exact(d))[1]).toBe(true);
       await look(d);
     }
     expect(turns).toBeGreaterThan(3);
