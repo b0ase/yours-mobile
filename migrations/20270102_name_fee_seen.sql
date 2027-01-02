@@ -9,7 +9,7 @@ create table if not exists public.bwallet_paymail_name_fee_seen (
   seen_at timestamptz not null default now()
 );
 alter table public.bwallet_paymail_name_fee_seen enable row level security;
-revoke all on public.bwallet_paymail_name_fee_seen from public, anon, authenticated;
+revoke all on public.bwallet_paymail_name_fee_seen from public, anon, authenticated, service_role;
 grant select, insert on public.bwallet_paymail_name_fee_seen to service_role;
 commit;
 notify pgrst, 'reload schema';
