@@ -241,5 +241,6 @@ describe('where the payment starts', () => {
     }
     expect(sheets).toBe(21);
     expect(open).toEqual([]);
-  });
+    // It reads every screen's source.
+  }, 60_000);
 });

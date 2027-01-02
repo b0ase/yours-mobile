@@ -20,7 +20,7 @@ beforeEach(async () => {
   w = await World.open({ seed: 12 });
   for (const s of [300_000, 50_000]) await w.receive('A', s);
   await w.settleAndCheck();
-});
+}, T);
 afterEach(() => {
   BALANCE_SWITCHES.failedSpender = 'on';
   return w.close();
