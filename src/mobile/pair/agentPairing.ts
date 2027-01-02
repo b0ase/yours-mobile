@@ -31,6 +31,7 @@ import {
   getAgentAccount,
   getAgentLog,
   releaseAgentSpend,
+  SPEND_NOT_SAVED,
   replaceAgentSpend,
   settleAgentSpend,
   isPairableAgent,
@@ -118,7 +119,7 @@ export type AgentDeps = {
   /** sat/kB the wallet signs at (Settings › Custom Fee Rate). */
   feeRate?: () => number;
   /** Persist the grant (mint usage) with the pairing. */
-  saveGrant?: (g: AgentGrant) => void;
+  saveGrant?: (g: AgentGrant) => boolean | void;
   /** Swappable for tests. */
   mintMedia?: typeof mintMedia;
   /** The `spending` kill switch (config/killSwitch.ts); swappable for tests. */
@@ -400,16 +401,25 @@ async function runMint(grant: AgentGrant, p: P, deps: AgentDeps) {
     ...grant,
     mint: reserveMint(grant.mint!, { ...hold, name: form.title.trim(), usd: cost.usd ?? 0 }),
   };
+  const before = grant.mint;
+  /** A mint the limits wouldn't count isn't signed. */
+  const notSaved = () => {
+    grant.mint = before;
+    deps.saveGrant?.({ ...grant });
+    return new AgentCallError('REFUSED', SPEND_NOT_SAVED);
+  };
   grant.mint = held.mint;
-  deps.saveGrant?.(held);
+  if (deps.saveGrant?.(held) === false) throw notSaved();
   // The agent account's own daily cap counts it from here too, and keeps it unless nothing was sent.
-  const booking = getAgentAccount(grant.agentId)
+  const capped = !!getAgentAccount(grant.agentId);
+  const booking = capped
     ? bookAgentSpend(grant.agentId, {
         at: Date.now(),
         detail: `Minting ${form.title.trim()} from a paired computer`,
         usd: cost.usd ?? 0,
       })
     : null;
+  if (capped && !booking) throw notSaved();
   const { ctx: watched, watch } = watchSend(deps.ctx);
   let r: Awaited<ReturnType<typeof mintMedia>>;
   try {

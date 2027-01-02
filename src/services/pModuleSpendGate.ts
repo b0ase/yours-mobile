@@ -153,11 +153,16 @@ export function guardPModuleSpends<T extends object>(manager: T, deps: { adminOr
     else holds.settle(reference);
   };
 
-  m.callCreateActionWithPModules = async (finalArgs: unknown, modules: Map<string, PModule>, originator?: string) => {
+  const turn = inTurn();
+  m.callCreateActionWithPModules = async (finalArgs: unknown, modules: Map<string, PModule>, originator?: string) =>
+    modules instanceof Map && [...modules.keys()].some((k) => ASSET_SCHEMES.has(k))
+      ? turn(String(originator), () => gatedCall(finalArgs, modules, originator))
+      : call.call(manager, finalArgs, modules, originator);
+
+  const gatedCall = async (finalArgs: unknown, modules: Map<string, PModule>, originator?: string) => {
     // Only the asset modules finish a transaction themselves. Others (the toolbox's own BRC-177 'nosend') hand the
     // signable transaction back to the manager's own spend check, so gating them would charge twice (review 16, F6).
-    if (!outside(originator) || !(modules instanceof Map) || ![...modules.keys()].some((k) => ASSET_SCHEMES.has(k)))
-      return call.call(manager, finalArgs, modules, originator);
+    if (!outside(originator)) return call.call(manager, finalArgs, modules, originator);
     if (namesHeldAssets(finalArgs)) throw new Error(HELD_ASSET_REFUSAL);
     const asked = (finalArgs ?? {}) as CreateArgs;
     // The site's own request, copied NOW: the modules change `finalArgs` in place (review 16, F1: an OrdLock V2
@@ -243,6 +248,22 @@ export function guardPModuleSpends<T extends object>(manager: T, deps: { adminOr
   };
   return manager;
 }
+
+/**
+ * One at a time for each caller. The module remembers what it is about to sign by the caller's name alone
+ * (@1sat/permission-module handlers.js pendingByOriginator), so a second action of the same site begun before the first
+ * had finished would be signed with the first one's records, or the first with the second's. The site-action lock lets
+ * go after a few minutes; this doesn't.
+ */
+const inTurn = () => {
+  const tails = new Map<string, Promise<unknown>>();
+  return <R>(who: string, run: () => Promise<R>): Promise<R> => {
+    const mine = (tails.get(who) ?? Promise.resolve()).then(run);
+    const tail = mine.catch(() => undefined).then(() => void (tails.get(who) === tail && tails.delete(who)));
+    tails.set(who, tail);
+    return mine;
+  };
+};
 
 const outputKey = (o: Output | undefined) => `${String(o?.lockingScript ?? '').toLowerCase()}:${Number(o?.satoshis)}`;
 

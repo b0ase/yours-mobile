@@ -1,3 +1,4 @@
+import { gzipSync, zlibSync } from 'fflate';
 import { describe, expect, test } from 'bun:test';
 import type { OneSatContext } from '@1sat/actions';
 import * as F from './location.fixtures';
@@ -470,5 +471,46 @@ describe('Reveal with location metadata', () => {
     });
     expect(sent).toEqual([]);
     expect(res.revealed).toEqual([]);
+  });
+});
+
+describe('location inside what is compressed or carried', () => {
+  const enc = (t: string) => [...new TextEncoder().encode(t)];
+  const u32 = (n: number) => [n >>> 24, (n >> 16) & 255, (n >> 8) & 255, n & 255];
+  const chunk = (type: string, d: number[]) => [...u32(d.length), ...enc(type), ...d, 0, 0, 0, 0];
+  const GPS = '<exif:GPSLatitude>51,30N</exif:GPSLatitude>';
+  const z = (t: string) => [...zlibSync(Uint8Array.from(enc(t)))];
+  test('PNG: compressed text is read whatever its keyword says', () => {
+    for (const k of ['Comment', 'XML:com.adobe.xmp', 'whatever'])
+      for (const [t, want] of [
+        [GPS, 'found'],
+        ['a nice day', 'none'],
+      ] as const) {
+        expect(v(F.png([chunk('zTXt', [...enc(k), 0, 0, ...z(t)])]), 'image/png')).toBe(want);
+        expect(
+          v(
+            F.png([chunk('iTXt', [...enc(k), 0, 1, 0, ...enc('en'), 0, ...enc('Kommentar'), 0, ...z(t)])]),
+            'image/png',
+          ),
+        ).toBe(want);
+      }
+  });
+  test('PNG: compressed XMP that does not read, or is too big to, may contain location', () => {
+    const bad = (k: string, d: number[]) => v(F.png([chunk('zTXt', [...enc(k), 0, 0, ...d])]), 'image/png');
+    expect(bad('xmp', [1, 2, 3])).toBe('unknown');
+    expect(bad('xmp', z(' '.repeat(400_000)))).toBe('unknown');
+    expect(bad('Comment', [1, 2, 3])).toBe('none');
+  });
+  test('SVG, plain or zipped: a photo inside it', () => {
+    const svg = (b: number[]) => {
+      const s = btoa(String.fromCharCode(...b)).replace(/(.{76})/g, '$1\n');
+      return enc(`<svg><image href="data:image/png;base64,${s}"/></svg>`);
+    };
+    const [found, none] = [svg(F.png([F.pngExif(true)])), svg(F.png([F.pngExif(false)]))];
+    expect(v(found, 'image/svg+xml')).toBe('found');
+    expect(v(none, 'image/svg+xml')).toBe('none');
+    expect(v([...gzipSync(Uint8Array.from(found))], 'image/svg+xml')).toBe('found');
+    expect(v([...gzipSync(Uint8Array.from(none))], 'image/svg+xml')).toBe('none');
+    expect(v(found, 'text/html')).toBe('found');
   });
 });

@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { acceptedForTest } from '../../testing/removalAccepted';
 import { RESTORE_ROUTE, WipeError, forgotPasswordWipe, initialRoute, wipeLocalWallet } from './wipe';
 
 const makeFakes = () => {
@@ -44,7 +45,7 @@ const makeFakes = () => {
   const flags = new Map<string, string>();
   const session = { setItem: (k: string, v: string) => void flags.set(k, v) };
   const stopPots = async () => void log.push('pots.stop');
-  return { log, secure, chrome, native, idb, session, flags, stopPots };
+  return { accepted: acceptedForTest(), log, secure, chrome, native, idb, session, flags, stopPots };
 };
 
 describe('wipeLocalWallet', () => {
@@ -223,6 +224,14 @@ describe('wipeLocalWallet never hangs (Delete account, 5.2.61)', () => {
       closeWallet: async () => undefined,
     }).catch((e) => (err = e));
     expect(String(err)).toMatch(/could not remove/i);
+  });
+
+  test('Forgot password also removes saved AI keys and the HandCash sign-in; sealed invite links stay', async () => {
+    const f = phoneFakes();
+    for (const k of ['agent:key:anthropic', 'agent:key:openai', 'handcash.token', 'handcash.handle', 'bwx.xinvites.x'])
+      f.secure.set(k, 'v');
+    await wipeLocalWallet({ ...f, wait: async () => undefined, closeWallet: async () => undefined });
+    expect([...f.secure.keys()].filter((k) => k !== 'other')).toEqual(['bwx.xinvites.x']);
   });
 
   test('Delete account removes every secure item on the device (agent keys, invite vaults, sign-in tokens)', async () => {

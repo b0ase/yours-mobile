@@ -49,6 +49,8 @@ import { BSV21 } from '@1sat/templates';
 import { DEPOSIT_BASKET } from '@1sat/types';
 import { forceLegacyActionBatch } from '../../services/actionBatchMode';
 import * as IS from '../../services/inboundSync';
+import { buriedLookup, neverGoes } from '../../services/neverGoes';
+import { _servers, planClock } from '../../services/plansOnPage';
 import { createDeviceSync, pullThenAdmitSoon, type DeviceSync } from '../../services/deviceSync';
 import {
   _setPullOverlap,
@@ -60,7 +62,9 @@ import {
 import { createInFlight, makeBackupPush, type InFlight } from '../../services/pushView';
 import { eitherChainSource, oneSatChainLookups } from '../../services/chainSources';
 import { wocChainLookups } from '../../services/seedChange';
+import { askAboutUnsure, coinCheckProgress, coinCheckState } from '../../services/balanceCheck';
 import { balanceSplit } from '../../services/depositBalance';
+import { sameCoin } from '../../services/sameCoin';
 import {
   emptyState,
   expireOnce,
@@ -93,12 +97,14 @@ import { guardPostBeef, heldLocally, knownByServices, sentElsewhere } from '../.
 import { guardReclaimActivation, reclaimLockFor, reclaimVerdict } from '../../services/reclaimGuard';
 import {
   AUTO_RESYNC_GAP_MS,
+  AUTO_RESYNC_KEY,
   OWN_PENDING_STATUSES,
   readAutoResyncCoins,
   recordAutoCleared,
   runAutoResyncIfDue,
   type AutoResyncReader,
   type AutoResyncReport,
+  type AutoResyncState,
   type WocAnswer,
 } from '../../services/autoCoinResync';
 import { memoryOutbox, signStorePayment, type Outbox, type OutboxEntry } from '../../mobile/themeOrder/storePay';
@@ -141,6 +147,8 @@ export type Device = {
   storeReports: unknown[];
   /** Results of every device-sync run. */
   syncs: { ok: boolean; error?: string }[];
+  /** The last pull asked for another soon (initWallet's onMore): its turn ended, or it left payments to look at. */
+  more?: boolean;
   /** autoCoinResync's persisted state (chrome.storage.local in the app) and its reports. */
   resync: { kv: Record<string, unknown>; reports: AutoResyncReport[] };
   svc: unknown;
@@ -239,9 +247,11 @@ export class World {
   static async open(o: WorldOptions = {}): Promise<World> {
     const w = new World(o);
     Date.now = () => realNow() + w.offsetMs;
+    planClock.running = () => performance.now() + w.offsetMs;
     uninstallGuard ??= IS.installInboundSyncGuard(StorageIdb);
     w.backup = await w.store(`sim-backup-${++dbn}`);
     w.wireBackupFaults();
+    _servers.add(w.backup);
     IS._mergeUnchecked(w.backup); // wallet.1sat.app: in the app a StorageClient, never a guarded device store
     w.slowBackupPages();
     w.devices.push(await w.device('phone'));
@@ -251,6 +261,7 @@ export class World {
 
   async close() {
     Date.now = realNow;
+    planClock.running = () => performance.now();
     _setPullOverlap();
     for (const off of this.offs) off();
     for (const d of this.devices) d.writeAhead?.stop();
@@ -426,6 +437,7 @@ export class World {
       rootStands: async (root, height) => this.chain.txs.get(root)?.block === height,
       readRecord: IS.walletRecords(this.root),
       knownAnywhere: (txid) => knownToAny(txid, chainLookups(this.chain.fetch)),
+      buried: buriedLookup(this.chain.fetch),
       log,
     };
     this.offs.push(IS.registerInboundVerifier(sik, this.identityKey, verifier));
@@ -477,6 +489,9 @@ export class World {
           if (tail === 'tail')
             log('[deviceSync] the backup has rows this device never had (pushed late): pulling from the first');
           const bounded = withDeadlines(reader as object) as Parameters<typeof sm.syncFromReader>[1];
+          const here = this.devices.find((x) => x.name === name);
+          if (here) here.more = false;
+          verifier.onMore = () => void (here && (here.more = true));
           await withFullPassMode(sik, 'slice', () => sm.syncFromReader(this.identityKey, bounded));
           // The app's post-pull step, on a build that has one (services/pullIntegrity.ts, fix/sync-atomic-pull),
           // wired as initWallet wires it: the backup's output rows read with findOutputsAuth.
@@ -500,6 +515,7 @@ export class World {
                 log,
               })
               .catch((e: unknown) => void log('[sync-integrity] the coin check after the pull did not run:', e));
+            if (r?.more) verifier.onMore();
             if (r?.plan && r.plan !== 'none') log(`[deviceSync] after the pull: ${r.plan}`);
           }
           return undefined;
@@ -558,6 +574,51 @@ export class World {
       monitor,
       writeAhead,
       marks,
+    };
+  }
+
+  /** One more device on the same seed and backup, empty until its first sync. */
+  async addDevice(name: string) {
+    this.step(`${name} is set up from the same words`);
+    const d = await this.device(name);
+    this.devices.push(d);
+    return d;
+  }
+
+  /**
+   * The wallet pays itself through a one-off address (its own paymail), and another of its devices takes the payment in
+   * from the sender's message before it has synced the payment.
+   */
+  async paySelf(from: Device | 'A' | 'B', on: Device | 'A' | 'B', sats: number) {
+    const [a, b] = [this.dev(from), this.dev(on)];
+    this.step(`${a.name} pays ${sats} to the wallet's own name, and ${b.name} takes it in`);
+    const anyone = new PrivateKey(1).toPublicKey().toString();
+    const derivationPrefix = Utils.toBase64(this.rand.bytes(8));
+    const derivationSuffix = Utils.toBase64(this.rand.bytes(8));
+    const priv = this.kd.derivePrivateKey(BRC29, `${derivationPrefix} ${derivationSuffix}`, anyone);
+    const script = new P2PKH().lock(priv.toPublicKey().toAddress()).toHex();
+    const r = await a.wallet.createAction({
+      description: 'Send to self',
+      outputs: [{ lockingScript: script, satoshis: sats, outputDescription: 'payment' }],
+      options: { acceptDelayedBroadcast: false },
+    });
+    const beef = Beef.fromBinary(r.tx as number[]);
+    const vout = beef.findTxid(r.txid!)!.tx!.outputs.findIndex((o) => o.lockingScript.toHex() === script);
+    return {
+      txid: r.txid!,
+      vout,
+      takeIn: () =>
+        b.wallet.internalizeAction({
+          tx: beef.toBinaryAtomic(r.txid!),
+          outputs: [
+            {
+              outputIndex: vout,
+              protocol: 'wallet payment',
+              paymentRemittance: { derivationPrefix, derivationSuffix, senderIdentityKey: anyone },
+            },
+          ],
+          description: 'Paymail payment',
+        }),
     };
   }
 
@@ -885,6 +946,13 @@ export class World {
           }),
         ),
       knownOnChain: (txid) => knownOnChain(txid, chainLookups(f)),
+      neverGoes: (txid) =>
+        neverGoes(txid, {
+          raw: async (t) => (await d.s.getProvenOrRawTx(t)).rawTx,
+          lookups: chainLookups(f),
+          spent: (o) => d.verifier.spent(o),
+          buried: buriedLookup(f),
+        }),
       cancel: (q, by) => sm.runAsStorageProvider((sp) => cancelQueued(sp, q, by, IS.queueForAdmission)),
       endCancels: (after, now) =>
         endLocalCancels({
@@ -933,18 +1001,79 @@ export class World {
     return s;
   }
 
+  /** Rows the backup holds that point at something it lacks, and payments on it that are only planned. */
+  async backupFaults(): Promise<string[]> {
+    const all = async (k: string) =>
+      (await (this.backup as unknown as Record<string, (a: object) => Promise<Record<string, unknown>[]>>)[k]({
+        partial: {},
+      })) ?? [];
+    const [txs, outs] = [await all('findTransactions'), await all('findOutputs')];
+    const ids = (rows: Record<string, unknown>[], k: string) => new Set(rows.map((r) => r[k]));
+    const [tx, out] = [ids(txs, 'transactionId'), ids(outs, 'outputId')];
+    const [label, tag, basket] = [
+      ids(await all('findTxLabels'), 'txLabelId'),
+      ids(await all('findOutputTags'), 'outputTagId'),
+      ids(await all('findOutputBaskets'), 'basketId'),
+    ];
+    const bad: string[] = [];
+    for (const t of txs) if (t.status === 'unsigned' && !t.txid) bad.push(`a plan: #${t.transactionId}`);
+    for (const o of outs) {
+      if (!tx.has(o.transactionId)) bad.push(`output #${o.outputId}: no payment`);
+      if (o.spentBy != null && !tx.has(o.spentBy)) bad.push(`output #${o.outputId}: no spender`);
+      if (o.basketId != null && !basket.has(o.basketId)) bad.push(`output #${o.outputId}: no basket`);
+    }
+    for (const m of await all('findTxLabelMaps'))
+      if (!tx.has(m.transactionId) || !label.has(m.txLabelId)) bad.push(`label of #${m.transactionId}`);
+    for (const m of await all('findOutputTagMaps'))
+      if (!out.has(m.outputId) || !tag.has(m.outputTagId)) bad.push(`tag of output #${m.outputId}`);
+    return bad;
+  }
+
   // ── what the app does by itself ──
 
-  /** admitPending, as initWallet runs it soon after a pull. */
+  /** When each device last put its held coins back on the list (chrome.storage.local in the app). */
+  private readonly heldAt = new Map<string, number>();
+  /** admitPending, as initWallet's admitBackupRows runs it soon after a pull: every 6 hours the coins held here with no
+   * spend recorded are listed first (requeueHeldCoinsIfDue, requeueHeldTokensIfDue). */
   async admit(d: Device) {
+    const at = `${d.name}|${(d.s as unknown as IS.AdmitStore).getSettings().storageIdentityKey}`;
+    if (Date.now() - (this.heldAt.get(at) ?? 0) >= 6 * 3_600_000) {
+      this.heldAt.set(at, Date.now());
+      const st = d.s as unknown as IS.AdmitStore;
+      const auto = d.resync.kv[AUTO_RESYNC_KEY] as AutoResyncState | undefined;
+      const skip = new Set(
+        Object.keys(auto?.[this.identityKey]?.cleared ?? {}).map((o) => o.toLowerCase().replace('_', '.')),
+      );
+      await IS.requeueHeldCoins(st, this.identityKey, { skip });
+      await IS.requeueHeldTokenCoins(st, this.identityKey);
+    }
     const r = await IS.admitPending(d.s as unknown as IS.AdmitStore, this.identityKey, d.verifier).catch(
       (e: unknown) => void this.log(`[${d.name}] admission failed:`, e),
     );
+    const { cleared } = await coinCheckState(this.coinKv(d), this.identityKey);
+    await askAboutUnsure(d.s as unknown as IS.AdmitStore, this.identityKey, d.verifier, { cleared });
     if (r && (r.admitted || r.applied || r.refused || r.waiting || r.retired || r.left))
       this.log(
         `[${d.name}] admission: admitted ${r.admitted}, applied ${r.applied}, refused ${r.refused}, waiting ${r.waiting}, left ${r.left}${r.deferred ? ', deferred' : ''}`,
       );
     return r;
+  }
+
+  private coinKv(d: Device) {
+    return { get: async (k: string) => ({ [k]: structuredClone(d.resync.kv[k]) }) };
+  }
+  /** What the balance says about not being final, as initWallet's coinCheck asks. Undefined: shown as final. */
+  async unsure(on: Device | 'A' | 'B', fresh = false) {
+    const d = this.dev(on);
+    return coinCheckProgress(d.s as unknown as IS.AdmitStore, this.identityKey, {
+      ...(await coinCheckState(this.coinKv(d), this.identityKey)),
+      backup: true,
+      fresh,
+    });
+  }
+  /** The same once the coins have been read since the last write: hours go by here in less time than one reading. */
+  unsureOnceRead(on: Device | 'A' | 'B') {
+    return this.unsure(on, true);
   }
 
   /** The wallet's abortAction behind the background's abort guard (processCWIAbortAction). */
@@ -1193,7 +1322,7 @@ export class World {
       }
       this.advance(round === 0 ? (o.hours ?? 25) * 3_600_000 : 10 * 60_000);
     }
-    for (const d of [this.A, this.B, this.A]) {
+    for (const d of [...this.devices, ...this.devices.slice(0, -1).reverse()]) {
       await this.sync(d);
       await this.admit(d);
     }
@@ -1212,7 +1341,10 @@ export class World {
 
   /** What the device shows (balanceSplit.total) and the rows behind it. */
   async view(d: Device) {
-    const shown = (await balanceSplit(d.wallet as never)).total;
+    const [u] = await d.s.findUsers({ partial: { identityKey: this.identityKey } });
+    const twice = await sameCoin(d.s as never, u.userId);
+    const notMoney = async () => [...twice.change.values()].reduce((a, b) => a + b, 0);
+    const shown = (await balanceSplit(d.wallet as never, { notMoney })).total;
     const { outs, basketName, txById } = await this.rows(d);
     const describe = (o: OutRow) => {
       const t = txById.get(o.transactionId);
@@ -1235,7 +1367,7 @@ export class World {
       all.set(k, `${o.satoshis} sats, ${describe(o)}`);
       const basket = basketName.get(o.basketId ?? -1);
       const status = txById.get(o.transactionId)?.status ?? '';
-      if (!o.spendable || o.spentBy != null || !COUNTED_STATUSES.has(status)) continue;
+      if (!o.spendable || o.spentBy != null || !COUNTED_STATUSES.has(status) || twice.change.has(k)) continue;
       if (basket === 'default' || basket === DEPOSIT_BASKET) bsv.set(k, { sats: o.satoshis, why: describe(o) });
       if (basket === TOKEN_BASKET) tokens.set(k, { sats: o.satoshis, why: describe(o) });
     }
@@ -1257,8 +1389,8 @@ export class World {
       if (v.shown !== truth)
         problems.push(`${d.name} shows ${v.shown} sats, the chain holds ${truth} (${fmt(v.shown - truth)})`);
     });
-    if (views[0].shown !== views[1].shown)
-      problems.push(`${this.A.name} shows ${views[0].shown}, ${this.B.name} shows ${views[1].shown}`);
+    if (new Set(views.map((v) => v.shown)).size > 1)
+      problems.push(views.map((v, i) => `${this.devices[i].name} shows ${v.shown}`).join(', '));
     views.forEach((v, i) => {
       const toks = [...v.tokens.keys()].sort().join(',');
       const want = [...chainTok.keys()].sort().join(',');

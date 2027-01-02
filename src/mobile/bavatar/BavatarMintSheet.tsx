@@ -1,3 +1,4 @@
+import { usePayments } from '../../hooks/usePayments';
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronLeft, ExternalLink, Shuffle } from 'lucide-react';
@@ -47,6 +48,7 @@ type State =
  */
 export default function BavatarMintSheet({ onClose }: { onClose: () => void }) {
   const { apiContext, chromeStorageService } = useServiceContext();
+  const payOnce = usePayments(apiContext);
   const account = chromeStorageService.getCurrentAccountObject().account;
   const identityKey = account?.pubKeys?.identityPubKey ?? '';
   const payAddress = account?.addresses?.bsvAddress ?? '';
@@ -88,22 +90,23 @@ export default function BavatarMintSheet({ onClose }: { onClose: () => void }) {
   const offer = mine ? mintOffer(mine, variant) : null;
 
   const [makePublic, setMakePublic] = useState(false);
-  const mint = async () => {
-    if (state.k !== 'ready') return;
-    const m = state.mine;
-    setState({ k: 'minting', mine: m });
-    try {
-      const txid = await mintBavatar(apiContext, { identityKey, payAddress, mine: m, private: !makePublic, variant });
-      setLastTxid(txid);
-      setBavatarVariant(identityKey, variant);
-      setState({
-        k: 'ready',
-        mine: { ...m, minted: { txid, outpoint: `${txid}_0`, variant }, mints: (m.mints ?? (m.minted ? 1 : 0)) + 1 },
-      });
-    } catch (e) {
-      setState({ k: 'error', msg: e instanceof Error ? e.message : 'Mint failed' });
-    }
-  };
+  const mint = () =>
+    payOnce('mint', async (apiContext) => {
+      if (state.k !== 'ready') return;
+      const m = state.mine;
+      setState({ k: 'minting', mine: m });
+      try {
+        const txid = await mintBavatar(apiContext, { identityKey, payAddress, mine: m, private: !makePublic, variant });
+        setLastTxid(txid);
+        setBavatarVariant(identityKey, variant);
+        setState({
+          k: 'ready',
+          mine: { ...m, minted: { txid, outpoint: `${txid}_0`, variant }, mints: (m.mints ?? (m.minted ? 1 : 0)) + 1 },
+        });
+      } catch (e) {
+        setState({ k: 'error', msg: e instanceof Error ? e.message : 'Mint failed' });
+      }
+    });
 
   const num = mine ? bavatarNumber(mine.number) : undefined;
   const founding = !!mine?.founding && !!mine && mine.number <= FOUNDING;

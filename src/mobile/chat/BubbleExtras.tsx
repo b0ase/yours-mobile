@@ -2,7 +2,7 @@ import { useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import { CornerUpLeft, MoreHorizontal, Pencil, Share2, X, Copy } from 'lucide-react';
 import type { BchatClient, ReplyRef } from './api';
-import { mentionParts, QUICK_REACTIONS } from './social';
+import { mentionParts, QUICK_REACTIONS, quoteName } from './social';
 import { shadeVars, type BubbleShade } from './bubbleShades';
 import { bigEmojiCount } from './emoji';
 import { linkParts, previewPlan } from './linkify';
@@ -41,7 +41,9 @@ export const ReplyQuote = ({
       color: mine ? '#3d3000' : '#c9c3ad',
     }}
   >
-    {reply.author && <div className={`font-semibold${shade && !mine ? ' bw-shade-name' : ''}`}>${reply.author}</div>}
+    {quoteName(reply) && (
+      <div className={`font-semibold${shade && !mine ? ' bw-shade-name' : ''}`}>{quoteName(reply)}</div>
+    )}
     <div className="line-clamp-2 break-words">{reply.snippet || 'Message'}</div>
   </button>
 );

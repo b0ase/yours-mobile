@@ -1,3 +1,4 @@
+import { usePayments } from '../../hooks/usePayments';
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { P2PKH } from '@bsv/sdk';
@@ -122,6 +123,7 @@ export default function HolderDropSheet({
   onClose: () => void;
 }) {
   const { apiContext, chromeStorageService } = useServiceContext();
+  const payOnce = usePayments(apiContext);
   useBackClose(true, onClose);
   const addrs = chromeStorageService.getCurrentAccountObject().account?.addresses;
   // The account this airdrop belongs to: read once, whoever the page is opened as later.
@@ -297,17 +299,18 @@ export default function HolderDropSheet({
   const addrsNow = () => chromeStorageService.getCurrentAccountObject().account?.addresses?.identityAddress;
 
   /** After the one approval: send every pending batch in order, stopping at the first failure. */
-  const sendAll = async () => {
-    if (!plan) return;
-    setConfirming(false);
-    setBusy(true);
-    setMsg('');
-    await withPlan(plan, async () => {
-      const told = await sendPlan(plan, { ctx: apiContext, save: update, send: (ctx, b) => sendBatch(ctx, plan, b) });
-      if (told) setMsg(told);
+  const sendAll = () =>
+    payOnce('drop', async (apiContext) => {
+      if (!plan) return;
+      setConfirming(false);
+      setBusy(true);
+      setMsg('');
+      await withPlan(plan, async () => {
+        const told = await sendPlan(plan, { ctx: apiContext, save: update, send: (ctx, b) => sendBatch(ctx, plan, b) });
+        if (told) setMsg(told);
+      });
+      setBusy(false);
     });
-    setBusy(false);
-  };
 
   const sendBatch = async (
     ctx: typeof apiContext,

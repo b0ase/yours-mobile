@@ -2,6 +2,7 @@
  * bTrust funding: choose an amount, approve it on one sheet (amount, heirs, timings), and the wallet locks it
  * under the plan from its normal balance (fund.ts). The plan is kept on this device and offered as a download.
  */
+import { usePayments } from '../../hooks/usePayments';
 import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ApprovalCard, Chip } from '../../components/approval/ApprovalCard';
@@ -33,6 +34,7 @@ type Props = {
 
 export const FundPanel = ({ plan, slot, height, download, onFunded, testMode = false }: Props) => {
   const { apiContext } = useServiceContext();
+  const payOnce = usePayments(apiContext);
   const [sats, setSats] = useState(10_000);
   const [sheet, setSheet] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -41,26 +43,27 @@ export const FundPanel = ({ plan, slot, height, download, onFunded, testMode = f
   const [funded, setFunded] = useState<InheritancePlan | null>(null);
   const file = (p: InheritancePlan = funded ?? plan) => download(planFileName(p), planJson(p));
 
-  const approve = async () => {
-    setBusy(true);
-    setError('');
-    try {
-      const why = fundingMismatch(plan, height, testMode);
-      if (why) throw new Error(why);
-      const f = await fundLock({ wallet: apiContext.wallet, plan, slot, sats });
-      const full = withFunding(plan, { slot, fundingTxid: f.txid, vout: f.vout });
-      savePlanLocally({ txid: f.txid, slot, plan: full, savedAt: Date.now() });
-      setSheet(false);
-      setDone(f.txid);
-      setFunded(full);
-      onFunded?.(full);
-      file(full);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not lock the coins');
-    } finally {
-      setBusy(false);
-    }
-  };
+  const approve = () =>
+    payOnce('fund', async (apiContext) => {
+      setBusy(true);
+      setError('');
+      try {
+        const why = fundingMismatch(plan, height, testMode);
+        if (why) throw new Error(why);
+        const f = await fundLock({ wallet: apiContext.wallet, plan, slot, sats });
+        const full = withFunding(plan, { slot, fundingTxid: f.txid, vout: f.vout });
+        savePlanLocally({ txid: f.txid, slot, plan: full, savedAt: Date.now() });
+        setSheet(false);
+        setDone(f.txid);
+        setFunded(full);
+        onFunded?.(full);
+        file(full);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : 'Could not lock the coins');
+      } finally {
+        setBusy(false);
+      }
+    });
 
   return (
     <div className="flex flex-col gap-2 text-sm text-white" aria-label="Fund the lock">

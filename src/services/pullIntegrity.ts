@@ -35,6 +35,7 @@
  * syncHealth (services/syncHealth.ts) shows what is still missing.
  */
 import { Transaction } from '@bsv/sdk';
+import { markPullEnd } from './inboundSync';
 import {
   markOf,
   passFromStart,
@@ -186,6 +187,8 @@ export type IntegrityReport = {
   awaiting: number;
   knownMissing: number;
   givenUp: number;
+  /** Some that could be looked at now weren't (CHECK_LIMIT, the time budget, a payment waiting), and the backup answers. */
+  more: boolean;
 };
 
 export type AfterPull = {
@@ -244,6 +247,14 @@ type Verdict =
  * again later).
  */
 export async function afterPull(o: AfterPull): Promise<IntegrityReport> {
+  const report = await checkAfterPull(o);
+  // Everything the backup holds is here only once no pass is under way and no payment waits for its coins.
+  const sik = (o.store as { getSettings?: () => { storageIdentityKey?: string } }).getSettings?.()?.storageIdentityKey;
+  if (sik) await markPullEnd(sik, o.identityKey, report.caughtUp && !report.awaiting, o.now).catch(() => undefined);
+  return report;
+}
+
+async function checkAfterPull(o: AfterPull): Promise<IntegrityReport> {
   const now = o.now ?? Date.now();
   const log = o.log ?? ((m: string) => console.warn(m));
   const report: IntegrityReport = {
@@ -256,6 +267,7 @@ export async function afterPull(o: AfterPull): Promise<IntegrityReport> {
     awaiting: 0,
     knownMissing: 0,
     givenUp: 0,
+    more: false,
   };
   const count = (mark: FullPassMark) => {
     const a = Object.values(mark.awaitOutputs ?? {});
@@ -298,10 +310,10 @@ export async function afterPull(o: AfterPull): Promise<IntegrityReport> {
     }
   }
 
-  const due = Object.entries(awaiting)
+  const allDue = Object.entries(awaiting)
     .filter(([, e]) => (e.nextAt ?? 0) <= now)
-    .sort((a, b) => a[1].at - b[1].at)
-    .slice(0, o.limit ?? CHECK_LIMIT);
+    .sort((a, b) => a[1].at - b[1].at);
+  const due = allDue.slice(0, o.limit ?? CHECK_LIMIT);
   const verdicts = new Map<string, Verdict>();
   const t0 = Date.now();
   const budget = o.budgetMs ?? CHECK_BUDGET_MS;
@@ -351,6 +363,10 @@ export async function afterPull(o: AfterPull): Promise<IntegrityReport> {
       );
     }
   }
+
+  // Only if this one got somewhere: a backup that says nothing about any of them would be asked without end.
+  report.more =
+    verdicts.size < allDue.length && (!verdicts.size || [...verdicts.values()].some((v) => v.kind !== 'unclear'));
 
   return o.manager.runAsSync(async () => {
     const row = await syncStateFor(o.store, o.identityKey, o.readerSik);

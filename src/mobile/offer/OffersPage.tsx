@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
+import { fetchNothing } from '../chat/docFrame';
 import { OLDER_AGREEMENTS_ROUTE } from '../bmail/documents';
 import { BadgeCheck, ChevronLeft, FileSignature, ShieldAlert, X } from 'lucide-react';
 import { useBackClose } from '../backStack';
@@ -95,7 +96,7 @@ const ReadGate = ({ html, title, onEnd }: { html: string; title: string; onEnd: 
         className="of-frame"
         title={title}
         sandbox="allow-same-origin"
-        srcDoc={html}
+        srcDoc={fetchNothing(html)}
         style={{ height: h }}
         onLoad={() => {
           const d = frame.current?.contentDocument?.documentElement;

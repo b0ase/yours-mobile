@@ -20,6 +20,13 @@ import { TOKEN_ROOMS_ENABLED } from '../storeBuild';
  * Functions take it as a last parameter that defaults to this, so tests can run both ways.
  */
 export const COMMISSIONS_CREATE_ENABLED = false;
+/**
+ * The handle whose wallet co-signs (the room arbiter). Two of an escrow's keys move the reward, so the poster's wallet
+ * looks this one up itself and checks the arbiter's key is signed by it (locks/tokenEscrowApi.ts checkEscrowKey). Empty:
+ * nobody is named yet, so no reward can be locked. To be filled in before the switch above is turned on, when bit-sign
+ * also passes along each key's `signature`.
+ */
+export const COMMISSION_ARBITER = '';
 /** The one line shown wherever a new commission used to start. */
 export const COMMISSIONS_PAUSED =
   'New commissions are paused while we rebuild them so no company key is involved. Existing ones still complete.';

@@ -4,6 +4,7 @@ import {
   keyChange,
   trustCurrentKey,
   trustForwardSigner,
+  trustedKeyFor,
   type BindingStatus,
 } from './binding';
 import { checkNameProof, followProofKey, PROOF_PROVIDERS, trustProofSub, UNKNOWN_KEY, type ProofCheck } from './proof';
@@ -108,6 +109,8 @@ export type Resolved = {
   pubkey?: string;
   /** A bWalletX name's owner-signed binding to `pubkey` (names/binding.ts): signed, not yet signed, or bad. */
   nameBinding?: BindingStatus;
+  /** This wallet already remembered a key for the typed name, and the one served now is it (or was handed on by it). */
+  keyKnown?: boolean;
   /**
    * The typed bWalletX name is an explicit forward its owner's wallet set (a rename or a removed extra name):
    * payments go to this name (bare alias), whose binding `nameBinding` describes. Shown, never swapped silently.
@@ -406,6 +409,24 @@ export const forwardLabel = (r: Resolved, asset: Parameters<typeof destinationFo
   return `${from}@ forwards to ${r.forwardsTo}@ (same owner)`;
 };
 
+/**
+ * What a signed name's line says. The first time, the signature only shows that the name and the key it gives now
+ * belong together, so it says that and no more; once the payer has used or trusted that key, it says it is the same one.
+ */
+export const signedLabel = (
+  r: Pick<Resolved, 'nameBinding' | 'keyKnown' | 'forwardsTo'>,
+): { known: boolean; text: string } | undefined => {
+  if (r.nameBinding !== 'signed') return undefined;
+  const known = r.keyKnown === true;
+  const as = r.forwardsTo ? ` as ${r.forwardsTo}@` : '';
+  return {
+    known,
+    text: known
+      ? `Signed${as}, and it matches the key you know for this name`
+      : `First time here: signed${as} by the key this name gives now. Check with them before a large amount`,
+  };
+};
+
 export const resolvePaymail = async (f: Fetch, paymail: string, input = paymail): Promise<Resolved> => {
   const [alias, domain] = paymail.split('@');
   const caps = await getCapabilities(f, domain);
@@ -460,6 +481,7 @@ export const resolvePaymail = async (f: Fetch, paymail: string, input = paymail)
       if (status === 'signed' && !to && Number.isInteger(served?.seq)) r.bindingSeq = served?.seq;
       // The key-change stop stays on the TYPED name: a forward never resets what this wallet remembers for it.
       r.nameBinding = status === 'mismatch' ? status : keyChange(alias, r.pubkey, status, from, r.bindingSeq);
+      r.keyKnown = r.nameBinding === 'signed' && !!trustedKeyFor(alias); // keyChange stops on any other key
       // Provable names: the provider's own signature says which wallet this name belongs to; checked here.
       // A forward's proof is the target's (the server serves the target row), so check it against the target.
       // Its binding version (and handover signer) goes with it, only when that binding checked out: the kept proven key
@@ -501,9 +523,11 @@ export const resolvePaymail = async (f: Fetch, paymail: string, input = paymail)
   if (p2p && (str(caps[CAP.receiveBeef]) || str(caps['5f1323cddf31']))) {
     return { ...r, target: paymail, targetKind: 'paymail', via: 'p2p-paymail' } as Resolved;
   }
-  // Fallback: basic address resolution (some servers require a signed request; try unsigned).
+  // Fallback: basic address resolution (some servers require a signed request; try unsigned). Not for our own names: our
+  // host always gives an address the wallet can check against the name's signed key, so one it can't check, offered in
+  // its place, is never paid.
   const pd = str(caps[CAP.paymentDestination]);
-  if (pd) {
+  if (pd && r.external) {
     const out = await capJson<{ output?: string }>(pd, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

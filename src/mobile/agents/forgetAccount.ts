@@ -1,3 +1,4 @@
+import { dropDrafts } from '../chat/drafts';
 import { forgetPairingsOf } from '../pair/storage';
 import { forgetPot } from '../pots/pots';
 import { forgetAgentAccount, getAgentAccount, setAgentStopped } from './agentAccounts';
@@ -6,7 +7,8 @@ import { forgetProposals } from './strategyProposal';
 
 /**
  * The user removed this account from the device (accountSync/engine.ts removeAccountHere): everything that let something
- * act or pay for it goes too, so adding the same account again starts as an ordinary one. Safe to run again.
+ * act or pay for it goes too, and its half-written messages, so adding the same account again starts as an ordinary
+ * one. Safe to run again.
  */
 export const forgetAccountAuthority = (id: string): void => {
   forgetPairingsOf(id);
@@ -14,6 +16,7 @@ export const forgetAccountAuthority = (id: string): void => {
   forgetProposals(id);
   forgetPot(id);
   forgetAgentAccount(id);
+  dropDrafts(id);
 };
 
 /**

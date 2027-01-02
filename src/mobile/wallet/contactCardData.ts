@@ -128,12 +128,14 @@ const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
 export const fetchPaymailPublic = async (f: Fetch, paymail: string): Promise<PaymailPublic | null> => {
   const [alias, domain] = paymail.toLowerCase().split('@');
   if (!alias || !domain) return null;
+  // Another address instead of an answer is no answer: it could lead anywhere, this network included.
+  const direct: Fetch = (url, init) => f(url, { ...init, redirect: 'error' });
   try {
-    const caps = await getCapabilities(f, domain);
+    const caps = await getCapabilities(direct, domain);
     const get = async (cap: string) => {
       const tpl = str(caps[cap]);
       if (!tpl) return null;
-      const r = await f(fill(tpl, alias, domain));
+      const r = await direct(fill(tpl, alias, domain));
       return r.ok ? ((await r.json()) as Record<string, unknown>) : null;
     };
     const [prof, pki] = await Promise.all([get(CAP.publicProfile).catch(() => null), get(CAP.pki).catch(() => null)]);

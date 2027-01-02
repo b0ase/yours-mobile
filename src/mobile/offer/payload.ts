@@ -151,54 +151,75 @@ export type OfferRecord = {
   };
 };
 
-/** Merge every payload by ref and verify each signature against the HTML (not the letter's claims). */
-export const mergeOffers = async (payloads: OfferPayload[]): Promise<OfferRecord[]> => {
-  const by = new Map<string, OfferRecord>();
-  const get = (ref: string) =>
-    by.get(ref) ?? by.set(ref, { ref, checks: { directorSig: false, companySig: false, completed: false } }).get(ref)!;
-  for (const p of payloads) {
-    const rec = get(p.ref);
-    if (p.stage === 'draft' && !rec.draft) rec.draft = p;
-    if (p.stage === 'offer' && !rec.offer) rec.offer = p;
-    if (p.stage === 'accepted' && !rec.accepted) rec.accepted = p;
-  }
-  for (const rec of by.values()) {
-    const base = rec.offer ?? rec.draft;
-    if (base)
-      rec.checks.directorSig = await verifyOfferHash(
-        base.directorKey,
-        rec.ref,
-        'director',
-        base.sealHash,
-        base.directorSig,
+/** The company these offers should come from (company.ts), once it has been looked up. */
+type From = { key: string; directors: readonly string[] } | null;
+
+const signedBy = (d: OfferDraft | OfferSealed, who: 'director' | 'company', key: string, sig: string) =>
+  verifyOfferHash(key, d.ref, who, d.sealHash, sig).catch(() => false);
+
+/** The first one with the highest mark: anybody can send a letter with the same reference, and first. */
+const best = async <T>(list: T[], mark: (t: T) => Promise<number>): Promise<T | undefined> => {
+  if (list.length < 2) return list[0];
+  const marks = await Promise.all(list.map(mark));
+  return list[marks.indexOf(Math.max(...marks))];
+};
+
+/**
+ * Merge every payload by ref and verify each signature against the HTML (not the letter's claims). Of several with one
+ * reference the one that checks out is shown, the company's own before anybody else's. An acceptance counts only when
+ * the person the offer is for signed exactly this offer: any other is left out, or it would read as accepted.
+ */
+export const mergeOffers = async (payloads: OfferPayload[], from: From = null): Promise<OfferRecord[]> => {
+  const by = new Map<string, OfferPayload[]>();
+  for (const p of payloads) by.set(p.ref, [...(by.get(p.ref) ?? []), p]);
+  const director = async (d: OfferDraft | OfferSealed) =>
+    (await signedBy(d, 'director', d.directorKey, d.directorSig))
+      ? from?.directors.includes(d.directorKey)
+        ? 2
+        : 1
+      : 0;
+  const company = async (o: OfferSealed) =>
+    (await signedBy(o, 'company', o.companyKey, o.companySig)) ? (from?.key === o.companyKey ? 2 : 1) : 0;
+  const completes = async (o: OfferSealed, a: OfferAccepted) => {
+    if (a.subscriberKey !== o.offereeKey || a.sealHash !== o.sealHash) return false;
+    try {
+      const completed = docHash(embedSignature(o.html, 'subscriber', a.pngB64));
+      return (
+        completed === a.completedHash &&
+        (await verifyOfferHash(a.subscriberKey, o.ref, 'subscriber', completed, a.subscriberSig))
       );
-    if (rec.offer)
-      rec.checks.companySig = await verifyOfferHash(
-        rec.offer.companyKey,
-        rec.ref,
-        'company',
-        rec.offer.sealHash,
-        rec.offer.companySig,
-      );
-    if (rec.offer && rec.accepted && rec.accepted.subscriberKey === rec.offer.offereeKey) {
-      try {
-        const completed = docHash(embedSignature(rec.offer.html, 'subscriber', rec.accepted.pngB64));
-        rec.checks.completed =
-          completed === rec.accepted.completedHash &&
-          rec.accepted.sealHash === rec.offer.sealHash &&
-          (await verifyOfferHash(
-            rec.accepted.subscriberKey,
-            rec.ref,
-            'subscriber',
-            completed,
-            rec.accepted.subscriberSig,
-          ));
-      } catch {
-        rec.checks.completed = false;
-      }
+    } catch {
+      return false;
     }
-  }
-  return [...by.values()].sort((a, b) => (b.offer?.at ?? b.draft?.at ?? 0) - (a.offer?.at ?? a.draft?.at ?? 0));
+  };
+  const records = await Promise.all(
+    [...by].map(async ([ref, list]): Promise<OfferRecord> => {
+      const draft = await best(
+        list.filter((p): p is Extract<OfferPayload, { stage: 'draft' }> => p.stage === 'draft'),
+        director,
+      );
+      const offer = await best(
+        list.filter((p): p is Extract<OfferPayload, { stage: 'offer' }> => p.stage === 'offer'),
+        async (o) => 3 * (await company(o)) + (await director(o)),
+      );
+      const acceptances = list.filter((p): p is OfferAccepted => p.stage === 'accepted');
+      let accepted = offer ? undefined : acceptances[0];
+      if (offer) for (const a of acceptances) if (!accepted && (await completes(offer, a))) accepted = a;
+      const base = offer ?? draft;
+      return {
+        ref,
+        draft,
+        offer,
+        accepted,
+        checks: {
+          directorSig: !!base && (await director(base)) > 0,
+          companySig: !!offer && (await company(offer)) > 0,
+          completed: !!offer && !!accepted,
+        },
+      };
+    }),
+  );
+  return records.sort((a, b) => (b.offer?.at ?? b.draft?.at ?? 0) - (a.offer?.at ?? a.draft?.at ?? 0));
 };
 
 export const wocTx = (txid: string) => `https://whatsonchain.com/tx/${txid}`;

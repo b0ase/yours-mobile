@@ -29,7 +29,9 @@ import { ACCOUNT_SYNC_ENABLED, ACCOUNT_SYNC_ORIGIN } from './flag';
 import { freeName, lowerCap, mergeMeta } from './merge';
 import { SyncError, type SyncProblem } from './protocol';
 import { openBundle, sealBundle } from './seal';
+import { forgetSiteGrants } from '../../services/accountPermissionStore';
 import { endCallsHere } from '../../services/callSessionAction';
+import { mustBeAccepted, type Accepted } from '../forgot/removalConsent';
 import { noteAccountRemoved, stateOf, updateState, type AccountSyncState } from './state';
 
 export type SyncDeps = {
@@ -89,13 +91,14 @@ export const canBeMain = (id: string): boolean => !isAgentAccount(id);
  * Whether an account on this device goes into the copy: ones made here with fresh words, agent accounts and pots
  * (only Add account makes those), and any other the user chose. An account restored or imported here may belong to
  * someone else, so it is never sent until the user says so. Nor is an agent account or pot that came from another main
- * account's copy: on a shared device that main account may be another person's.
+ * account's copy: on a shared device that main account may be another person's. One the user left out stays out.
  */
 export const isIncluded = (s: AccountSyncState, id: string): boolean =>
-  !!s.made[id] ||
-  !!s.chosen[id] ||
-  !!s.known[id] ||
-  (isAgentAccount(id) && (!s.arrived?.[id] || s.arrived[id] === s.main?.address));
+  !s.leftOut?.[id] &&
+  (!!s.made[id] ||
+    !!s.chosen[id] ||
+    !!s.known[id] ||
+    (isAgentAccount(id) && (!s.arrived?.[id] || s.arrived[id] === s.main?.address)));
 
 /** Which main account each synced account that wasn't made here belongs with. Before 5.2.79 only `chosen` said so. */
 const arrivedWith = (s: AccountSyncState): Record<string, string> => ({
@@ -123,6 +126,8 @@ export const withMain = (s: AccountSyncState, mainId: string): AccountSyncState 
     made: {},
     // Accounts removed here stay away, unless this is a different main account (another set of accounts).
     removed: {},
+    takeOut: {},
+    outSeen: {},
     arrived: { ...Object.fromEntries(Object.keys(s.made).map((id) => [id, was])), ...arrivedWith(s) },
     left: s.on || s.copyKept ? [...left.filter((id) => id !== was), was] : left,
   };
@@ -164,6 +169,9 @@ const omit = <T>(r: Record<string, T>, id: string): Record<string, T> => {
   return rest;
 };
 
+const without = (r: Record<string, true> | undefined, ids: string[]): Record<string, true> =>
+  ids.reduce((left, id) => omit(left, id), r ?? {});
+
 /**
  * Forget what this device noted about accounts that are gone, so a lost one arrives again from the copy like any other
  * (a phone can lose its accounts). One the user removed is in `removed` (state.ts noteAccountRemoved) and stays away,
@@ -184,10 +192,40 @@ const noteMissing = (s: AccountSyncState, accounts: Record<string, Account>) => 
   return out;
 };
 
-const reconcile = async (d: Deps, o: Open, start: AccountSyncState, mainId: string, remote: Bundle) => {
+/**
+ * Accounts taken out of the copy. Here: left out of the next save, and named in it. On another device: left out there
+ * too, so it isn't sent back. Including one again, on either, puts it back for all.
+ */
+const applyTakenOut = (s: AccountSyncState, read: Bundle): { state: AccountSyncState; remote: Bundle } => {
+  // One that isn't in the copy has nothing to be taken out of.
+  const asked: Record<string, true> = {};
+  for (const id of Object.keys(s.takeOut ?? {})) if (read.accounts[id]) asked[id] = true;
+  const seen = s.outSeen ?? {};
+  const accounts = Object.fromEntries(Object.entries(read.accounts).filter(([id]) => !asked[id]));
+  const out: Record<string, true> = { ...asked };
+  let { leftOut = {}, known, base, pausedHere } = s;
+  for (const id of Object.keys(read.out ?? {})) {
+    if (seen[id] && !leftOut[id] && !asked[id]) continue; // included again here since
+    out[id] = true;
+  }
+  for (const id of Object.keys(out)) {
+    leftOut = { ...leftOut, [id]: true };
+    [known, base, pausedHere] = [omit(known, id), omit(base, id), omit(pausedHere, id)];
+  }
+  // Included again on another device.
+  for (const id of Object.keys(seen)) if (!out[id] && accounts[id]) leftOut = omit(leftOut, id);
+  return {
+    state: { ...s, leftOut, known, base, pausedHere, outSeen: out },
+    remote: { v: 1, accounts, ...(Object.keys(out).length ? { out } : {}) },
+  };
+};
+
+const reconcile = async (d: Deps, o: Open, start: AccountSyncState, mainId: string, read: Bundle) => {
   const now = d.now();
-  let s = noteMissing(start, o.accounts);
-  const next: Bundle = { v: 1, accounts: { ...remote.accounts } };
+  const taken = applyTakenOut(start, read);
+  const { remote } = taken;
+  let s = noteMissing(taken.state, o.accounts);
+  const next: Bundle = { ...remote, accounts: { ...remote.accounts } };
   const skipped: string[] = [];
   let added = 0;
   const seen = (id: string, meta: Meta, pausedHere: boolean) => {
@@ -275,6 +313,11 @@ const reconcile = async (d: Deps, o: Open, start: AccountSyncState, mainId: stri
     next.accounts[id] = { ...keys, order: ++order, meta: cleanMeta(localMeta(id, account)) };
     s = { ...s, known: { ...s.known, [id]: true } };
   }
+  // One included again goes in under its own name, not as taken out.
+  if (next.out) {
+    next.out = Object.fromEntries(Object.entries(next.out).filter(([id]) => !next.accounts[id]));
+    if (!Object.keys(next.out).length) delete next.out;
+  }
   return { state: s, next, skipped, added };
 };
 
@@ -291,7 +334,8 @@ const saveProgress = (d: Deps, s: AccountSyncState, skipped: string[], extra: Pa
 
 export type SyncOutcome = { on: boolean; added: number };
 
-const syncOnce = async (d: Deps): Promise<SyncOutcome> => {
+/** `turningOn`: the user just asked for a copy, so one deleted earlier is no reason to stop. */
+const syncOnce = async (d: Deps, turningOn: boolean): Promise<SyncOutcome> => {
   let added = 0;
   for (let attempt = 0; attempt < MAX_TRIES; attempt++) {
     // Read again on every try: storage, the state and the lock may all have changed.
@@ -302,8 +346,9 @@ const syncOnce = async (d: Deps): Promise<SyncOutcome> => {
     const main = await mainKeyOf(o, mainId);
 
     const copy = await getCopy(d.fetch, main, d.origin, d.now());
-    if (state.version !== null && copy.deleted) {
-      // Deleted from another device: stop here too, or this one would put it straight back.
+    if (copy.deleted && (state.version !== null || !turningOn)) {
+      // Deleted from another device: stop here too, or this one would put it straight back. Also when its first sync
+      // never got through: nobody can say then that turning it on came after the delete.
       await updateState(d.store, (s) => ({ ...turnedOff(s), offBecause: 'deleted' }));
       return { on: false, added };
     }
@@ -315,7 +360,7 @@ const syncOnce = async (d: Deps): Promise<SyncOutcome> => {
     added += r.added;
     const saved = { problem: null, lastSyncedAt: d.now() };
     if (copy.bundle && JSON.stringify(r.next) === JSON.stringify(remote)) {
-      await saveProgress(d, r.state, r.skipped, { version: copy.version, ...saved });
+      await saveProgress(d, r.state, r.skipped, { version: copy.version, takeOut: {}, ...saved });
       return { on: true, added };
     }
     await saveProgress(d, r.state, r.skipped, copy.bundle ? { version: copy.version } : {});
@@ -330,7 +375,7 @@ const syncOnce = async (d: Deps): Promise<SyncOutcome> => {
           .filter(([id]) => r.state.known[id])
           .map(([id, e]) => [id, e.meta]),
       );
-      await updateState(d.store, (s) => ({ ...s, base, version: copy.version + 1, ...saved }));
+      await updateState(d.store, (s) => ({ ...s, base, version: copy.version + 1, takeOut: {}, ...saved }));
       return { on: true, added };
     }
     // Another device saved first: read its copy, merge, try again.
@@ -343,14 +388,14 @@ const codeOf = (e: unknown): SyncProblem => (e instanceof SyncError ? e.code : '
 /** Ends the wait of the sync under way (this window's) for the server: it stops as if offline, and runs again later. */
 let cutShort: (() => void) | undefined;
 
-const run = async (deps: Deps): Promise<SyncOutcome> => {
+const run = async (deps: Deps, turningOn = false): Promise<SyncOutcome> => {
   const cut = new Promise<never>((_, reject) => {
     cutShort = () => reject(new SyncError('offline'));
   });
   cut.catch(() => undefined);
   const d: Deps = { ...deps, fetch: (url, init) => Promise.race([deps.fetch(url, init), cut]) };
   try {
-    return await syncOnce(d);
+    return await syncOnce(d, turningOn);
   } catch (e) {
     const problem = codeOf(e);
     // The status line only: accounts are untouched. Never log the error itself (it could one day carry a key).
@@ -404,11 +449,39 @@ const turnedOff = (s: AccountSyncState): AccountSyncState => ({
   skipped: [],
 });
 
+/** An account the saved copy holds, as the person knows it. */
+export type InCopy = { id: string; name: string };
 /**
- * "Keep my accounts on all my devices", with `mainId`'s key. `include`: accounts the user ticked. When the first sync
+ * What is in the copy under this main account already, before syncing is turned on: from another device, or from this
+ * one before it was turned off. Nothing is changed here or there. Empty when there is none (or it was deleted).
+ */
+export const accountsInCopy = async (deps: SyncDeps, mainId: string): Promise<InCopy[]> => {
+  const d = full(deps);
+  if (!d.enabled) return [];
+  return exclusive(async () => {
+    const main = await mainKeyOf(await openStorage(d.store), mainId);
+    const copy = await getCopy(d.fetch, main, d.origin, d.now());
+    if (!copy.bundle) return [];
+    const { accounts } = await openBundle(copy.bundle, main, copy.version);
+    return Object.entries(accounts)
+      .filter(([id]) => id !== mainId)
+      .sort(([, a], [, b]) => a.order - b.order)
+      .map(([id, e]) => ({ id, name: e.meta.name }));
+  });
+};
+
+/**
+ * "Keep my accounts on all my devices", with `mainId`'s key. `include`: accounts the user ticked. `leaveOut`: ones that
+ * came ticked and the user unticked (on a shared device an account made here can be someone else's), or that the copy
+ * already holds and the user doesn't want in it: those are taken out of it by the same save. When the first sync
  * fails it stays on and is tried again; the caller gets the reason.
  */
-export const turnOn = async (deps: SyncDeps, mainId: string, include: string[] = []): Promise<SyncOutcome> => {
+export const turnOn = async (
+  deps: SyncDeps,
+  mainId: string,
+  include: string[] = [],
+  leaveOut: string[] = [],
+): Promise<SyncOutcome> => {
   const d = full(deps);
   if (!d.enabled) return { on: false, added: 0 };
   return exclusive(async () => {
@@ -422,11 +495,15 @@ export const turnOn = async (deps: SyncDeps, mainId: string, include: string[] =
         on: true,
         main: { address: mainId, key },
         chosen: { ...s.chosen, ...Object.fromEntries(include.map((id) => [id, true as const])) },
+        leftOut: Object.fromEntries(
+          [...Object.keys(s.leftOut ?? {}).filter((id) => !include.includes(id)), ...leaveOut].map((id) => [id, true]),
+        ),
+        takeOut: { ...without(s.takeOut, include), ...Object.fromEntries(leaveOut.map((id) => [id, true as const])) },
         lastSyncedAt: undefined,
         lastTriedAt: undefined,
       };
     });
-    return run(d);
+    return run(d, true);
   });
 };
 
@@ -446,6 +523,7 @@ export const turnOff = async (deps: SyncDeps, o: { deleteSaved: boolean }): Prom
     const deleted = o.deleteSaved && d.enabled;
     await updateState(d.store, (s) => ({
       ...turnedOff(s),
+      ...(deleted ? { takeOut: {}, outSeen: {} } : {}),
       copyKept: !deleted && (s.on || !!s.copyKept),
     }));
   });
@@ -491,7 +569,37 @@ export const includeAccount = async (deps: SyncDeps, id: string): Promise<SyncOu
   const d = full(deps);
   if (!d.enabled) return { on: false, added: 0 };
   return exclusive(async () => {
-    await updateState(d.store, (s) => ({ ...s, chosen: { ...s.chosen, [id]: true } }));
+    await updateState(d.store, (s) => ({
+      ...s,
+      chosen: { ...s.chosen, [id]: true },
+      leftOut: omit(s.leftOut ?? {}, id),
+      takeOut: omit(s.takeOut ?? {}, id),
+    }));
+    return run(d);
+  });
+};
+
+/**
+ * Take an account out of the saved copy. It stays on every device that has it, with its keys; only the copy forgets it,
+ * and no device sends it again until the user includes it. When the save fails it is kept and done by the next one.
+ */
+export const takeOut = async (deps: SyncDeps, id: string): Promise<SyncOutcome> => {
+  const d = full(deps);
+  if (!d.enabled) return { on: false, added: 0 };
+  return exclusive(async () => {
+    await updateState(d.store, (s) =>
+      !s.on || s.main?.address === id
+        ? s
+        : {
+            ...s,
+            leftOut: { ...s.leftOut, [id]: true },
+            takeOut: { ...s.takeOut, [id]: true },
+            chosen: omit(s.chosen, id),
+            known: omit(s.known, id),
+            base: omit(s.base, id),
+            pausedHere: omit(s.pausedHere, id),
+          },
+    );
     return run(d);
   });
 };
@@ -501,9 +609,14 @@ export const includeAccount = async (deps: SyncDeps, id: string): Promise<SyncOu
  * back an account that goes missing any other way. Always in turn with syncs, never beside one, so neither can write
  * over the other; one that is waiting for the server is cut short first, so a slow server doesn't hold this up. Safe
  * to run again. Works the same with the feature off. The main account's saved copy is the caller's to delete first
- * (deleteSavedCopyIfAny).
+ * (deleteSavedCopyIfAny). `accepted`: the answered warning about its 12 words (forgot/removalConsent.ts).
  */
-export const removeAccountHere = (store: ChromeStorageService, id: string): Promise<void> => {
+export const removeAccountHere = async (
+  store: ChromeStorageService,
+  id: string,
+  accepted: Accepted | null,
+): Promise<void> => {
+  mustBeAccepted(accepted, id);
   cutShort?.();
   return exclusive(async () => {
     // While this device still has its records: our phone app stops calling as it (services/callSession.ts).
@@ -513,7 +626,8 @@ export const removeAccountHere = (store: ChromeStorageService, id: string): Prom
     await store.removeNested('accounts', id);
     // Its keys are gone: so is everything that let an agent, a standing order or a paired computer act for it.
     forgetAccountAuthority(id);
-    // And its own records: bIDX's list of who saw its ID card.
+    // And what it allowed websites to do, and its own records: bIDX's list of who saw its ID card.
+    await forgetSiteGrants(id).catch((e: unknown) => console.warn('[accountSync] could not clear site approvals:', e));
     await forgetProofs(id).catch((e: unknown) => console.warn('[accountSync] could not clear the share list:', e));
   });
 };
@@ -523,6 +637,8 @@ export const bringBack = async (deps: SyncDeps, id: string): Promise<SyncOutcome
   const d = full(deps);
   if (!d.enabled) return { on: false, added: 0 };
   return exclusive(async () => {
+    // Removed by a version that kept them: sites ask again.
+    if (!d.store.getAllAccounts().some((a) => a.addresses?.identityAddress === id)) await forgetSiteGrants(id);
     await updateState(d.store, (s) => ({ ...s, removed: omit(s.removed, id) }));
     return run(d);
   });

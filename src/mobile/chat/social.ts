@@ -1,6 +1,7 @@
 import type { ChatMessage } from './messages';
 import type { ReplyRef } from './api';
 import { gifOrText } from './giphyLink';
+import { isSealedMessage } from './linkify';
 
 /**
  * Facebook / WhatsApp-style room chat, matching bChat on the web (bit-sign room page):
@@ -76,6 +77,23 @@ export const replyRefFor = (m: ChatMessage): ReplyRef => ({
   // A GIF-only message quotes as "GIF", not its long GIPHY link (as bChatX does).
   snippet: gifOrText((m.body ?? '').replace(/\s+/g, ' ').trim()).slice(0, 140),
 });
+
+/**
+ * The quote to draw on a reply. The reply carries its own copy of the words, which its sender could have changed, so
+ * the message itself is used when this device has it; otherwise the quote is marked as the sender's word.
+ */
+export const quoteFor = (m: ChatMessage, messages: readonly ChatMessage[]): ReplyRef | null => {
+  const r = replyOf(m);
+  if (!r?.id) return r;
+  const real = messages.find((x) => x.id === r.id);
+  if (!real) return { ...r, unseen: true };
+  const own = replyRefFor(real);
+  // A sealed message's words are only inside what this person's wallet opened, which is the reply's copy.
+  return isSealedMessage(real) ? { ...own, snippet: r.snippet } : own;
+};
+/** "$ann", or "$ann, as quoted" when the message itself isn't here. */
+export const quoteName = (r: ReplyRef): string =>
+  r.author ? `$${r.author}${r.unseen ? ', as quoted' : ''}` : r.unseen ? 'As quoted' : '';
 
 /** A private $b row (question or answer) only I can see. */
 export const isPrivateB = (m: ChatMessage) =>

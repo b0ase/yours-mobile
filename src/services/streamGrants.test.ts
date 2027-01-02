@@ -129,14 +129,16 @@ describe('origin binding', () => {
     expect(decide(s, q({ originator: 'bmovies.online:8443' })).approve).toBe(false);
   });
   test('pass covers only that originator, its spend cap and its label permission', () => {
-    const pass = { grantId: 'sg_1', originator: 'bmovies.online', label: LABEL, maxSats: 500 };
-    expect(passCovers(pass, { type: 'spending', originator: 'bmovies.online', spending: { satoshis: 500 } })).toBe(
-      true,
-    );
-    expect(passCovers(pass, { type: 'spending', originator: 'bmovies.online', spending: { satoshis: 501 } })).toBe(
+    const pass = { grantId: 'sg_1', originator: 'bmovies.online', label: LABEL, maxSats: 500, pays: 'h' };
+    expect(
+      passCovers(pass, { type: 'spending', originator: 'bmovies.online', spending: { satoshis: 500 }, pays: 'h' }),
+    ).toBe(true);
+    expect(
+      passCovers(pass, { type: 'spending', originator: 'bmovies.online', spending: { satoshis: 501 }, pays: 'h' }),
+    ).toBe(false);
+    expect(passCovers(pass, { type: 'spending', originator: 'evil.com', spending: { satoshis: 1 }, pays: 'h' })).toBe(
       false,
     );
-    expect(passCovers(pass, { type: 'spending', originator: 'evil.com', spending: { satoshis: 1 } })).toBe(false);
     const labelUse = { type: 'protocol', originator: 'bmovies.online', protocolID: [1, `action label ${LABEL}`] };
     expect(passCovers(pass, { ...labelUse, usageType: 'generic' })).toBe(true);
     // A key operation under the label's name is not a label use: its own sheet (rows 120/207 follow-up).
@@ -343,5 +345,23 @@ describe('a failed stream call', () => {
     const src = readFileSync(new URL('../background.ts', import.meta.url), 'utf8');
     expect(src).not.toContain('settleStreamPass(streamPass, null)');
     expect(src).toContain("if (ctx?.wallet !== w || typeof storage?.processAction !== 'function') return () => true;");
+  });
+});
+
+describe("the pass answers its own call's payment only, once", () => {
+  const spend = (pays?: string) => ({
+    type: 'spending',
+    originator: 'bmovies.online',
+    spending: { satoshis: 10 },
+    ...(pays && { pays }),
+  });
+  const pass = () => ({ grantId: 'g', originator: 'bmovies.online', label: LABEL, maxSats: 500, pays: 'mine' });
+  test('another payment of the site meanwhile, or one whose outputs are not certain, gets its sheet', () => {
+    expect(passCovers(pass(), spend('mine'))).toBe(true);
+    expect(passCovers(pass(), spend('other'))).toBe(false);
+    expect(passCovers(pass(), spend())).toBe(false);
+  });
+  test('the same outputs a second time too', () => {
+    expect(passCovers({ ...pass(), charged: 10 }, spend('mine'))).toBe(false);
   });
 });

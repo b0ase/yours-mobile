@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { type BchatClient } from './api';
 import { parseRoomCard, type OpenRoomCard } from './openRooms';
 
@@ -22,14 +22,18 @@ export const longPress = (fn: () => void) => {
 
 /** Fetch an open room's card (role, members, invite code). Null until loaded or on failure. */
 export const useRoomCard = (client: BchatClient, ticker: string | null) => {
-  const [card, setCard] = useState<OpenRoomCard | null>(null);
+  const now = useRef(ticker);
+  now.current = ticker;
+  // Kept with the room it was asked for: an answer about the last room is never this one's.
+  const [got, setGot] = useState<{ ticker: string; card: OpenRoomCard | null } | null>(null);
   const reload = useCallback(() => {
-    if (!ticker) return setCard(null);
+    if (!ticker) return;
+    const keep = (card: OpenRoomCard | null) => now.current === ticker && setGot({ ticker, card });
     client
       .openRoomCard(ticker)
-      .then((d) => setCard(parseRoomCard(d)))
-      .catch(() => setCard(null));
+      .then((d) => keep(parseRoomCard(d)))
+      .catch(() => keep(null));
   }, [client, ticker]);
   useEffect(reload, [reload]);
-  return { card, reload };
+  return { card: got && got.ticker === ticker ? got.card : null, reload };
 };

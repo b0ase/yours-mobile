@@ -17,6 +17,7 @@ import { useActivityDetector } from './hooks/useActivityDetector';
 import { useTheme } from './hooks/useTheme';
 import { AppsAndTools } from './pages/AppsAndTools';
 import { CreateAccount } from './pages/onboarding/CreateAccount';
+import { WalletOpened } from './pages/onboarding/WalletOpened';
 import { ImportAccount } from './pages/onboarding/ImportAccount';
 import { RestoreAccount } from './pages/onboarding/RestoreAccount';
 import { Start } from './pages/onboarding/Start';
@@ -298,6 +299,7 @@ export const App = () => {
                       whenFalseContent={<PageLoader message="Switching account..." theme={theme} />}
                     >
                       <Router>
+                        <WalletOpened id={hasWallet ? chromeStorageService.getCurrentAccountObject().selectedAccount : undefined} />
                         {isWebApp() && <UrlSync />}
                         {isNative && !IS_EXTENSION && <CrashResume />}
                         {/* Terms of Use once, right after unlock, for a wallet that never agreed at setup (owner, 3 Nov 2026). */}

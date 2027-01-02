@@ -1,3 +1,4 @@
+import { FETCH_NOTHING } from '../chat/docFrame';
 import { useEffect, useRef, useState } from 'react';
 import type { DocContent } from './api';
 
@@ -46,10 +47,6 @@ const PdfView = ({ bytes }: { bytes: Uint8Array }) => {
     </div>
   );
 };
-
-/** A constant, before the document's own text: it fetches, frames and sends nothing. The text itself is never changed. */
-const FETCH_NOTHING =
-  "<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'\">";
 
 /** A frame still follows a tapped link. Best effort: once it loads anything after the document, it is closed. */
 const HtmlView = ({ html, title }: { html: string; title: string }) => {

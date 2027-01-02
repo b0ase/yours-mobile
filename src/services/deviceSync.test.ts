@@ -1,6 +1,9 @@
 import 'fake-indexeddb/auto';
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { StorageIdb, StorageProvider, WalletStorageManager } from '@bsv/wallet-toolbox-client';
+import { createAboutToPay, PUSH_HOLD_MS, PUSH_LOOK_MS } from './aboutToPay';
 import {
   BACKOFF_MS,
   PULL_MIN_GAP_MS,
@@ -233,6 +236,29 @@ describe('device sync: the owner’s devices stay in step through the backup (2 
     await Promise.all([pushing, a, b]);
     expect(calls).toEqual(['push', 'pull', 'push']);
     expect(await a).toMatchObject({ ok: true, pulled: true });
+  });
+
+  test('the rest of a pull that stopped part-way, asked for while that run still pushes: pulled once the run is done', async () => {
+    for (const ask of ['syncNow', 'pullMore'] as const) {
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      const calls: string[] = [];
+      const { sync } = harness({
+        pull: async () => void calls.push('pull'),
+        push: async () => {
+          calls.push('push');
+          await gate;
+        },
+      });
+      const first = sync.syncNow();
+      await new Promise((r) => setTimeout(r, 0));
+      const rest = sync[ask]();
+      release();
+      await Promise.all([first, rest]);
+      expect(calls).toEqual(ask === 'pullMore' ? ['pull', 'push', 'pull', 'push'] : ['pull', 'push']);
+      sync.stop();
+      if (ask === 'pullMore') expect(await sync.pullMore()).toMatchObject({ ok: false });
+    }
   });
 
   test('review 20, N4: a pull waiting on a push never runs at the same time as a pushNow that started meanwhile', async () => {
@@ -650,4 +676,127 @@ describe('the wallet closes under a sync (new wallet, 30 Dec 2026)', () => {
       expect(seen).toEqual([]);
       expect(c.pending()).toEqual([]);
     });
+});
+
+test('something left off a push that may go later: pushed again then, once; a change meanwhile goes as soon as ever', async () => {
+  const left: (number | undefined)[] = [60_000];
+  const { sync, calls, c } = harness({ leftFor: () => left.shift() });
+  sync.changed();
+  await c.advance(PUSH_DELAY_MS);
+  expect([calls.length, c.pending()]).toEqual([1, [61_000]]);
+  await c.advance(61_000);
+  expect([calls.length, c.pending()]).toEqual([2, []]);
+  left.push(60_000);
+  await sync.pushNow();
+  sync.changed();
+  expect(c.pending()).toEqual([PUSH_DELAY_MS]);
+  expect(readFileSync(join(import.meta.dir, '../initWallet.ts'), 'utf8')).toContain('leftFor: planGoesIn,');
+});
+
+describe('somebody is about to pay (services/aboutToPay.ts): no push is begun, for two minutes at most', () => {
+  const held = () => {
+    const open = { now: true };
+    const t = { now: 0 };
+    const h = harness({ aboutToPay: () => open.now, now: () => t.now });
+    const go = async (ms: number) => {
+      t.now += ms;
+      await h.c.advance(ms);
+    };
+    return { ...h, open, go };
+  };
+
+  test('a change waits while the page is open, and is saved seconds after it closes', async () => {
+    const { sync, calls, open, go } = held();
+    sync.changed();
+    await go(PUSH_DELAY_MS);
+    for (let i = 0; i < 6; i++) await go(PUSH_LOOK_MS);
+    expect(calls).toEqual([]);
+    expect(sync.state()).toMatchObject({ pendingPush: true, failures: 0, scheduled: true });
+    open.now = false;
+    await go(PUSH_LOOK_MS);
+    expect(calls).toEqual(['push']);
+  });
+
+  test('a page left open: it goes after two minutes all the same, and again for the next change', async () => {
+    const { sync, calls, go } = held();
+    for (const pushes of [1, 2]) {
+      sync.changed();
+      await go(PUSH_DELAY_MS);
+      for (let ms = 0; ms < PUSH_HOLD_MS - PUSH_LOOK_MS; ms += PUSH_LOOK_MS) await go(PUSH_LOOK_MS);
+      expect(calls).toHaveLength(pushes - 1);
+      await go(PUSH_LOOK_MS);
+      expect(calls).toHaveLength(pushes);
+    }
+  });
+
+  test('a site that opens one request after another: the two minutes count from the first, and don’t start again', async () => {
+    const t = { now: 0 };
+    const pay = createAboutToPay(() => t.now);
+    const { sync, calls, c } = harness({ aboutToPay: () => pay.now(), now: () => t.now });
+    let n = 0;
+    /** A new request every second, each closed as the next one opens, with nothing open for a moment in between. */
+    const go = async (ms: number) => {
+      for (let i = 0; i < ms; i += 1_000) {
+        pay.set(`request ${n}`, false);
+        pay.set(`request ${++n}`, true);
+        t.now += 1_000;
+        await c.advance(1_000);
+      }
+    };
+    await go(10_000);
+    sync.changed();
+    await go(PUSH_DELAY_MS); // the push is due here, and held back from here
+    await go(PUSH_HOLD_MS - PUSH_LOOK_MS);
+    expect(calls).toEqual([]);
+    await go(2 * PUSH_LOOK_MS);
+    expect(calls).toEqual(['push']);
+  });
+
+  test('a payment’s own save before it is sent never waits for it', async () => {
+    const { sync, calls } = held();
+    expect(await sync.pushNow()).toMatchObject({ ok: true, pushed: true });
+    expect(calls).toEqual(['push']);
+  });
+
+  test('a full sync still pulls; only its push waits', async () => {
+    const { sync, calls, open, go } = held();
+    expect(await sync.syncNow()).toEqual({ ok: true, pulled: true, pushed: false });
+    expect(calls).toEqual(['pull']);
+    open.now = false;
+    await go(PUSH_LOOK_MS);
+    expect(calls).toEqual(['pull', 'push']);
+  });
+});
+
+test('a page that never says it closed stops counting after two minutes', () => {
+  let t = 1_000;
+  const a = createAboutToPay(() => t);
+  a.set('one', true);
+  a.set('two', true);
+  a.set('two', false);
+  expect(a.now()).toBe(true);
+  t += PUSH_HOLD_MS;
+  expect(a.now()).toBe(false);
+});
+
+test('a site’s request waiting for an answer counts as well', () => {
+  const a = createAboutToPay();
+  let asked = true;
+  a.alsoWhile(() => asked);
+  expect(a.now()).toBe(true);
+  asked = false;
+  expect(a.now()).toBe(false);
+});
+
+test('wiring: the Send pages, the wallet’s own approvals and a site’s requests', () => {
+  const src = (f: string) => readFileSync(join(import.meta.dir, '..', f), 'utf8');
+  for (const [f, call] of [
+    ['mobile/wallet/send/SendCard.tsx', 'useAboutToPay();'],
+    ['components/SendBsv21View.tsx', 'useAboutToPay();'],
+    ['components/approval/ApprovalCard.tsx', 'useAboutToPay();'],
+    ['components/SendConfirmation.tsx', 'useAboutToPay(show);'],
+  ])
+    expect(src(f)).toContain(call);
+  expect(src('background.ts')).toContain('aboutToPay.alsoWhile(() => pendingPrompts().length > 0)');
+  expect(src('initWallet.ts')).toContain('aboutToPay: () => aboutToPay.now()');
 });

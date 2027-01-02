@@ -5,6 +5,7 @@ import type { YoursNativePlugin } from '../native';
 import { IS_EXTENSION } from '../extension';
 import { CLOSE_FOR_RELOAD_ACTION, CLOSE_FOR_RELOAD_CAP_MS } from '../account/closeForReload';
 import { settleWithin, within } from '../../utils/settleWithin';
+import { mustBeAccepted, type Accepted } from './removalConsent';
 import { endCallsHere } from '../../services/callSessionAction';
 
 /**
@@ -24,6 +25,12 @@ const RESTORE_FLAG = 'bwallet:open-restore';
 export const RESTORE_ROUTE = '/restore-wallet';
 /** Where the phone keeps storage.local: one secure item per key (mobile/hub.ts LOCAL_PREFIX). */
 const LOCAL_PREFIX = 'chrome.storage.local:';
+/**
+ * What belongs to the person who used this wallet, by prefix: its storage, its Face ID items, their AI provider keys
+ * and their HandCash sign-in. Kept: invite links still to be claimed, sealed with the wallet's own key, which the
+ * same 12 words open again.
+ */
+const OWNERS = [LOCAL_PREFIX, 'bio:', 'agent:key:', 'handcash.'];
 /** The hub's sessionStorage mirror of storage.session (it holds the unlock key; mobile/hub.ts SESSION_KEY). */
 const SESSION_MIRROR = 'chrome.storage.session';
 
@@ -39,6 +46,8 @@ export const WIPE_CAPS: WipeCaps = { closeMs: CLOSE_FOR_RELOAD_CAP_MS, dbMs: 3_0
 export class WipeError extends Error {}
 
 type Deps = {
+  /** From the warning about the 12 words (removalConsent.ts). Without it nothing is removed. */
+  accepted: Accepted | null;
   chrome: any;
   native: Pick<YoursNativePlugin, 'biometricRemove' | 'secureKeys' | 'secureRemove'>;
   idb?: Pick<IDBFactory, 'databases' | 'deleteDatabase'>;
@@ -93,6 +102,7 @@ const closeInPageWallet = (chrome: any) => () =>
   });
 
 export const wipeLocalWallet = async ({
+  accepted,
   chrome,
   native,
   idb = indexedDB,
@@ -107,6 +117,7 @@ export const wipeLocalWallet = async ({
   everySecureItem = !restore,
   caps: capsIn,
 }: Deps): Promise<void> => {
+  mustBeAccepted(accepted);
   const caps = { ...WIPE_CAPS, ...capsIn };
   const step = (run: () => unknown) => settleWithin(run, caps.stepMs);
 
@@ -170,7 +181,7 @@ export const wipeLocalWallet = async ({
 
 /** Removes the wallet's secure items (or all of them), then lists again: any wallet key still there is a WipeError. */
 const sweepSecure = async (native: Deps['native'], everyItem: boolean, ms: number) => {
-  const mine = (k: string) => everyItem || k.startsWith(LOCAL_PREFIX) || k.startsWith('bio:');
+  const mine = (k: string) => everyItem || OWNERS.some((p) => k.startsWith(p));
   const list = () => within(() => native.secureKeys(), ms, 'Listing secure items');
   let left: string[] = [];
   try {

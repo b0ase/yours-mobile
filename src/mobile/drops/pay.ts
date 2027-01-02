@@ -9,6 +9,7 @@ import type { Bsv21Balance, OneSatContext } from '@1sat/actions';
 import { guardedSendBsv21 } from '../../services/tokenSpendGuard';
 import { bsv21ErrorMessage } from '../../utils/bsv21SendErrors';
 import { getErrorMessage } from '../../utils/tools';
+import { newApproval, withApproval } from '../../services/approvalIds';
 import { provenNotSent, watchSend, type NotSentProof } from '../../services/notSent';
 import { heldBsv21Balances } from '../airdrops/heldBalances';
 import { normTokenId } from '../holderDrop/holderDrop';
@@ -67,7 +68,8 @@ const notSent = (m: string) => (/nothing was sent/i.test(m) ? m : `${m.replace(/
 
 export const payBatch = async (deps: PayDeps, batch: Batch): Promise<PayResult> => {
   const { drop, vouchers } = batch;
-  const watched = watchSend({ wallet: deps.wallet });
+  // One approval for the batch: the wallet pays it once, whoever asks again (services/approvedOnce.ts).
+  const watched = watchSend(withApproval({ wallet: deps.wallet }, { approval: newApproval(), n: 0 }));
   /** Refused with `message` when it is proven that nothing went out, else held as uncertain with the error's own words. */
   const failed = (error: string, message = notSent(error)): PayResult => {
     const proof = provenNotSent({ by: 'watch', watch: watched.watch });

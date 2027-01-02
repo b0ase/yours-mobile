@@ -344,3 +344,29 @@ describe('b-Aware 25 Oct (kawasanlama): a paymail is never rerouted to a BRC-169
     expect(String(res.error)).toContain('Payment refused');
   });
 });
+
+describe('where plain payments go', () => {
+  const A = '125GFsvYsDtyzGkExfsX8DoHuXu2UsMUEZ';
+  const out = (n: number, lockingScript: string) => ({
+    satoshis: n,
+    lockingScript,
+    outputDescription: `Payment of ${n} sats`,
+  });
+  test('the right amount to another address is refused, alone or beside a right one', () => {
+    expect(checkPaymentOutputs([{ address: A, satoshis: 500 }], [out(500, scriptB)])).not.toBeNull();
+    const two = [
+      { address: A, satoshis: 500 },
+      { script: scriptB, satoshis: 500 },
+    ];
+    expect(checkPaymentOutputs(two, [out(500, scriptB), out(500, scriptA)])).toBeNull();
+    expect(checkPaymentOutputs(two, [out(500, scriptB), out(500, scriptB)])).not.toBeNull();
+  });
+  test('a data request is matched by amount, and can’t stand in for a payment', () => {
+    const reqs = [
+      { address: A, satoshis: 1 },
+      { data: ['ab'], satoshis: 1 },
+    ];
+    expect(checkPaymentOutputs(reqs, [out(1, '006a01ab'), out(1, scriptA)])).toBeNull();
+    expect(checkPaymentOutputs(reqs, [out(1, '006a01ab'), out(1, '006a01ab')])).not.toBeNull();
+  });
+});

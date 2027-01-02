@@ -1,6 +1,6 @@
 import { createPortal } from 'react-dom';
 import { useEffect, useRef, useState } from 'react';
-import { payNameFee } from './nameFee';
+import { claimWithFee, findPaidNameFee, payNameFee } from './nameFee';
 import { fetchExchangeRate } from '../../utils/wallet';
 import { X } from 'lucide-react';
 import { useServiceContext } from '../../hooks/useServiceContext';
@@ -48,6 +48,7 @@ import { paymailAvatar } from './avatar';
 import { adoptSocialAvatar } from './socialAvatar';
 import { getMyName } from './myName';
 import { SendConfirmation } from '../../components/SendConfirmation';
+import { useApprovedPayments } from '../../hooks/useApprovedPayments';
 import { useTheme } from '../../hooks/useTheme';
 import { handleTitle, suggestHandle } from './handlePrompt';
 import { useBackClose } from '../backStack';
@@ -87,7 +88,8 @@ export const HandleFlow = ({
   useBackClose(true, onClose);
   // The X handle kept from Create is for this sheet only: forget it when the sheet closes.
   useEffect(() => () => forgetXHandle(), []);
-  const { apiContext, chromeStorageService } = useServiceContext();
+  const { apiContext: wallet, chromeStorageService } = useServiceContext();
+  const { apiContext, once } = useApprovedPayments(wallet);
   const account = chromeStorageService.getCurrentAccountObject().account;
   const identityAddress = account?.addresses?.identityAddress ?? '';
   const ordAddress = account?.addresses?.ordAddress ?? '';
@@ -221,7 +223,7 @@ export const HandleFlow = ({
     roomsFor.current = { names: order, primary: order[0] };
     setAlias(order[0]);
     if (feeOff(order[0])) setMsg(STORE_NAME_NOTE);
-    else if (feeFor(order[0])) setFeeConfirm(true);
+    else if (feeFor(order[0])) void askFee(order[0]);
     else void claim({}, order[0]);
   };
   /**
@@ -233,7 +235,9 @@ export const HandleFlow = ({
       const a = queue.current[0];
       if (!approved) {
         const fee = await extraNameFeeFor(f, a);
-        if (fee) return setExtraFee({ alias: a, ...fee });
+        // Paid for before, and not claimed yet: it is used, with nothing to ask.
+        if (fee && !(await findPaidNameFee(apiContext, a).catch(() => null))) return setExtraFee({ alias: a, ...fee });
+        approved = fee;
       }
       await addExtraName(apiContext, f, a, approved);
       approved = null;
@@ -251,7 +255,7 @@ export const HandleFlow = ({
   const runExtras = (approved: ExtraNameFee | null) => {
     setExtraFee(null);
     setBusy(true);
-    addExtras(approved)
+    return addExtras(approved)
       .catch((e: unknown) => setMsg(e instanceof Error ? e.message : 'Could not add that name'))
       .finally(() => setBusy(false));
   };
@@ -291,6 +295,16 @@ export const HandleFlow = ({
     };
   }, [alias, enabled, paymail, apiContext.wallet]);
 
+  /** Show what the name costs, unless this wallet paid for it before and only the claim is left to do. */
+  const askFee = async (name: string) => {
+    setBusy(true);
+    setMsg('');
+    const paid = await findPaidNameFee(apiContext, name).catch(() => null);
+    if (paid) return claim(paid, name);
+    setBusy(false);
+    setFeeConfirm(true);
+  };
+
   /** Pay the name's price with the normal wallet send, then claim with its txid. */
   const payAndClaim = async () => {
     setFeeConfirm(false);
@@ -314,16 +328,18 @@ export const HandleFlow = ({
     try {
       // The sign-in only lends its photo and display name; the handle is the one typed here.
       const proof = socialProof(identityAddress);
-      const pm = await claimPaymail(f, apiContext.wallet, name, {
-        ordAddress,
-        name:
-          cleanDisplayName(yourName) ||
-          cleanDisplayName(proof?.profile.display) ||
-          cleanDisplayName(profileName) ||
-          undefined,
-        avatar: paymailAvatar(proof?.profile.avatar || account?.settings?.socialProfile?.avatar),
-        ...fee,
-      });
+      const pm = await claimWithFee(apiContext, name, fee, (paid) =>
+        claimPaymail(f, apiContext.wallet, name, {
+          ordAddress,
+          name:
+            cleanDisplayName(yourName) ||
+            cleanDisplayName(proof?.profile.display) ||
+            cleanDisplayName(profileName) ||
+            undefined,
+          avatar: paymailAvatar(proof?.profile.avatar || account?.settings?.socialProfile?.avatar),
+          ...paid,
+        }),
+      );
       if (proof) {
         await adoptSocialAvatar(chromeStorageService, proof.profile.avatar);
         clearSocial();
@@ -572,7 +588,7 @@ export const HandleFlow = ({
                 disabled={busy || state !== 'free'}
                 onClick={() => (
                   (pending.current = alias),
-                  feeOff(alias) ? setMsg(STORE_NAME_NOTE) : nameFee ? setFeeConfirm(true) : void claim()
+                  feeOff(alias) ? setMsg(STORE_NAME_NOTE) : nameFee ? void askFee(alias) : void claim()
                 )}
                 className="h-11 rounded-xl text-sm font-bold border-0 cursor-pointer disabled:opacity-40"
                 style={{ background: GOLD, color: '#000' }}
@@ -617,7 +633,7 @@ export const HandleFlow = ({
           ]}
           total={nameFeeLabel(feeFor(pending.current || alias), rate)}
           isProcessing={busy}
-          onConfirm={() => void payAndClaim()}
+          onConfirm={(id) => void once(payAndClaim, id)}
           onCancel={() => setFeeConfirm(false)}
         />
         <SendConfirmation
@@ -631,7 +647,7 @@ export const HandleFlow = ({
           ]}
           total={extraFeeLabel(extraFee)}
           isProcessing={busy}
-          onConfirm={() => extraFee && runExtras(extraFee)}
+          onConfirm={(id) => extraFee && void once(() => runExtras(extraFee), id)}
           onCancel={() => (setExtraFee(null), (queue.current = []), void finishRooms())}
         />
       </div>

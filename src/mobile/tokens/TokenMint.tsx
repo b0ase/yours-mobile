@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ExternalLink } from 'lucide-react';
 import type { LockingScript } from '@bsv/sdk';
 import { SendConfirmation } from '../../components/SendConfirmation';
+import { useApprovedPayments } from '../../hooks/useApprovedPayments';
 import { showOnWallet } from './indexFund';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { useTheme } from '../../hooks/useTheme';
@@ -66,7 +67,8 @@ export const TokenMint = ({
    */
   returnUrl?: string | null;
 }) => {
-  const { apiContext, chromeStorageService } = useServiceContext();
+  const { apiContext: wallet, chromeStorageService } = useServiceContext();
+  const { apiContext, once } = useApprovedPayments(wallet);
   const { theme } = useTheme();
   const { handleSelect } = useBottomMenu();
   // A mint is just the mint (owner, 5 Dec 2026): ticker, name, supply, decimals, icon. 1,000,000,000 is only the
@@ -393,7 +395,7 @@ export const TokenMint = ({
         ]}
         total={moneyWithSats(cost.totalSats, exchangeRate)}
         isProcessing={!!busy}
-        onConfirm={() => void mint()}
+        onConfirm={(id) => void once(mint, id)}
         onCancel={() => !busy && setConfirming(false)}
       />
       {busy && !confirming && (

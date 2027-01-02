@@ -55,6 +55,9 @@ describe('pairing protocol', () => {
     expect(parsePairUrl(pairUrl(link))).toEqual(link);
     expect(() => parsePairUrl('https://evil.example/pair?v=1')).toThrow();
     expect(() => parsePairUrl(pairUrl({ ...link, e: 10 }))).toThrow(/expired/);
+    const s = Math.floor(Date.now() / 1000);
+    expect(() => parsePairUrl(pairUrl({ ...link, e: s + 14 * 60 }))).not.toThrow();
+    expect(() => parsePairUrl(pairUrl({ ...link, e: s + 24 * 3600 }))).toThrow(/lasts longer/);
     expect(() => parsePairUrl(pairUrl({ ...link, o: 'https://a.lol/path' }))).toThrow();
     // Audit H1: the relay is pinned; a link naming any other relay is refused.
     expect(() => parsePairUrl(pairUrl({ ...link, r: 'relay.attacker.com' }))).toThrow(/doesn't trust/);

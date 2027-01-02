@@ -53,7 +53,8 @@ export const RESERVE_SATS = 200;
 export const REFUND_SEQUENCE = 0xfffffffe;
 
 export type Role = 'poster' | 'deliverer' | 'arbiter';
-export type RoleKey = { role: Role; pubkey: string };
+/** `signature`: the role's own identity key over this escrow key (tokenEscrowApi.ts checkEscrowKey). */
+export type RoleKey = { role: Role; pubkey: string; signature?: string };
 export type Escrow = { escrowId: string; tokenId: string; amt: bigint; keys: RoleKey[] };
 
 const isPub = (k: string) => /^0[23][0-9a-f]{64}$/.test(k);

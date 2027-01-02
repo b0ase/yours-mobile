@@ -6,7 +6,10 @@ import 'fake-indexeddb/auto';
 import { describe, expect, test } from 'bun:test';
 import { LocalWalletPermissionsManager, normalizeOriginator } from '@1sat/wallet';
 import { IndexedDbPermissionStore } from '@1sat/wallet-browser';
+import { KEY_ONLY_GRANTS_KEY } from './keyOnlyGrants';
+import { BLOCK_SITE_BASKET } from './reservedBaskets';
 import {
+  forgetSiteGrants,
   LEGACY_PERMISSION_SCOPE,
   migrateLegacyGrants,
   openAccountPermissionStore,
@@ -145,5 +148,41 @@ describe('per-account permission store', () => {
     expect(await revokeOriginatorInAccounts([A, B], normalizeOriginator(SITE))).toBe(2);
     expect((await a.listGrants()).length).toBe(0);
     expect((await b.listGrants()).length).toBe(0);
+  });
+});
+
+describe('an account taken off the device', () => {
+  test('its site approvals go, even while the store is open; blocked sites and other accounts stay as they were', async () => {
+    const { A, B } = ids();
+    const a = new IndexedDbPermissionStore({ scope: permissionScopeFor(A) });
+    const b = new IndexedDbPermissionStore({ scope: permissionScopeFor(B) });
+    const block = {
+      key: { type: 'basket', originator: normalizeOriginator('bad.example'), basket: BLOCK_SITE_BASKET },
+    };
+    for (const s of [a, b]) for (const g of [protocolGrant(), allowance()]) await s.putGrant(g);
+    await a.putGrant({ ...block, expiry: 0, grantedAt: Date.now() } as never);
+    const removed: unknown[] = [];
+    const before = (globalThis as { chrome?: unknown }).chrome;
+    (globalThis as { chrome?: unknown }).chrome = {
+      storage: { local: { remove: async (k: unknown) => void removed.push(k) } },
+    };
+    try {
+      await forgetSiteGrants(A);
+    } finally {
+      (globalThis as { chrome?: unknown }).chrome = before;
+    }
+    expect((await a.listGrants()).map((g) => g.key.originator)).toEqual([normalizeOriginator('bad.example')]);
+    expect(await b.listGrants()).toHaveLength(2);
+    expect(removed).toEqual([KEY_ONLY_GRANTS_KEY(A)]);
+    await a.close();
+    await b.close();
+  });
+
+  test('removing an account, bringing it back and adding it again all do it', async () => {
+    const read = (p: string) => Bun.file(new URL(p, import.meta.url)).text();
+    const engine = await read('../mobile/accountSync/engine.ts');
+    for (const fn of ['removeAccountHere', 'bringBack'])
+      expect(engine.slice(engine.indexOf(`export const ${fn} `)).slice(0, 1400)).toContain('forgetSiteGrants(id)');
+    expect(await read('./Keys.service.ts')).toContain('if (removed) await forgetSiteGrants(');
   });
 });

@@ -1,6 +1,7 @@
 import { IndexedDbPermissionStore } from '@1sat/wallet-browser';
 import { retryReadsOnIdbAbort } from './idbAbortRetry';
-import { revokeSiteGrants } from './siteBlockGate';
+import { KEY_ONLY_GRANTS_KEY } from './keyOnlyGrants';
+import { isBlockKey, revokeSiteGrants } from './siteBlockGate';
 
 /**
  * App grants (site approvals, basket/protocol/spending grants, the monthly allowance) belong to one account
@@ -83,6 +84,23 @@ export async function openAccountPermissionStore(
     console.warn('[permissions] legacy grant migration failed:', e);
   }
   return store;
+}
+
+/**
+ * The user took this account off the device: everything it let a website do goes, so adding it again starts with sites
+ * asking. Sites they blocked stay blocked. Deleted one by one: the background can still have the store open, and
+ * deleting the database itself would wait for it.
+ */
+export async function forgetSiteGrants(accountId: string): Promise<void> {
+  if (typeof indexedDB === 'undefined') return;
+  const store = new IndexedDbPermissionStore({ scope: permissionScopeFor(accountId) });
+  try {
+    for (const g of await store.listGrants()) if (!isBlockKey(g.key)) await store.deleteGrant(g.key);
+  } finally {
+    await store.close().catch(() => undefined);
+  }
+  // The notes that go with the grants (keyOnlyGrants.ts).
+  await chrome.storage.local.remove(KEY_ONLY_GRANTS_KEY(accountId));
 }
 
 /**

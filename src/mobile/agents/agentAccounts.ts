@@ -77,9 +77,13 @@ const read = <T>(k: string, fallback: T): T => {
     return fallback;
   }
 };
-const write = (k: string, v: unknown) => {
+/** Saves, and says whether it is really there now: full or blocked storage can refuse a write, or drop it in silence. */
+const write = (k: string, v: unknown): boolean => {
+  const text = JSON.stringify(v);
+  let saved = false;
   try {
-    localStorage.setItem(k, JSON.stringify(v));
+    localStorage.setItem(k, text);
+    saved = localStorage.getItem(k) === text;
   } catch {
     /* storage unavailable */
   }
@@ -88,7 +92,11 @@ const write = (k: string, v: unknown) => {
   } catch {
     /* no window (tests) */
   }
+  return saved;
 };
+/** A spend that can't be counted against the limits is refused before anything is sent. */
+export const SPEND_NOT_SAVED =
+  'This device’s storage is full, so this payment can’t be counted against your limits. Nothing was sent';
 
 export const onAgentsChange = (fn: () => void) => {
   window.addEventListener(EVENT, fn);
@@ -217,8 +225,13 @@ export const markCapAwaitsPrice = (id: string) => {
 };
 
 /** "Stop all agents": every agent account refuses agent actions until turned off. */
-export const allAgentsStopped = () => read<boolean>(STOP_ALL, false);
-export const setAllAgentsStopped = (on: boolean) => write(STOP_ALL, on);
+export const allAgentsStopped = () => stopAllUnsaved || read<boolean>(STOP_ALL, false);
+export const setAllAgentsStopped = (on: boolean) => {
+  const saved = write(STOP_ALL, on);
+  // A stop that couldn't be saved still holds while this window is open.
+  stopAllUnsaved = on && !saved;
+};
+let stopAllUnsaved = false;
 
 export const getAgentLog = (id: string): AgentLogEntry[] => read<AgentLogEntry[]>(LOG(id), []);
 /**
@@ -277,7 +290,9 @@ export const strategyLedgerSpent = (id: string, since: number, now = Date.now())
   return { todayUsd: today > 0 ? today : 0, totalUsd: l.totalUsd > 0 ? l.totalUsd : 0 };
 };
 
-export const appendAgentLog = (id: string, entry: AgentLogEntry) => {
+/** False when the entry, or its dollars on a ledger, couldn't be saved. */
+export const appendAgentLog = (id: string, entry: AgentLogEntry): boolean => {
+  let saved = true;
   const all = getAgentLog(id);
   // Only zero-dollar entries merge: a spend line is never removed from the log the caps read.
   const prev = entry.merge && !(entry.usd > 0) ? all.find((x) => x.merge === entry.merge && !(x.usd > 0)) : undefined;
@@ -285,34 +300,59 @@ export const appendAgentLog = (id: string, entry: AgentLogEntry) => {
   if (e.usd > 0) {
     const day = dayStart(e.at);
     const l = read<SpendDay | null>(SPEND(id), null);
-    write(SPEND(id), { day, usd: (l && l.day === day ? l.usd : 0) + e.usd });
+    saved = write(SPEND(id), { day, usd: (l && l.day === day ? l.usd : 0) + e.usd });
     const sl = getStrategyLedger(id);
     if (sl && e.at >= sl.since) {
       const days = { ...sl.days, [String(day)]: (sl.days[String(day)] ?? 0) + e.usd };
       const keys = Object.keys(days).sort((a, b) => +b - +a);
       for (const k of keys.slice(STRAT_DAYS_KEPT)) delete days[k];
-      write(STRAT_SPEND(id), { since: sl.since, totalUsd: sl.totalUsd + e.usd, days } satisfies StrategySpendLedger);
+      const total = { since: sl.since, totalUsd: sl.totalUsd + e.usd, days } satisfies StrategySpendLedger;
+      saved = write(STRAT_SPEND(id), total) && saved;
     }
   }
   const log = prev ? all.filter((x) => x !== prev) : all;
   // Coalesce a run of identical refusals into one entry, so refusal floods don't fill the log.
   const top = log[0];
   if (e.action === 'refused' && top && top.action === 'refused' && top.detail === e.detail && top.rule === e.rule) {
-    write(LOG(id), [{ ...top, at: e.at, repeat: (top.repeat ?? 1) + 1 }, ...log.slice(1)]);
-    return;
+    return write(LOG(id), [{ ...top, at: e.at, repeat: (top.repeat ?? 1) + 1 }, ...log.slice(1)]);
   }
-  write(LOG(id), trimLog([e, ...log]));
+  return write(LOG(id), trimLog([e, ...log])) && saved;
+};
+
+/** Runs `f`; when it couldn't save everything it wrote for this account, puts the log and both ledgers back. */
+const allOrNothing = (id: string, f: () => boolean): boolean => {
+  const keys = [LOG(id), SPEND(id), STRAT_SPEND(id)];
+  let before: (string | null)[];
+  try {
+    before = keys.map((k) => localStorage.getItem(k));
+  } catch {
+    return false;
+  }
+  if (f()) return true;
+  keys.forEach((k, i) => {
+    try {
+      const was = before[i];
+      if (was === null) localStorage.removeItem(k);
+      else localStorage.setItem(k, was);
+    } catch {
+      /* counted twice at worst, never too little */
+    }
+  });
+  return false;
 };
 
 /**
  * Book a spend BEFORE it is signed (b-Aware 876): logged as 'pending' with its dollars, so the day ledger, the strategy
  * ledger and the hourly count see it at once. A crash or a throw after broadcast then still counts against the caps.
- * Settle it with settleAgentSpend (it went out) or releaseAgentSpend (nothing was signed). Returns the booking key.
+ * Settle it with settleAgentSpend (it went out) or releaseAgentSpend (nothing was signed). Returns the booking key, or
+ * null when it couldn't be saved: then the caps wouldn't count it, and the caller must not sign (SPEND_NOT_SAVED).
  */
-export const bookAgentSpend = (id: string, entry: Omit<AgentLogEntry, 'action' | 'booking' | 'merge'>): string => {
+export const bookAgentSpend = (
+  id: string,
+  entry: Omit<AgentLogEntry, 'action' | 'booking' | 'merge'>,
+): string | null => {
   const booking = `${entry.at}-${Math.random().toString(36).slice(2, 10)}`;
-  appendAgentLog(id, { ...entry, action: 'pending', booking });
-  return booking;
+  return allOrNothing(id, () => appendAgentLog(id, { ...entry, action: 'pending', booking })) ? booking : null;
 };
 
 /** Turn a booked spend into its final line (action, detail, txid). Its dollars were booked already and don't change. */
@@ -335,11 +375,15 @@ export const releaseAgentSpend = (id: string, booking: string, proof: NotSentPro
   if (isNotSentProof(proof)) unbook(id, booking);
 };
 
-/** Swap a booked spend for the line that takes its place: its real cost, or the same payment on a later day. */
-export const replaceAgentSpend = (id: string, booking: string, entry: AgentLogEntry) => {
-  unbook(id, booking);
-  appendAgentLog(id, entry);
-};
+/**
+ * Swap a booked spend for the line that takes its place: its real cost, or the same payment on a later day. False when
+ * that couldn't be saved: everything is as it was.
+ */
+export const replaceAgentSpend = (id: string, booking: string, entry: AgentLogEntry): boolean =>
+  allOrNothing(id, () => {
+    unbook(id, booking);
+    return appendAgentLog(id, entry);
+  });
 
 const unbook = (id: string, booking: string) => {
   const log = getAgentLog(id);

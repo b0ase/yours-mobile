@@ -21,6 +21,7 @@ import {
   Transaction,
   Utils,
   type WalletInterface,
+  ProtoWallet,
 } from '@bsv/sdk';
 import { WalletPermissionsManager } from '@bsv/wallet-toolbox-client';
 import { storeWallet } from '../../testing/storeWallet';
@@ -42,13 +43,15 @@ import { buildListingScript, cancelKeyID, decodeListing, type ListingRecord } fr
 import { cancelListing, createListing, createTranche } from '../sell/sellActions';
 import {
   addEscrowSignature,
+  ESCROW_PROTOCOL,
+  escrowKeyId,
   escrowScript,
   finalizeSettlement,
   proposalTx as escrowTx,
   sighash as escrowSighash,
 } from './tokenEscrow';
 import { deriveFeeAddress } from '../tokens/indexFund';
-import { fundEscrow } from './tokenEscrowApi';
+import { acceptRelease, fundEscrow, NOT_THEIR_ADDRESS, ownEscrowKey } from './tokenEscrowApi';
 import { tokenRecipient, withExactOutputs } from './exactOutput';
 
 // Whole wallets that build and sign real scripts: over 5 s each when every test file runs at once.
@@ -207,25 +210,79 @@ describe('partnership shares', () => {
   });
 });
 
+/** An arbiter: its identity, and its escrow key signed as its own. */
+const arbiterFor = async (escrowId: string, role: 'arbiter' | 'deliverer' = 'arbiter') => {
+  const id = PrivateKey.fromRandom();
+  const wallet = new ProtoWallet(id);
+  const key = await ownEscrowKey({ wallet } as never, escrowId, role);
+  return { identity: id.toPublicKey().toString(), key, wallet };
+};
+const escrowArgs = (o: Partial<Parameters<typeof fundEscrow>[1]>) =>
+  ({
+    escrowId: 'escrow-1',
+    tokenId: TOKEN,
+    amt: 300n,
+    deadline: new Date(Date.now() + 86_400_000),
+    posterAddress: PrivateKey.fromRandom().toAddress(),
+    ...o,
+  }) as Parameters<typeof fundEscrow>[1];
+
 test('a commission escrow is exactly the escrow script, and its refund can be signed and checked', async () => {
   const w = await holder();
-  const arbiter = PrivateKey.fromRandom();
-  const r = await fundEscrow(
-    w.ctx,
-    {
-      escrowId: 'escrow-1',
-      tokenId: TOKEN,
-      amt: 300n,
-      arbiterKey: arbiter.toPublicKey().toString(),
-      deadline: new Date(Date.now() + 86_400_000),
-      posterAddress: PrivateKey.fromRandom().toAddress(),
-    },
-    true,
-  );
+  const arbiter = await arbiterFor('escrow-1');
+  const r = await fundEscrow(w.ctx, escrowArgs({ arbiter: arbiter.key, owners: { arbiter: arbiter.identity } }), true);
   expect(r.funding.fundTx.outputs[r.funding.vout].lockingScript.toHex()).toBe(escrowScript(r.escrow).toHex());
-  const der = ECDSA.sign(new BigNumber(escrowSighash(escrowTx(r.refund), 0)), arbiter, true).toDER() as number[];
-  const both = addEscrowSignature(r.refund, arbiter.toPublicKey().toString(), Utils.toHex(toChecksig(der)));
+  const { signature } = await arbiter.wallet.createSignature({
+    hashToDirectlySign: escrowSighash(escrowTx(r.refund), 0),
+    protocolID: ESCROW_PROTOCOL,
+    keyID: escrowKeyId('escrow-1'),
+    counterparty: 'self',
+  });
+  const both = addEscrowSignature(r.refund, arbiter.key.pubkey, Utils.toHex(toChecksig(signature)));
   expect(finalizeSettlement(both).txid).toMatch(/^[0-9a-f]{64}$/);
+});
+
+test("no reward is locked with a key whose owner isn't shown to be the arbiter or the person named", async () => {
+  const good = await arbiterFor('escrow-1');
+  const other = await arbiterFor('escrow-1');
+  const wrongRole = await arbiterFor('escrow-1', 'deliverer');
+  const elsewhere = await arbiterFor('escrow-2');
+  const owners = { arbiter: good.identity };
+  for (const a of [
+    { arbiter: { ...good.key, signature: undefined }, owners },
+    { arbiter: { ...good.key, pubkey: other.key.pubkey }, owners },
+    { arbiter: other.key, owners },
+    { arbiter: { ...wrongRole.key, role: 'arbiter' as const }, owners: { arbiter: wrongRole.identity } },
+    { arbiter: elsewhere.key, owners: { arbiter: elsewhere.identity } },
+    { arbiter: good.key, deliverer: wrongRole.key, owners: { ...owners, deliverer: good.identity } },
+    { arbiter: good.key, deliverer: wrongRole.key, owners },
+  ]) {
+    const w = await holder();
+    await expect(fundEscrow(w.ctx, escrowArgs(a), true)).rejects.toThrow('is theirs, so nothing was locked');
+    expect(w.sent).toHaveLength(0);
+  }
+});
+
+test('an entry is paid only at the address this wallet looked up for the person who made it', async () => {
+  const w = await holder();
+  const arbiter = await arbiterFor('escrow-1');
+  const r = await fundEscrow(w.ctx, escrowArgs({ arbiter: arbiter.key, owners: { arbiter: arbiter.identity } }), true);
+  const row = {
+    id: 'escrow-1',
+    token_id: TOKEN,
+    amount: '300',
+    pubkeys: r.escrow.keys,
+    fund_raw_tx: r.funding.fundTx.toHex(),
+    vout: r.funding.vout,
+    reserve_vout: r.funding.reserveVout,
+  };
+  const [theirs, swapped] = [PrivateKey.fromRandom().toAddress(), PrivateKey.fromRandom().toAddress()];
+  const entry = (payout_address: string) => ({ id: 'e1', payout_address, content_sha256: null });
+  await expect(acceptRelease(w.ctx, row, entry(swapped), theirs)).rejects.toThrow(NOT_THEIR_ADDRESS);
+  await expect(acceptRelease(w.ctx, row, entry(swapped), '')).rejects.toThrow(NOT_THEIR_ADDRESS);
+  const notMine = { ...row, pubkeys: [{ role: 'poster' as const, pubkey: arbiter.key.pubkey }, r.escrow.keys[1]] };
+  await expect(acceptRelease(w.ctx, notMine, entry(theirs), theirs)).rejects.toThrow("isn't the one you locked");
+  expect(await acceptRelease(w.ctx, row, entry(theirs), theirs)).toMatchObject({ action: 'accept', entryId: 'e1' });
 });
 
 describe('Sell listings', () => {

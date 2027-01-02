@@ -253,6 +253,8 @@ export type ReleaseDeps = {
   listQueued: () => Promise<QueuedSend[]>;
   /** True when the network has (or may have) this txid. Must fail closed: an error counts as known. */
   knownOnChain: (txid: string) => Promise<boolean>;
+  /** Another device's payment that can never be in a block (services/neverGoes.ts), though a source keeps a record of it. */
+  neverGoes?: (txid: string) => Promise<boolean>;
   /** Stop retrying and release the inputs: request -> 'invalid', action -> 'failed'. */
   cancel: (s: QueuedSend, by?: CancelledBy) => Promise<void | { later: boolean }>;
   /**
@@ -296,6 +298,7 @@ export async function releaseStuckSends(deps: ReleaseDeps): Promise<ReleaseRepor
       } catch {
         known = true;
       }
+      if (known && s.reqStatus === 'nosend') known = !(await deps.neverGoes?.(s.txid).catch(() => false));
       if (known) {
         report.kept.push(s.txid);
         continue;

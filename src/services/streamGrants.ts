@@ -362,6 +362,8 @@ export interface StreamPass {
   label: string;
   /** The most the manager may report as net spend for this call. */
   maxSats: number;
+  /** The outputs this call asked for (spendRecipients.ts outputsHash): a payment of any other call isn't covered. */
+  pays: string;
   /** What the manager actually asked for (the exact net spend, fee included). */
   charged?: number;
 }
@@ -381,11 +383,15 @@ export const passCovers = (
     usageType?: string;
     requestID?: string;
     spending?: { satoshis?: number };
+    /** The outputs of the action that raised this request, when that is certain (spendRecipients.ts recipientsForSheet). */
+    pays?: string;
   },
 ): boolean => {
   if (!pass || !req.originator || req.originator !== pass.originator) return false;
   if (req.type === 'spending') {
     const s = req.spending?.satoshis;
+    // One payment, this call's own: anything else the site asks for meanwhile gets its sheet.
+    if (pass.charged !== undefined || !req.pays || req.pays !== pass.pays) return false;
     return typeof s === 'number' && s >= 0 && s <= pass.maxSats;
   }
   if (req.type === 'protocol') {

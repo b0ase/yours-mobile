@@ -53,12 +53,34 @@ const BINDING_SET = new Set([
   // A value that isn't a host (a DID, a public key) binds nothing, so only a different site's name refuses.
   'iss',
   'issuer',
+  // The same words with "name" or "id" after them, and lists of them.
+  'site_name',
+  'site_id',
+  'server_name',
+  'service_name',
+  'domains',
+  'hosts',
+  'hostnames',
+  'sites',
+  'websites',
+  'domain_names',
+  'server',
+  'server_id',
+  'service',
+  'service_id',
+  'app',
+  'app_id',
+  'origins',
+  'audiences',
+  'redirect_uris',
+  'redirect_urls',
+  'callback_urls',
 ]);
 // b-Aware 29 Oct 2026 (squ11z1): camelCase and kebab-case keys (redirectUrl, callbackUrl, returnTo, rpId,
 // relyingParty, redirect-uri) were never seen. Every key is normalised to snake_case first; a key in the list, or
 // ending in a site-ish word (login_url, app_origin, expected_domain, post_login_redirect), binds.
 const BINDING_SUFFIX =
-  /(?:^|_)(?:url|uri|origin|domain|host|hostname|audience|redirect|callback|return_to|realm|rp_id|relying_party)$/;
+  /(?:^|_)(?:url|uri|origin|domain|domain_name|host|host_name|hostname|audience|redirect|callback|return_to|realm|rp_id|relying_party|domains|origins)$/;
 
 /** camelCase / PascalCase / kebab-case / snake_case key to one snake_case form. */
 export const normaliseKey = (key: string) =>
@@ -311,12 +333,50 @@ const jsonUnescape = (v: string) =>
  * most one key, and values are read a bounded length. Same shape as the old `["']?(key)["']?\s*[:=]\s*["']?(value)`
  * regex, which backtracked quadratically on long words.
  */
+/**
+ * A binding field whose value is a list or an object ("aud": ["good.com"], "rp": {"id": "good.com"}): every string in it
+ * that is a whole host or URL counts, but not its keys; in bytes that aren't text, only quoted ones. Returns where it ends and how many strings it read.
+ */
+const nestedHosts = (s: string, from: number, lenient: boolean, out: Set<string>): { end: number; read: number } => {
+  let read = 0;
+  let depth = 0;
+  let j = from;
+  const add = (v: string) => {
+    read++;
+    const h = authorityHost(v, 0, lenient) ?? bareHost(v, lenient);
+    if (h && LENIENT_TLD.test(h)) out.add(h);
+  };
+  while (j < s.length) {
+    const c = s.charCodeAt(j);
+    if (c === 91 || c === 123) depth++;
+    else if (c === 93 || c === 125) {
+      if (--depth <= 0) return { end: j + 1, read };
+    } else if (isQuote(c)) {
+      const v = quoted(s, j + 1, c);
+      j += v.length + 2;
+      let k = j;
+      while (k < s.length && isSpace(s.charCodeAt(k))) k++;
+      if (s.charCodeAt(k) !== 58) add(jsonUnescape(v.slice(0, MAX_VALUE)));
+      continue;
+    } else if (!isStop(c)) {
+      const at = j;
+      while (j < s.length && !isStop(s.charCodeAt(j)) && s.charCodeAt(j) !== 91 && s.charCodeAt(j) !== 123) j++;
+      if (!lenient) add(s.slice(at, Math.min(j, at + MAX_VALUE)));
+      continue;
+    }
+    j++;
+  }
+  return { end: j, read };
+};
+const isListSep = (c: number) => c === 44 || c === 59 || c === 124; // , ; |
+
 /** Returns how many binding fields it read (each costs the scan budget extra: BINDING_COST). */
 const fieldHosts = (s: string, lenient: boolean, out: Set<string>): number => {
   const n = s.length;
   let bindings = 0;
   let lineIdx: AuthorityIndex | undefined;
   let formIdx: AuthorityIndex | undefined;
+  let nestedTo = 0; // read by nestedHosts up to here, so a list in a list is read once
   let i = 0;
   while (i < n) {
     const c = s.charCodeAt(i);
@@ -352,6 +412,15 @@ const fieldHosts = (s: string, lenient: boolean, out: Set<string>): number => {
       continue;
     }
     bindings++;
+    if (!q && !xml && (s.charCodeAt(j) === 91 || s.charCodeAt(j) === 123)) {
+      if (j >= nestedTo) {
+        const { end, read } = nestedHosts(s, j, lenient, out);
+        nestedTo = end;
+        bindings += read;
+      }
+      i = j; // fields inside an object are read as fields too
+      continue;
+    }
     while (j < n && !isStop(s.charCodeAt(j))) j++;
     // A quoted URL is one string (JSON, a quoted attribute): its host is what a URL parser reads, nothing else, so
     // "https://evil.com&@good.com" names only good.com. Unquoted, the value may also have been split at & or ; by a
@@ -383,6 +452,19 @@ const fieldHosts = (s: string, lenient: boolean, out: Set<string>): number => {
       }
     }
     for (const h of found) if (h) out.add(h);
+    // More hosts after a comma, a semicolon or a bar are the same field ("domains: a.com, b.com").
+    for (let named = !lenient && found.some(Boolean); named && j < n && isListSep(s.charCodeAt(j)); ) {
+      let e = j + 1;
+      while (e < n && s.charCodeAt(e) === 32) e++;
+      const at = e;
+      while (e < n && !isStop(s.charCodeAt(e))) e++;
+      const h = bareHost(s.slice(at, Math.min(e, at + MAX_VALUE)), lenient);
+      named = !!h && LENIENT_TLD.test(h);
+      if (!named) break;
+      out.add(h!);
+      bindings++;
+      j = e;
+    }
     // Carry on after the value as first read (a global regex would), so a long value is read once.
     i = Math.max(j, i);
   }

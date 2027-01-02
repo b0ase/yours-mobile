@@ -1,8 +1,10 @@
+import { useAboutToPay } from '../hooks/useAboutToPay';
 import validate from 'bitcoin-address-validation';
 import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useServiceContext } from '../hooks/useServiceContext';
 import { useSnackbar } from '../hooks/useSnackbar';
+import { useApprovedPayments } from '../hooks/useApprovedPayments';
 import { useTheme } from '../hooks/useTheme';
 import { showAmount, normalize, truncate } from '../utils/format';
 import { sleep } from '../utils/sleep';
@@ -106,7 +108,9 @@ const newRecipient = (): Bsv21Recipient => ({
 });
 
 export const SendBsv21View = ({ token, onBack, prefill }: SendBsv21ViewProps) => {
-  const { apiContext } = useServiceContext();
+  useAboutToPay();
+  const { apiContext: wallet } = useServiceContext();
+  const { apiContext, once } = useApprovedPayments(wallet);
   const { theme } = useTheme();
   const { addSnackbar } = useSnackbar();
   const getTokenName = (b: { sym?: string }): string => b.sym || 'Null';
@@ -114,11 +118,12 @@ export const SendBsv21View = ({ token, onBack, prefill }: SendBsv21ViewProps) =>
     prefill ? { ...newRecipient(), address: prefill.address, amountInput: prefill.amountInput } : newRecipient(),
   ]);
   const [isProcessing, setIsProcessing] = useState(false);
+  /** Getting a send ready, sending it, and everything the indexer prompt can pay or send: one at a time. */
   const [sendConfirmation, setSendConfirmation] = useState<{
     icon?: string;
     lineItems: SendLineItem[];
     total: string;
-    onConfirm: () => void;
+    onConfirm: () => Promise<void>;
   } | null>(null);
   const [successTxId, setSuccessTxId] = useState('');
   const [overlayStatus, setOverlayStatus] = useState<OverlayStatus | null>(null);
@@ -808,7 +813,7 @@ export const SendBsv21View = ({ token, onBack, prefill }: SendBsv21ViewProps) =>
           )}
 
           {/* Send form */}
-          <form id="bsv21-send-form" noValidate onSubmit={(e) => handleSendBSV21(e)} className="flex flex-col w-full px-4 gap-3">
+          <form id="bsv21-send-form" noValidate onSubmit={(e) => (e.preventDefault(), void once(() => handleSendBSV21(e)))} className="flex flex-col w-full px-4 gap-3">
             {composing && (<>
             {/* Recipient cards */}
             <AnimatePresence>
@@ -1048,7 +1053,7 @@ export const SendBsv21View = ({ token, onBack, prefill }: SendBsv21ViewProps) =>
         lineItems={sendConfirmation?.lineItems ?? []}
         total={sendConfirmation?.total}
         isProcessing={isProcessing}
-        onConfirm={() => sendConfirmation?.onConfirm()}
+        onConfirm={(id) => void once(() => sendConfirmation?.onConfirm(), id)}
         onCancel={() => setSendConfirmation(null)}
       />
       {HOLDER_DROP_ENABLED && HolderDropSheet && dropping && token.info.id && (
@@ -1076,11 +1081,13 @@ export const SendBsv21View = ({ token, onBack, prefill }: SendBsv21ViewProps) =>
         fundingCovers={overlayPrompt?.fundingCovers}
         fundingError={overlayPrompt?.fundingError}
         processingMessage={overlayProcessing}
-        onFund={(sats) => void handleFundOverlay(sats)}
+        onFund={(sats) => void once(() => handleFundOverlay(sats))}
         onRetryFunding={() => void handleRetryFunding()}
-        onFixAndSend={() => void (overlayPrompt?.issue === 'unseen' ? handleFixUnseenAndSend() : handleFixAndSend())}
+        onFixAndSend={() =>
+          void once(() => (overlayPrompt?.issue === 'unseen' ? handleFixUnseenAndSend() : handleFixAndSend()))
+        }
         unseenOutpoints={overlayPrompt?.issue === 'unseen' ? unseenOutpoints : undefined}
-        onRetry={() => void handleRetrySend()}
+        onRetry={() => void once(() => handleRetrySend())}
         onSendUnverified={() => setConfirmUnverified(true)}
         onCancel={() => setOverlayPrompt(null)}
       />
@@ -1091,7 +1098,7 @@ export const SendBsv21View = ({ token, onBack, prefill }: SendBsv21ViewProps) =>
         onCancel={() => setConfirmUnverified(false)}
         onConfirm={() => {
           setConfirmUnverified(false);
-          void handleSendUnverified();
+          void once(() => handleSendUnverified());
         }}
       />
     </Show>

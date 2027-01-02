@@ -4,6 +4,7 @@
  * (docs/BCORP-PLACEMENT.md). Never in a store build: the route is lazy and dropped there (PLACEMENT_ENABLED).
  * Tranche size, price and the BSV rate are typed in by the director; nothing here is a cap-table number.
  */
+import { usePayments } from '../../hooks/usePayments';
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Lock, ShieldCheck } from 'lucide-react';
@@ -196,6 +197,7 @@ const OfferCard = ({
   onDone: () => void;
 }) => {
   const { apiContext } = useServiceContext();
+  const payOnce = usePayments(apiContext);
   const { addSnackbar } = useSnackbar();
   const [busy, setBusy] = useState(false);
   const [minuteNo, setMinuteNo] = useState('');
@@ -230,58 +232,59 @@ const OfferCard = ({
   const checks = paying ? payChecks(window.localStorage, me.company, offer, marketPence) : [];
   const checksKey = payChecksKey(me.company, checks);
   const seenKey = investorKeySeen(window.localStorage, offer.id);
-  const run = async () => {
-    setBusy(true);
-    try {
-      if (step === 'Accept') await api.accept(offer.id, await shareLockKey(apiContext, offer.id));
-      else if (step === 'Pay') {
-        await payAndClaim({
-          ctx: apiContext,
-          api,
-          company: me.company,
-          offer,
-          excessChoice,
-          store: window.localStorage,
-          marketPence,
-          agreed,
-        });
-      } else if (step === 'Approve allotment') {
-        const no = Number(minuteNo);
-        if (!Number.isInteger(no) || no < 1) throw new Error('Enter the next board minute number');
-        await api.approve(offer.id, await shareLockKey(apiContext, offer.id), no);
-        rememberInvestorKey(window.localStorage, offer);
-      } else if (step === 'Refund excess') {
-        const txid = window.prompt('Refund transaction id (two treasury keys signed it)')?.trim();
-        if (!txid) return;
-        await api.refundExcess(offer.id, txid);
-      } else if (step === 'Issue share token') {
-        const cert: ShareCertificate = {
-          p: '403',
-          op: 'allot',
-          ticker: me.company.ticker,
-          company: me.company.name,
-          shareClass: 'Ordinary',
-          shares: offer.shares,
-          holder: offer.investorHandle,
-          offerId: offer.id,
-          allottedAt: (offer.events.find((e) => e.kind === 'approved')?.at ?? new Date().toISOString()).slice(0, 10),
-          register: `bit-sign register of members · ${me.company.ticker}`,
-        };
-        const t = await issueShareToken(apiContext, offer, cert, investorKeyTicked ?? seenKey);
-        await api.token(offer.id, t.outpoint, t.lockingScriptHex);
-      } else if (step === 'Withdraw') await api.decline(offer.id, 'Withdrawn by the director');
-      else if (step === 'Record refund') {
-        const txid = window.prompt('Refund transaction id (signed by the treasury directors)')?.trim();
-        if (!txid) return;
-        await api.refund(offer.id, txid);
+  const run = () =>
+    payOnce('step', async (apiContext) => {
+      setBusy(true);
+      try {
+        if (step === 'Accept') await api.accept(offer.id, await shareLockKey(apiContext, offer.id));
+        else if (step === 'Pay') {
+          await payAndClaim({
+            ctx: apiContext,
+            api,
+            company: me.company,
+            offer,
+            excessChoice,
+            store: window.localStorage,
+            marketPence,
+            agreed,
+          });
+        } else if (step === 'Approve allotment') {
+          const no = Number(minuteNo);
+          if (!Number.isInteger(no) || no < 1) throw new Error('Enter the next board minute number');
+          await api.approve(offer.id, await shareLockKey(apiContext, offer.id), no);
+          rememberInvestorKey(window.localStorage, offer);
+        } else if (step === 'Refund excess') {
+          const txid = window.prompt('Refund transaction id (two treasury keys signed it)')?.trim();
+          if (!txid) return;
+          await api.refundExcess(offer.id, txid);
+        } else if (step === 'Issue share token') {
+          const cert: ShareCertificate = {
+            p: '403',
+            op: 'allot',
+            ticker: me.company.ticker,
+            company: me.company.name,
+            shareClass: 'Ordinary',
+            shares: offer.shares,
+            holder: offer.investorHandle,
+            offerId: offer.id,
+            allottedAt: (offer.events.find((e) => e.kind === 'approved')?.at ?? new Date().toISOString()).slice(0, 10),
+            register: `bit-sign register of members · ${me.company.ticker}`,
+          };
+          const t = await issueShareToken(apiContext, offer, cert, investorKeyTicked ?? seenKey);
+          await api.token(offer.id, t.outpoint, t.lockingScriptHex);
+        } else if (step === 'Withdraw') await api.decline(offer.id, 'Withdrawn by the director');
+        else if (step === 'Record refund') {
+          const txid = window.prompt('Refund transaction id (signed by the treasury directors)')?.trim();
+          if (!txid) return;
+          await api.refund(offer.id, txid);
+        }
+        onDone();
+      } catch (e) {
+        addSnackbar(e instanceof Error ? e.message : 'Failed', 'error');
+      } finally {
+        setBusy(false);
       }
-      onDone();
-    } catch (e) {
-      addSnackbar(e instanceof Error ? e.message : 'Failed', 'error');
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   let preview = '';
   if (step === 'Approve allotment' && Number(minuteNo) >= 1 && me.company.nominalNanoPounds) {
     try {

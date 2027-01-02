@@ -8,6 +8,8 @@ import { APP_NAME } from '../storeBuild';
 export const AGENT_KEY_FORMAT = 'bwalletx.agentkey/1';
 export const KEYFILE_ITER = 310_000;
 export const MIN_PASSPHRASE = 10;
+const MIN_ITER = 100_000;
+const MAX_ITER = 10_000_000;
 
 export type AgentKeySecrets = { payPk: string; ordPk: string; identityPk: string };
 export type AgentKeyFile = {
@@ -56,7 +58,10 @@ export const encryptAgentKeyFile = async (
 
 export const decryptAgentKeyFile = async (file: AgentKeyFile, passphrase: string): Promise<AgentKeySecrets> => {
   if (file.format !== AGENT_KEY_FORMAT) throw new Error(`Not a ${APP_NAME} agent key file`);
-  const key = await aesKey(passphrase, unb64(file.enc.salt), file.enc.iter);
+  // As the command-line wallet reads it: a count from an edited file could make guessing cheap, or never finish.
+  const { iter } = file.enc;
+  if (!Number.isInteger(iter) || iter < MIN_ITER || iter > MAX_ITER) throw new Error('Not a key file this wallet made');
+  const key = await aesKey(passphrase, unb64(file.enc.salt), iter);
   try {
     const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(file.enc.iv) }, key, unb64(file.enc.data));
     return JSON.parse(new TextDecoder().decode(plain)) as AgentKeySecrets;

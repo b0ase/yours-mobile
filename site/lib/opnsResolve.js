@@ -7,10 +7,10 @@
 //     The lock key and the field signature must both derive from that identity key (protocol
 //     [0,'onesat'], keyID `opns:<spent txid>_<vout>`, counterparty anyone), and profile.domain must be
 //     one of ours: the name's owner chose this ecosystem.
-//   - Legacy MAP binding: `opns.idKey` set in a MAP of that same transaction.
+//   - Legacy MAP binding: `opns.idKey` set in a MAP of that same transaction, by whoever holds the name (linkedByHolder).
 // Claimed bWallet aliases always win; this is only consulted when no alias matches (lib/paymail.js).
 'use strict';
-const { PrivateKey, ProtoWallet, PublicKey, PushDrop, Script, Transaction, Utils } = require('@bsv/sdk');
+const { Hash, PrivateKey, ProtoWallet, PublicKey, PushDrop, Script, Transaction, Utils } = require('@bsv/sdk');
 
 const { makeNameTokenHolder, wocChain } = require('./nameTokenHolder');
 
@@ -131,6 +131,24 @@ async function readPushDrop(tx, vout) {
   return null;
 }
 
+const P2PKH = /^76a914([0-9a-f]{40})88ac$/;
+const hash160Hex = (pub) => Utils.toHex(Hash.hash160(pub));
+/**
+ * An unsigned link says whose key a name goes to, but not who says so: whoever made the transaction wrote it, and a name
+ * is handed on by the person who had it before. It counts only when it is the holder's own word: the name is locked to
+ * the very key the link names, or the holder moved it to themselves (the same key unlocked a coin of this transaction).
+ */
+function linkedByHolder(tx, vout, idKey) {
+  const lock = P2PKH.exec(tx.outputs[vout].lockingScript.toHex());
+  if (!lock) return false;
+  if (hash160Hex(Utils.toArray(idKey, 'hex')) === lock[1]) return true;
+  return tx.inputs.some((i) => {
+    const pushes = i.unlockingScript ? i.unlockingScript.chunks : [];
+    const key = pushes.length === 2 ? pushes[1].data : null;
+    return !!key && (key.length === 33 || key.length === 65) && hash160Hex(key) === lock[1];
+  });
+}
+
 /** `opns.idKey` from a MAP SET anywhere in the transaction (legacy binding), or null. */
 function readMapIdKey(tx) {
   for (const out of tx.outputs) {
@@ -223,7 +241,8 @@ function makeOpnsResolver({
       return { name, identityKey: pd.identityKey, displayName: pd.profile.name || name, via: 'opns-pushdrop' };
     }
     const idKey = readMapIdKey(tx);
-    if (idKey) return { name, identityKey: idKey, displayName: name, via: 'opns-map' };
+    if (idKey && linkedByHolder(tx, vout, idKey))
+      return { name, identityKey: idKey, displayName: name, via: 'opns-map' };
     return null;
   };
   return async function resolve(name, ourDomains) {

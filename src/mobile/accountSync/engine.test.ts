@@ -18,6 +18,7 @@ import { getPot, listSubs, makePot, saveSub } from '../pots/pots';
 import { addSyncedAccount } from './accounts';
 import { emptyBundle, packKeys, type Bundle } from './bundle';
 import {
+  accountsInCopy,
   AUTO_EVERY_MS,
   autoSync,
   bringBack,
@@ -25,12 +26,14 @@ import {
   includeAccount,
   isIncluded,
   syncNow,
+  takeOut,
   turnOff,
   turnOn,
 } from './engine';
 import { SyncError } from './protocol';
 import { openBundle, sealBundle } from './seal';
 import { noteAccountMade } from './state';
+import { allStay, beforeOn, errorText, notOutText, OLDER_DEVICE_NOTE, problemText, takeOutText } from './status';
 import { Device, makeWorld, type World } from './testDevices';
 
 setDefaultTimeout(60_000);
@@ -172,6 +175,170 @@ describe('whose accounts are sent', () => {
     expect(isIncluded(phone.state, friend)).toBe(false);
     await includeAccount(phone.deps, friend);
     expect(Object.keys((await saved()).accounts)).toEqual([friend]);
+  });
+
+  test('accounts made here, agents and pots can be left out, and stay out until they are included', async () => {
+    const mine = await addMade(phone, 'Mine');
+    const theirs = await addMade(phone, 'Theirs');
+    const bot = await phone.create('Their bot');
+    markAgentAccount(bot.identityAddress);
+    const out = [theirs.identityAddress, bot.identityAddress];
+    await turnOn(phone.deps, main.identityAddress, [], out);
+    const inCopy = async () => Object.keys((await saved()).accounts).sort();
+    expect(await inCopy()).toEqual([mine.identityAddress]);
+    // Not by a later sync, by itself, or after turning it off and on again.
+    await syncNow(phone.deps);
+    await turnOff(phone.deps, { deleteSaved: false });
+    await turnOn(phone.deps, main.identityAddress);
+    expect(out.map((id) => isIncluded(phone.state, id))).toEqual([false, false]);
+    expect(await inCopy()).toEqual([mine.identityAddress]);
+    await includeAccount(phone.deps, theirs.identityAddress);
+    expect(await inCopy()).toEqual([mine.identityAddress, theirs.identityAddress].sort());
+  });
+
+  test('one already in the copy can be taken out, and no device sends it back until it is included again', async () => {
+    const mine = await addMade(phone, 'Mine');
+    const theirs = await addMade(phone, 'Theirs');
+    const id = theirs.identityAddress;
+    const inCopy = async () => Object.keys((await saved()).accounts).sort();
+    await turnOn(phone.deps, main.identityAddress);
+    await laptop.use();
+    await turnOn(laptop.deps, main.identityAddress);
+    expect(laptop.ids).toContain(id);
+
+    await phone.use();
+    const blob = phone.local.accounts[id].encryptedKeys;
+    await takeOut(phone.deps, id);
+    expect(await inCopy()).toEqual([mine.identityAddress]);
+    expect(JSON.stringify(await saved())).not.toContain(theirs.mnemonic);
+    // The account itself isn't touched, here or on the other device.
+    expect(phone.local.accounts[id].encryptedKeys).toBe(blob);
+    await laptop.use();
+    await syncNow(laptop.deps);
+    expect(laptop.ids).toContain(id);
+    expect(await laptop.stored(id)).toEqual(theirs);
+    expect(isIncluded(laptop.state, id)).toBe(false);
+    await syncNow(laptop.deps);
+    await phone.use();
+    await syncNow(phone.deps);
+    expect(await inCopy()).toEqual([mine.identityAddress]);
+    // A new device doesn't get it.
+    const tablet = await new Device('tablet', world).use();
+    await tablet.importKeys(main, 'Main');
+    await turnOn(tablet.deps, main.identityAddress);
+    expect(tablet.ids).not.toContain(id);
+
+    // Included again on the laptop: in the copy, and in step everywhere.
+    await laptop.use();
+    await includeAccount(laptop.deps, id);
+    expect(await inCopy()).toEqual([mine.identityAddress, id].sort());
+    expect((await saved()).out).toBeUndefined();
+    await phone.use();
+    await syncNow(phone.deps);
+    expect(isIncluded(phone.state, id)).toBe(true);
+    await phone.rename(id, 'New name');
+    await syncNow(phone.deps);
+    expect((await saved()).accounts[id].meta.name).toBe('New name');
+  });
+
+  test('taking one out while offline, or while another device saves: done by the next save that gets through', async () => {
+    const id = (await addMade(phone, 'A')).identityAddress;
+    await turnOn(phone.deps, main.identityAddress);
+    world.net.before = () => Promise.reject(new Error('no network'));
+    expect(await code(takeOut(phone.deps, id))).toBe('offline');
+    expect(phone.state.takeOut).toEqual({ [id]: true });
+    const other = getKeys();
+    let raced = false;
+    world.net.before = async (op) => {
+      if (op !== 'put' || raced) return;
+      raced = true;
+      const now = await saved();
+      await plant({ v: 1, accounts: { ...now.accounts, [other.identityAddress]: entryOf(other, 'Other') } });
+    };
+    await syncNow(phone.deps);
+    expect(Object.keys((await saved()).accounts)).toEqual([other.identityAddress]);
+    expect(phone.state.takeOut).toEqual({});
+    expect(phone.ids).toContain(id);
+  });
+
+  test('turned on over a copy that is there already: what is in it is asked about, and the unticked really go', async () => {
+    const mine = await addMade(phone, 'Mine');
+    const theirs = await addMade(phone, 'Theirs');
+    await turnOn(phone.deps, main.identityAddress);
+    await turnOff(phone.deps, { deleteSaved: false });
+    const calls = world.net.ops.length;
+    const inIt = await accountsInCopy(phone.deps, main.identityAddress);
+    expect(inIt).toEqual([
+      { id: mine.identityAddress, name: 'Mine' },
+      { id: theirs.identityAddress, name: 'Theirs' },
+    ]);
+    expect(world.net.ops.slice(calls)).toEqual(['get']);
+
+    await turnOn(phone.deps, main.identityAddress, [], [theirs.identityAddress]);
+    expect(Object.keys((await saved()).accounts)).toEqual([mine.identityAddress]);
+    expect(phone.state.takeOut).toEqual({});
+    await laptop.use();
+    await turnOn(laptop.deps, main.identityAddress);
+    expect(laptop.ids.sort()).toEqual([main.identityAddress, mine.identityAddress].sort());
+
+    // One only another device has: unticked on the laptop, it never comes here and leaves the copy.
+    const other = await addMade(laptop, 'Other');
+    await syncNow(laptop.deps);
+    await phone.use();
+    await turnOff(phone.deps, { deleteSaved: false });
+    expect((await accountsInCopy(phone.deps, main.identityAddress)).map((a) => a.name)).toContain('Other');
+    await turnOn(phone.deps, main.identityAddress, [], [other.identityAddress]);
+    expect(phone.ids).not.toContain(other.identityAddress);
+    expect(Object.keys((await saved()).accounts)).not.toContain(other.identityAddress);
+  });
+
+  test('one that couldn’t be taken out is not called left out: it says so until the save gets through', async () => {
+    const id = (await addMade(phone, 'A')).identityAddress;
+    await turnOn(phone.deps, main.identityAddress);
+    await turnOff(phone.deps, { deleteSaved: false });
+    world.net.before = (op) => (op === 'put' ? Promise.reject(new Error('no network')) : undefined);
+    expect(await code(turnOn(phone.deps, main.identityAddress, [], [id]))).toBe('offline');
+    expect(phone.state.takeOut).toEqual({ [id]: true });
+    expect(notOutText(1)).toContain('still in your saved copy');
+    world.net.before = null;
+    await syncNow(phone.deps);
+    expect(phone.state.takeOut).toEqual({});
+    expect((await saved()).accounts).toEqual({});
+    const src = await Bun.file(new URL('./AccountSync.tsx', import.meta.url)).text();
+    expect(src).toContain('notOutText(notOutYet.length)');
+    expect(src).toContain("if (state.takeOut?.[id]) return 'Still in the copy'");
+    expect(src).toContain('void act(askOrStart)');
+  });
+
+  test('what the copy holds stays unless it is unticked there: two taps on the main button take nothing out', async () => {
+    const inIt = [{ id: 'here-but-left-out' }, { id: 'elsewhere' }];
+    expect(allStay(inIt)).toEqual(['here-but-left-out', 'elsewhere']);
+    const src = await Bun.file(new URL('./AccountSync.tsx', import.meta.url)).text();
+    expect(src).toContain('setFound({ accounts: inIt, keep: allStay(inIt) })');
+    expect(src).toContain('{OLDER_DEVICE_NOTE}');
+    expect(takeOutText('x')).toContain(OLDER_DEVICE_NOTE);
+  });
+  test('turning it on offline says it is not on and needs a connection', () => {
+    const said = errorText(beforeOn(new SyncError('offline')));
+    expect(said).toContain("isn't on yet. Turning it on needs a connection");
+    expect(errorText(beforeOn(new SyncError('usb')))).toBe(problemText('usb'));
+  });
+
+  test('the main account is never taken out, and the screen asks first', async () => {
+    await turnOn(phone.deps, main.identityAddress);
+    await takeOut(phone.deps, main.identityAddress);
+    expect(phone.state.leftOut).toEqual({});
+    const src = await Bun.file(new URL('./AccountSync.tsx', import.meta.url)).text();
+    expect(src.indexOf('takeOutText(r.name)')).toBeGreaterThan(0);
+    expect(src.indexOf('takeOutText(r.name)')).toBeLessThan(src.indexOf('await takeOut('));
+  });
+
+  test('the screen lets every account be unticked', async () => {
+    const src = await Bun.file(new URL('./AccountSync.tsx', import.meta.url)).text();
+    const off = src.slice(src.indexOf('const offView'), src.indexOf('const synced'));
+    expect(off).toContain('others.map((r) => (');
+    expect(src).toContain('.filter((id) => !keep(id))');
+    expect(off).not.toContain('undefined');
   });
 
   test("the main account's own keys and the device's secrets are never in the copy", async () => {
@@ -857,6 +1024,25 @@ describe('turning it off', () => {
     expect(laptop.ids).toContain(a.identityAddress);
     expect(await turnOn(laptop.deps, main.identityAddress)).toEqual({ on: true, added: 0 });
     expect(Object.keys((await saved()).accounts)).toEqual([a.identityAddress]);
+  });
+
+  test('a device whose first sync never got through does not put a deleted copy back', async () => {
+    await addMade(phone, 'A');
+    await turnOn(phone.deps, main.identityAddress);
+    await laptop.use();
+    await addMade(laptop, 'B');
+    world.net.before = () => Promise.reject(new Error('no network'));
+    expect(await code(turnOn(laptop.deps, main.identityAddress))).toBe('offline');
+    world.net.before = null;
+    await phone.use();
+    await turnOff(phone.deps, { deleteSaved: true });
+    await laptop.use();
+    expect(await syncNow(laptop.deps)).toEqual({ on: false, added: 0 });
+    expect(laptop.state).toMatchObject({ on: false, offBecause: 'deleted' });
+    expect(world.table.rows.get(pub())!.bundle).toBeNull();
+    // Asking for it again starts a new copy.
+    expect((await turnOn(laptop.deps, main.identityAddress)).on).toBe(true);
+    expect(world.table.rows.get(pub())!.bundle).not.toBeNull();
   });
 
   test("off here only: the copy stays, and can be deleted later; a failed delete doesn't say it worked", async () => {

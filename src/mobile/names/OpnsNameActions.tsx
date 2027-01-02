@@ -32,6 +32,7 @@ import {
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { useTheme } from '../../hooks/useTheme';
 import { SendConfirmation } from '../../components/SendConfirmation';
+import { useApprovedPayments } from '../../hooks/useApprovedPayments';
 import { moneyNow } from '../money/money';
 import { APP_NAME, MARKET_ENABLED, TOKENBLASTER_ENABLED } from '../storeBuild';
 import { OpenTokenRoomButton } from '../chat/OpenTokenRoomButton';
@@ -128,7 +129,8 @@ export const OpnsNameActions = ({
   const sellOn = MARKET_ENABLED && marketOk;
   const navigate = useNavigate();
   const { theme } = useTheme();
-  const { apiContext, chromeStorageService } = useServiceContext();
+  const { apiContext: wallet, chromeStorageService } = useServiceContext();
+  const { apiContext, once } = useApprovedPayments(wallet);
   const account = chromeStorageService.getCurrentAccountObject().account;
   const identityAddress = account?.addresses?.identityAddress ?? '';
   const [owned, setOwned] = useState<OwnedName | null | undefined>(undefined);
@@ -170,8 +172,8 @@ export const OpnsNameActions = ({
   const canAdopt = owned === null && held && !!outpoint;
 
   const bind = async () => {
-    if (!owned) return;
     setConfirmBind(false);
+    if (!owned) return;
     setBusy(true);
     setMsg('');
     try {
@@ -476,7 +478,7 @@ export const OpnsNameActions = ({
         lineItems={[{ address: `Link ${name} → your identity key`, amount: '1 sat (kept)' }]}
         total={`~${moneyNow(BIND_FEE_SATS)} network fee`}
         isProcessing={busy}
-        onConfirm={() => void bind()}
+        onConfirm={(id) => void once(bind, id)}
         onCancel={() => setConfirmBind(false)}
       />
     </section>

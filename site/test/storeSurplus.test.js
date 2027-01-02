@@ -297,6 +297,20 @@ describe('gap 1: a refused payment that pays the quote is recorded (store_surplu
     expect(surplus.rows.get(b.id('hex')).reason).toBe('payment_pending');
   });
 
+  test('a signed payment the network doesn’t have is noted as that, so nobody refunds money that never came', async () => {
+    SIGN_AT.t = NOW;
+    const net = netModel({ arc: 'ANNOUNCED_TO_NETWORK', status: 'out' });
+    const { d, surplus } = deps(net, memStore());
+    const h = tb.makeThemeBuyHandlers(d);
+    const u = user();
+    const q = await buyQuote(h, u);
+    expect((await h.claim(await withTx(u, q, payTx(q))))[0]).toBe(202);
+    net.status = 'missing';
+    const b = payTx(q, { n: 1 });
+    expect((await h.claim(await withTx(u, q, b)))[0]).toBe(409);
+    expect(surplus.rows.get(b.id('hex')).reason).toMatch(/^payment_pending \(not on the network when noted/);
+  });
+
   test('the txid is held by another record (table or ledger): 409 tx_used, recorded', async () => {
     SIGN_AT.t = NOW;
     const net = netModel();

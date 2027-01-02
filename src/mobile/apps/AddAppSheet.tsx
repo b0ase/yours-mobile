@@ -31,8 +31,7 @@ export const AddAppSheet = ({ store, onClose }: { store: ReturnType<typeof useUs
       </div>
       <div className="flex flex-col gap-3 px-4 pb-10 overflow-y-auto">
         <p className="text-sm m-0" style={{ color: '#98A2B3' }}>
-          Add any website as an app. Your apps are saved to this wallet, so restoring it with your 12 words brings them
-          back.
+          Add any website as an app. Your apps are saved on this device.
         </p>
         <form
           className="flex flex-col gap-2"

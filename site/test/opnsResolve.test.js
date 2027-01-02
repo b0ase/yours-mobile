@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { LockingScript, OP, PrivateKey, ProtoWallet, PushDrop, Script, Transaction, Utils } from '@bsv/sdk';
+import { LockingScript, OP, P2PKH, PrivateKey, ProtoWallet, PushDrop, Script, Transaction, Utils } from '@bsv/sdk';
 import opns from '../lib/opnsResolve.js';
 import pm from '../lib/paymail.js';
 
@@ -36,10 +36,15 @@ async function publishTx(priv, { domain = 'bwalletx.com', name, signer = priv, i
 }
 
 /** Legacy: plain output + MAP SET opns.idKey in an OP_RETURN of the same tx. */
-function mapTx(idKey) {
+function mapTx(idKey, { holder, from } = {}) {
   const tx = new Transaction();
-  tx.addInput({ sourceTXID: SPENT_TXID, sourceOutputIndex: 0, unlockingScript: new Script(), sequence: 0xffffffff });
-  tx.addOutput({ lockingScript: new LockingScript([{ op: OP.OP_TRUE }]), satoshis: 1 });
+  const unlock = new Script();
+  if (from) unlock.writeBin(new Array(71).fill(1)).writeBin(from.toPublicKey().encode(true));
+  tx.addInput({ sourceTXID: SPENT_TXID, sourceOutputIndex: 0, unlockingScript: unlock, sequence: 0xffffffff });
+  tx.addOutput({
+    lockingScript: holder ? new P2PKH().lock(holder.toAddress()) : new LockingScript([{ op: OP.OP_TRUE }]),
+    satoshis: 1,
+  });
   const push = (s) => ({ op: utf8(s).length, data: utf8(s) });
   const map = new LockingScript([
     { op: OP.OP_FALSE },
@@ -95,10 +100,24 @@ describe('OpNS resolver', () => {
     }
   });
 
-  test('legacy MAP opns.idKey in the current transaction resolves', async () => {
-    const key = PrivateKey.fromRandom().toPublicKey().toString();
-    const { f } = fakeFetch({ bob: { tx: mapTx(key), current: true } });
-    expect((await makeOpnsResolver({ f })('bob', OURS)).identityKey).toBe(key);
+  test('a legacy unsigned link resolves when the holder of the name made it', async () => {
+    const id = PrivateKey.fromRandom();
+    const coin = PrivateKey.fromRandom();
+    const key = id.toPublicKey().toString();
+    for (const tx of [mapTx(key, { holder: id }), mapTx(key, { holder: coin, from: coin })]) {
+      const { f } = fakeFetch({ bob: { tx, current: true } });
+      expect((await makeOpnsResolver({ f })('bob', OURS)).identityKey).toBe(key);
+    }
+  });
+
+  test('an unsigned link written by somebody else says nothing about the holder', async () => {
+    const before = PrivateKey.fromRandom();
+    const holder = PrivateKey.fromRandom();
+    const key = before.toPublicKey().toString();
+    for (const tx of [mapTx(key, { holder, from: before }), mapTx(key, { holder }), mapTx(key)]) {
+      const { f } = fakeFetch({ bob: { tx, current: true } });
+      expect(await makeOpnsResolver({ f })('bob', OURS)).toBeNull();
+    }
   });
 
   test('caches hits and misses briefly', async () => {

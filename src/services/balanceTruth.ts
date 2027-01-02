@@ -30,6 +30,8 @@
  * Display only: everything here reads; nothing decides what is signed, sent or spent.
  */
 
+import type { SameCoin } from './sameCoin';
+import { changeSearchLine, type ChangeSearch } from './changeSearch';
 import type { PushNews } from './deviceSync';
 import { restoreLines, type RestoreView } from './restoreProgress';
 
@@ -152,6 +154,8 @@ export type BalanceTruth = {
    * The line then says plainly that the backup couldn't be rebuilt (or completed), and when it retries.
    */
   ourBackupFailedRetryAt?: number;
+  /** The search for older change after a restore from the 12 words (services/changeSearch.ts). */
+  changeSearch?: ChangeSearch | null;
 };
 
 /** The one line the balance card shows while an instant restore brings the rest in. */
@@ -291,6 +295,8 @@ export function truthLines(
     // The backup's own total while the wallet moves to this device: display only, never part of the balance.
     lines.push(...restoreLines(t.restore, fmt, o));
   }
+  const change = changeSearchLine(t.changeSearch, now, fmt, o.hideAmounts);
+  if (change) lines.push({ kind: 'progress', text: change });
   const s = syncLine(t, now);
   if (s) lines.push(s);
   const b = backupLine(t);
@@ -356,6 +362,8 @@ export async function heldPayments(
   userId: number,
   now: number,
   countedArriving: Iterable<string> = [],
+  /** Payments here that use one coin (services/sameCoin.ts): a coin the other has isn't held, and the headline leaves the change out. */
+  twice?: Pick<SameCoin, 'change' | 'payments'>,
 ): Promise<HeldPayment[]> {
   const arriving = new Set([...countedArriving].map(outpointKey));
   const txs: TxRow[] = [];
@@ -393,11 +401,13 @@ export async function heldPayments(
     let s = 0;
     for (const i of inputs.get(t.transactionId) ?? []) {
       if (typeof i.transactionId === 'number' && ids.has(i.transactionId)) continue;
-      if (i.txid && typeof i.vout === 'number' && arriving.has(`${i.txid.toLowerCase()}.${i.vout}`)) continue;
+      const op = i.txid && typeof i.vout === 'number' ? `${i.txid.toLowerCase()}.${i.vout}` : '';
+      if (arriving.has(op) || twice?.payments.get(t.transactionId)?.has(op)) continue;
       s += i.satoshis || 0;
     }
     for (const o of outputs.get(t.transactionId) ?? [])
-      if (o.spendable === true && o.change === true) s -= o.satoshis || 0;
+      if (o.spendable === true && o.change === true && !twice?.change.has(`${t.txid?.toLowerCase()}.${o.vout}`))
+        s -= o.satoshis || 0;
     return s;
   };
   const chains = new Map<number, TxRow[]>();

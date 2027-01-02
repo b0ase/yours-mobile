@@ -27,7 +27,7 @@ import {
 } from '../chat/messages';
 import { withoutBlocked } from '../chat/openRooms';
 import { mediaPayload } from '../chat/roomMediaInfo';
-import { isPrivateB, isReactionEvent, replyOf } from '../chat/social';
+import { isPrivateB, isReactionEvent, quoteFor, quoteName } from '../chat/social';
 
 export type NativeRowType = 'day' | 'system' | 'message' | 'card';
 
@@ -115,7 +115,7 @@ export const threadRows = (
     }
     const h = (m.author_handle ?? '').toLowerCase();
     const shade = it.mine ? null : (shades.get(normHandle(h)) ?? shadeFor(h));
-    const reply = replyOf(m);
+    const reply = quoteFor(m, messages);
     const sealed = isSealedMessage(m);
     const isB = normHandle(h) === 'b';
     const status = m.failed ? 'failed' : m.pending ? 'pending' : 'sent';
@@ -134,7 +134,7 @@ export const threadRows = (
       edited: m.edited || undefined,
       badge: isBusinessAgentMessage(m) ? 'AI' : undefined,
       note: isPrivateB(m) ? 'Only you can see this' : undefined,
-      quoteAuthor: reply ? (reply.author ? `$${reply.author}` : '') : undefined,
+      quoteAuthor: reply ? quoteName(reply) : undefined,
       quoteText: reply?.snippet,
       variant: isB && !it.mine ? 'b' : undefined,
       localId: status === 'failed' ? m.localId : undefined,

@@ -6,7 +6,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { markOf, type AwaitOutputs, type FullPassMark, type SyncStateRow } from './fullPass';
-import { MAX_AWAITING, afterPull, noteAwaiting, type IntegrityStore } from './pullIntegrity';
+import { CHECK_LIMIT, MAX_AWAITING, afterPull, noteAwaiting, type IntegrityStore } from './pullIntegrity';
 
 const NOW = 1_794_000_000_000;
 const DAY = 24 * 3_600_000;
@@ -138,5 +138,32 @@ describe('the daily scan for payments with no coins at all (afterPull)', () => {
     expect(mark.awaitOutputs!['2']).toEqual({ at: 5, nextAt: NOW + DAY });
     expect(mark.scanAt).toBe(NOW);
     expect(listings).toBeLessThan(50); // before: once per payment in the map (thousands, each over the whole list)
+  });
+});
+
+describe('another pull asked for at once (more)', () => {
+  /** Pulls as the app does, while one asks for the next; `ask`: what the backup says of one payment. */
+  const rounds = async (payments: number, ask: () => Promise<{ vout: number }[]>) => {
+    const ids = Object.fromEntries(Array.from({ length: payments }, (_, i) => [String(i + 1), i + 1]));
+    const s = storeWith({ awaitOutputs: entries(payments), scanAt: NOW }, ids, [1]);
+    const store = { ...s.store, findTransactions: async () => [{ transactionId: 1 }] } as unknown as IntegrityStore;
+    let asked = 0;
+    let n = 1;
+    const one = () =>
+      afterPull({
+        manager: { runAsSync: (fn) => fn(undefined) },
+        ...{ store, identityKey: 'me', readerSik: 'backup', now: NOW, budgetMs: 300, log: () => undefined },
+        backupOutputs: () => (asked++, ask()) as never,
+      });
+    while ((await one()).more && n < 1_000) n++;
+    return { n, asked, left: Object.keys(markOf(await s.read()).awaitOutputs ?? {}).length };
+  };
+  test('a backup that never answers about a payment, or fails at once: asked in one round, and not again at once', async () => {
+    expect(await rounds(100, () => new Promise(() => undefined))).toEqual({ n: 1, asked: 1, left: 100 });
+    expect(await rounds(100, () => Promise.reject(new Error('no')))).toEqual({ n: 1, asked: CHECK_LIMIT, left: 100 });
+  });
+  test('one that answers: all 5,000 are seen to', async () => {
+    const got = await rounds(5_000, async () => [{ vout: 0 }]);
+    expect([got.left, got.asked]).toEqual([0, 5_000]);
   });
 });

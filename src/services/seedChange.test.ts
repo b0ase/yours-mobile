@@ -19,6 +19,7 @@ import { brc29Script } from './recoverByTxid';
 import {
   changeDerivation,
   deterministicChangeOf,
+  keepOnlyIds,
   recoverSeedChange,
   registerWalletOriginator,
   seedChangeSummary,
@@ -289,13 +290,16 @@ describe('the walk', () => {
     expect(claimed.map((x) => x.txid)).toEqual([c.tail.slice(0, 64)]);
   });
 
-  test('depth limit: the walk stops after maxDepth hops and says so', async () => {
+  test('a run that reaches its limit leaves the rest to the next, and the end is found', async () => {
     const kd = new KeyDeriver(PrivateKey.fromRandom());
     const c = fakeChain(kd, 6);
-    const { deps, claimed } = walkDeps(kd, c, { maxDepth: 2 });
-    const r = await recoverSeedChange(deps);
+    const { deps, claimed } = walkDeps(kd, c, { maxTxs: 2 });
+    let r = await recoverSeedChange(deps);
+    expect([r.paused, r.done, claimed]).toEqual([true, false, []]);
     expect(r.tooDeep).toBeGreaterThan(0);
-    expect(claimed).toEqual([]);
+    for (let i = 0; i < 10 && !r.done; i++) r = await recoverSeedChange(deps);
+    expect(r.done).toBe(true);
+    expect(claimed).toHaveLength(1);
   });
 
   test('a lookup with no clear answer is retried next run, never treated as unspent', async () => {
@@ -462,7 +466,8 @@ describe('review 07b fixes: the scan never gets stuck (M2)', () => {
     const r3 = await recoverSeedChange(deps);
     expect(r3.done).toBe(true);
     expect(r3.gaveUp).toBe(1);
-    expect(kv.peek()!.gaveUp.map((g) => g.id)).toEqual(['1BusyAddressWithOver4096Entries']);
+    // Only the ids are kept: the next scan reads the address again, as one that finished would.
+    expect([kv.peek()!.done, kv.peek()!.gaveUp]).toEqual([true, []]);
     expect(seedChangeSummary(r3)).toMatch(
       /1 item couldn’t be checked after several tries and was skipped; Start fresh/,
     );
@@ -536,6 +541,109 @@ describe('review 07b fixes: the scan never gets stuck (M2)', () => {
     expect((await recoverSeedChange(deps)).runs).toBe(1); // expired by age
     expect((await recoverSeedChange(deps)).runs).toBe(2);
     expect((await recoverSeedChange({ ...deps, fresh: true })).runs).toBe(1); // Start fresh
+  });
+});
+
+describe('a saved search that can’t be used', () => {
+  /** A finished walk whose saved scan is then spoilt; `other` is a coin only that scan knew. */
+  const spoilt = async (spoil: (s: Record<string, unknown>) => unknown) => {
+    const kd = new KeyDeriver(PrivateKey.fromRandom());
+    const c = fakeChain(kd, 3);
+    const first = walkDeps(kd, c);
+    await recoverSeedChange(first.deps);
+    const kv = first.deps.kv;
+    const good = (await kv.load())!;
+    expect(good.known).toContain(`${c.txs[0]}.1`);
+    const bad = spoil(structuredClone(good) as never);
+    let kept: unknown = bad;
+    const spoiltKv = {
+      load: async () => {
+        if (kept instanceof Error) throw kept;
+        return structuredClone(kept) as SeedChangeState;
+      },
+      save: async (s: SeedChangeState) => void (kept = structuredClone(s)),
+    };
+    const { deps, claimed } = walkDeps(kd, c, { seedAddresses: async () => [], kv: spoiltKv });
+    return { c, deps, claimed, kept: () => kept, bad };
+  };
+  const cases: [string, (s: Record<string, unknown>) => unknown, boolean][] = [
+    ['it can’t be read', () => new Error('Unexpected end of JSON input'), false],
+    ['one list is missing', ({ retry: _r, ...s }) => s, true],
+    ['one list holds something else', (s) => ({ ...s, known: [null, 7, ...(s.known as string[])] }), true],
+    ['it isn’t one of ours', () => 'not a scan', false],
+    ['its version is missing', ({ v: _v, ...s }) => s, true],
+  ];
+  for (const [name, spoil, idsLeft] of cases)
+    test(`${name}: nothing is touched until Start fresh is pressed after the warning, and then it works`, async () => {
+      const x = await spoilt(spoil);
+      for (const fresh of [false, true]) {
+        const r = await recoverSeedChange({ ...x.deps, fresh });
+        expect([!!r.damaged, !!r.error, x.kept()]).toEqual([true, true, x.bad]);
+        expect(seedChangeSummary(r)).toMatch(/paid to your name .* may not be found again/);
+      }
+      const r = await recoverSeedChange({ ...x.deps, fresh: true, freshAnyway: true });
+      expect([r.done, r.error, r.damaged]).toEqual([true, undefined, undefined]);
+      // Whatever ids could still be read were used: on no address of the words, and found all the same.
+      expect(r.restoredSats).toBe(idsLeft ? x.c.tailSats : 0);
+      expect((await recoverSeedChange(x.deps)).error).toBeUndefined();
+    });
+});
+
+describe('what a search that is over keeps', () => {
+  const bulky = async () => {
+    const kd = new KeyDeriver(PrivateKey.fromRandom());
+    const c = fakeChain(kd, 30);
+    const kv = memKV();
+    const over = { kv, maxTries: 1, getRawTx: async (t: string) => (t === c.txs[29] ? undefined : c.raw.get(t)) };
+    return { kd, c, kv, over };
+  };
+  const size = async (kv: { load: () => Promise<unknown> }) => JSON.stringify(await kv.load()).length;
+
+  test('one that gave up on something keeps the ids only, and the next finds what was given up', async () => {
+    const { kd, c, kv, over } = await bulky();
+    // Also with something else still open (here, a backup that didn't answer).
+    const storageOutpoints = async () => ({ open: [], settled: [], unread: 1 });
+    const r = await recoverSeedChange(walkDeps(kd, c, { ...over, storageOutpoints }).deps);
+    expect([r.done, r.gaveUp, r.unread]).toEqual([true, 1, 1]);
+    const s = (await kv.load())!;
+    expect([s.examined, s.spends, s.found, s.gaveUp]).toEqual([[], [], [], []]);
+    expect(s.seenTxs).toEqual([c.txs[29]]);
+    const again = await recoverSeedChange(walkDeps(kd, c, { kv, seedAddresses: async () => [] }).deps);
+    expect(again.restoredSats).toBe(c.tailSats);
+  });
+
+  test('one that stopped trying part-way is cut down to the ids, and nothing it knew is lost', async () => {
+    const { kd, c, kv } = await bulky();
+    await recoverSeedChange(walkDeps(kd, c, { kv, maxTxs: 20 }).deps);
+    const before = await size(kv);
+    await keepOnlyIds(kd.identityKey, kv);
+    expect(await size(kv)).toBeLessThan(before / 2);
+    const again = await recoverSeedChange(walkDeps(kd, c, { kv, seedAddresses: async () => [] }).deps);
+    expect(again.restoredSats).toBe(c.tailSats);
+  });
+
+  test('…but not one that can’t be read whole, and not while a search runs', async () => {
+    const { kd, c, kv } = await bulky();
+    const odd = { v: 3, known: ['x'] } as never;
+    await kv.save(odd);
+    await keepOnlyIds(kd.identityKey, kv);
+    expect(await kv.load()).toEqual(odd);
+    const other = memKV();
+    let inside: unknown;
+    await recoverSeedChange(
+      walkDeps(kd, c, {
+        kv: other,
+        claim: async (_t, ch) => {
+          const was = await other.load();
+          await keepOnlyIds(kd.identityKey, other);
+          inside = [was, await other.load()];
+          return ch.map((x) => ({ vout: x.vout, state: 'restored' as const }));
+        },
+      }).deps,
+    );
+    const [was, then] = inside as [unknown, unknown];
+    expect(was).not.toBeNull();
+    expect(then).toEqual(was);
   });
 });
 
@@ -741,7 +849,7 @@ describe('re-review fixes: liveness on big wallets and long walks', () => {
     let examinedBefore = 0;
     for (let i = 1; i <= 30 && !done; i++) {
       const r = await s.run();
-      const ex = s.kv.peek()!.examined.length;
+      const ex = r.done ? examinedBefore : s.kv.peek()!.examined.length; // when it ends only the ids are kept
       expect(ex).toBeGreaterThanOrEqual(examinedBefore); // expiry never throws the walk away
       examinedBefore = ex;
       if (r.done) done = i;
@@ -768,14 +876,17 @@ describe('re-review fixes: liveness on big wallets and long walks', () => {
     }
   }, 120000);
 
-  test('a finished scan’s next tap keeps mined spends: the chain is walked again without asking for them', async () => {
+  test('a finished scan keeps only its coins’ ids, and the next one starts from them and finds the same', async () => {
     const s = sim({ open: 0, hops: 50 });
     let r = await s.run();
     while (!r.done) r = await s.run();
     const first = s.lookups();
     expect(first).toBe(51); // 50 spends + the unspent tail
+    const kept = s.kv.peek()!;
+    expect([kept.spends, kept.found, kept.examined]).toEqual([[], [], []]);
+    expect(kept.known!.length).toBeGreaterThan(50);
+    expect(JSON.stringify(kept).length).toBeLessThan(100 * 51 + 400);
     r = await s.run(); // a new scan
-    expect(s.lookups() - first).toBe(1); // only the tail is asked again
     expect(r.alreadySats + r.restoredSats).toBeGreaterThan(0);
   }, 120000);
 });
@@ -1027,16 +1138,21 @@ describe('re-review 07c F2: open coins before settled history; the limit is repo
     }
     expect(w.claimed).toContain(w.L.tail);
     expect(r.tooDeep).toBeGreaterThan(0);
-    expect(seedChangeSummary(r)).toMatch(/Stopped at this scan’s limit: \d+ more payments were not checked/);
+    expect(seedChangeSummary(r)).toMatch(/Tap again to carry on where it stopped/);
+    for (let i = 0; i < 40 && !r.done; i++) {
+      w.tick();
+      r = await recoverSeedChange(w.deps);
+    }
+    expect([r.done, r.tooDeep]).toEqual([true, 0]); // nothing was left out for good
   }, 120000);
 
   test('when the cap is hit and nothing was found, the summary never says "no missing change found"', async () => {
     const w = capWorld(false);
     const r = await recoverSeedChange(w.deps);
-    expect(r.done).toBe(true);
+    expect(r.done).toBe(false);
     expect(r.tooDeep).toBeGreaterThan(0);
     const text = seedChangeSummary(r);
     expect(text).not.toMatch(/no missing change found/);
-    expect(text).toMatch(/some change may still be missing/);
+    expect(text).toMatch(/Tap again to carry on/);
   }, 120000);
 });

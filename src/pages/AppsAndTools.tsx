@@ -1,3 +1,4 @@
+import { usePayments } from '../hooks/usePayments';
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -178,6 +179,7 @@ export const AppsAndTools = () => {
   const menuContext = useBottomMenu();
   const { query } = menuContext;
   const { keysService, apiContext } = useServiceContext();
+  const payOnce = usePayments(apiContext);
   const { bsvAddress, ordAddress, identityAddress } = keysService;
   const [isProcessing, setIsProcessing] = useState(false);
   const [page, setPage] = useState<AppsPage>(
@@ -255,30 +257,31 @@ export const AppsAndTools = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [page]);
 
-  const handleSubmit = async (amount: number) => {
-    if (!amount) return;
-    setIsProcessing(true);
-    try {
-      const rate = await fetchExchangeRate(apiContext.chain, apiContext.wocApiKey);
-      if (!rate) {
-        addSnackbar('Could not fetch BSV exchange rate. Please try again.', 'error');
-        return;
+  const handleSubmit = (amount: number) =>
+    payOnce('send', async (apiContext) => {
+      if (!amount) return;
+      setIsProcessing(true);
+      try {
+        const rate = await fetchExchangeRate(apiContext.chain, apiContext.wocApiKey);
+        if (!rate) {
+          addSnackbar('Could not fetch BSV exchange rate. Please try again.', 'error');
+          return;
+        }
+        const sats = Math.round((amount / rate) * BSV_DECIMAL_CONVERSION);
+        const result = await sendBsv.execute(apiContext, {
+          requests: [{ address: YOURS_DEV_WALLET, satoshis: sats }],
+        });
+        if (result.txid) {
+          setPage('sponsor-thanks');
+        } else {
+          addSnackbar(result.error || 'Transaction failed', 'error');
+        }
+      } catch (err) {
+        addSnackbar(err instanceof Error ? err.message : 'Transaction failed', 'error');
+      } finally {
+        setIsProcessing(false);
       }
-      const sats = Math.round((amount / rate) * BSV_DECIMAL_CONVERSION);
-      const result = await sendBsv.execute(apiContext, {
-        requests: [{ address: YOURS_DEV_WALLET, satoshis: sats }],
-      });
-      if (result.txid) {
-        setPage('sponsor-thanks');
-      } else {
-        addSnackbar(result.error || 'Transaction failed', 'error');
-      }
-    } catch (err) {
-      addSnackbar(err instanceof Error ? err.message : 'Transaction failed', 'error');
-    } finally {
-      setIsProcessing(false);
-    }
-  };
+    });
 
   const handleDecode = async () => {
     setIsProcessing(true);
@@ -339,34 +342,35 @@ export const AppsAndTools = () => {
     setLockBlockHeight(blockHeight);
   };
 
-  const handleLockBsv = async () => {
-    try {
-      if (!lockBsvAmount || !lockBlockHeight) {
-        addSnackbar('Please enter an amount and select a lock date.', 'info');
-        return;
-      }
-      setIsProcessing(true);
-      const currentHeight = await apiContext.services!.chaintracks.currentHeight();
-      if (currentHeight >= lockBlockHeight) {
-        throw new Error('Invalid block height. Please choose a future block height.');
-      }
-      const sats = Math.round(lockBsvAmount * BSV_DECIMAL_CONVERSION);
-      const res = await lockBsv.execute(apiContext, {
-        requests: [{ until: lockBlockHeight, satoshis: sats }],
-      });
+  const handleLockBsv = () =>
+    payOnce('lock', async (apiContext) => {
+      try {
+        if (!lockBsvAmount || !lockBlockHeight) {
+          addSnackbar('Please enter an amount and select a lock date.', 'info');
+          return;
+        }
+        setIsProcessing(true);
+        const currentHeight = await apiContext.services!.chaintracks.currentHeight();
+        if (currentHeight >= lockBlockHeight) {
+          throw new Error('Invalid block height. Please choose a future block height.');
+        }
+        const sats = Math.round(lockBsvAmount * BSV_DECIMAL_CONVERSION);
+        const res = await lockBsv.execute(apiContext, {
+          requests: [{ until: lockBlockHeight, satoshis: sats }],
+        });
 
-      if (!res?.txid) throw new Error(`${res?.error ?? 'An error occurred. Please try again.'}`);
+        if (!res?.txid) throw new Error(`${res?.error ?? 'An error occurred. Please try again.'}`);
 
-      addSnackbar('Funds locked successfully', 'success');
-      setLockBlockHeight(0);
-      setLockBsvAmount(null);
-    } catch (error) {
-      console.error('Lock error:', error);
-      addSnackbar(error instanceof Error ? error.message : 'An error has occurred!', 'error');
-    } finally {
-      setIsProcessing(false);
-    }
-  };
+        addSnackbar('Funds locked successfully', 'success');
+        setLockBlockHeight(0);
+        setLockBsvAmount(null);
+      } catch (error) {
+        console.error('Lock error:', error);
+        addSnackbar(error instanceof Error ? error.message : 'An error has occurred!', 'error');
+      } finally {
+        setIsProcessing(false);
+      }
+    });
 
   // ── Sub-pages ─────────────────────────────────────────────────────────────
 

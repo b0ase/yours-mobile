@@ -1,3 +1,4 @@
+import { usePayments } from '../../../hooks/usePayments';
 import { useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, useLocation } from 'react-router-dom';
@@ -119,6 +120,7 @@ type PendingSell = { name: string; id: string; usd: number; sats: number };
 
 export const NameStorePage = () => {
   const { apiContext, isLocked, chromeStorageService } = useServiceContext();
+  const payOnce = usePayments(apiContext);
   const onWallet = useContext(GuestCtx);
   const guest = !!onWallet || isLocked;
   const account = guest ? undefined : chromeStorageService.getCurrentAccountObject().account;
@@ -263,112 +265,118 @@ export const NameStorePage = () => {
     }
   };
 
-  const approveGet = async () => {
-    if (!pendingGet || !apiContext) return;
-    const { name: n, sats, giftTo: to } = pendingGet;
-    setPendingGet(null);
-    setBusy(n);
-    setGetting({ name: n, progress: null, stage: 'mining' });
-    const ctl = new AbortController();
-    const tree = opnsTreeFor(identityAddress);
-    let mintTxid = '';
-    // Mine it (one transaction per new character), make sure the network has it, and only then pay the tier price
-    // to the storefront (RB, 13 Dec 2026: mebaby was charged when the mint never reached the network). Returns a
-    // txid for buyThenGive, which treats it like a purchase and sends the name on when it is a gift.
-    const get = async (): Promise<string> => {
-      await sweepDeadMints(tree, f).catch(() => undefined);
-      const steps = await mineName({ ctx: apiContext, fetch: f, tree }, n, ctl.signal, (progress) =>
-        setGetting((g) => (g ? { ...g, progress } : g)),
-      );
-      mintTxid = steps[steps.length - 1]?.txid ?? tree.mintFor(n)?.txid ?? '';
-      if (!mintTxid) throw new Error(`Couldn't make ${n}. Nothing was charged. Try again in a minute.`);
-      setGetting((g) => (g ? { ...g, stage: 'checking' } : g));
-      const st = await waitOnNetwork(f, mintTxid, { signal: ctl.signal });
-      if (st !== 'mined' && st !== 'mempool')
-        throw new Error(
-          `${n} hasn't shown up on the network yet, so nothing was charged. Try Get again in a few minutes.`,
+  const approveGet = () =>
+    payOnce('get', async (apiContext) => {
+      if (!pendingGet || !apiContext) return;
+      const { name: n, sats, giftTo: to } = pendingGet;
+      setPendingGet(null);
+      setBusy(n);
+      setGetting({ name: n, progress: null, stage: 'mining' });
+      const ctl = new AbortController();
+      const tree = opnsTreeFor(identityAddress);
+      let mintTxid = '';
+      // Mine it (one transaction per new character), make sure the network has it, and only then pay the tier price
+      // to the storefront (RB, 13 Dec 2026: mebaby was charged when the mint never reached the network). Returns a
+      // txid for buyThenGive, which treats it like a purchase and sends the name on when it is a gift.
+      const get = async (): Promise<string> => {
+        await sweepDeadMints(tree, f).catch(() => undefined);
+        const steps = await mineName({ ctx: apiContext, fetch: f, tree }, n, ctl.signal, (progress) =>
+          setGetting((g) => (g ? { ...g, progress } : g)),
         );
-      tree.markSeen(mintTxid);
-      const paid = tree.mintFor(n)?.paid;
-      if (sats > 0 && !paid) {
-        setGetting((g) => (g ? { ...g, stage: 'paying' } : g));
-        const r = await sendBsv.execute(apiContext, { requests: [{ address: STORE_PAY_ADDRESS, satoshis: sats }] });
-        if (r.error || !r.txid)
-          throw new Error(`${n} is yours, but the payment didn't go through (${String(r.error ?? 'payment failed')}).`);
-        tree.markPaid(n, r.txid);
-        return r.txid;
-      }
-      return paid ?? mintTxid;
-    };
-    try {
-      if (!to) {
-        await get();
-        setGot({ name: n, txid: mintTxid });
-      } else {
-        const r = await buyThenGive(
-          {
-            buy: get,
-            idOf: (x) => opnsIdFor(apiContext, x),
-            send: (id, address) => giftOpnsName(apiContext, id, address),
-            onStep: (s) => s !== 'buying' && setGetting((g) => (g ? { ...g, stage: 'sending' } : g)),
-          },
-          n,
-          to.address,
-        );
-        if (r.ok) setMsg(giftedText(n, to.label, r.giftTxid));
-        else if (r.stage === 'buy') throw new Error(r.error);
-        else setMsg(`You got ${n}, but the gift didn't go through (${r.error}). It's safe in your wallet.`);
-      }
-      setMine((m) => new Set(m).add(n));
-      setResult(null);
-    } catch (e) {
-      if (e instanceof MiningCancelled) setMsg('Cancelled. Nothing was charged.');
-      else if (e instanceof MintSettlingError) setMsg(e.message);
-      else if (e instanceof NameTakenError) {
-        setMsg(`Someone got ${n} a moment ago. Try another name.`);
+        mintTxid = steps[steps.length - 1]?.txid ?? tree.mintFor(n)?.txid ?? '';
+        if (!mintTxid) throw new Error(`Couldn't make ${n}. Nothing was charged. Try again in a minute.`);
+        setGetting((g) => (g ? { ...g, stage: 'checking' } : g));
+        const st = await waitOnNetwork(f, mintTxid, { signal: ctl.signal });
+        if (st !== 'mined' && st !== 'mempool')
+          throw new Error(
+            `${n} hasn't shown up on the network yet, so nothing was charged. Try Get again in a few minutes.`,
+          );
+        tree.markSeen(mintTxid);
+        const paid = tree.mintFor(n)?.paid;
+        if (sats > 0 && !paid) {
+          setGetting((g) => (g ? { ...g, stage: 'paying' } : g));
+          const r = await sendBsv.execute(apiContext, { requests: [{ address: STORE_PAY_ADDRESS, satoshis: sats }] });
+          if (r.error || !r.txid)
+            throw new Error(
+              `${n} is yours, but the payment didn't go through (${String(r.error ?? 'payment failed')}).`,
+            );
+          tree.markPaid(n, r.txid);
+          return r.txid;
+        }
+        return paid ?? mintTxid;
+      };
+      try {
+        if (!to) {
+          await get();
+          setGot({ name: n, txid: mintTxid });
+        } else {
+          const r = await buyThenGive(
+            {
+              buy: get,
+              idOf: (x) => opnsIdFor(apiContext, x),
+              send: (id, address) => giftOpnsName(apiContext, id, address),
+              onStep: (s) => s !== 'buying' && setGetting((g) => (g ? { ...g, stage: 'sending' } : g)),
+            },
+            n,
+            to.address,
+          );
+          if (r.ok) setMsg(giftedText(n, to.label, r.giftTxid));
+          else if (r.stage === 'buy') throw new Error(r.error);
+          else setMsg(`You got ${n}, but the gift didn't go through (${r.error}). It's safe in your wallet.`);
+        }
+        setMine((m) => new Set(m).add(n));
         setResult(null);
-      } else if (e instanceof NamesServerError) setMsg('The names service is busy. Try again in a minute.');
-      else setMsg(e instanceof Error ? e.message : `Couldn't get ${n}`);
-    } finally {
-      setGetting(null);
-      setBusy('');
-    }
-  };
-
-  const approve = async () => {
-    if (!pending || !apiContext) return;
-    const { listing, giftTo: to } = pending;
-    setPending(null);
-    setBusy(listing.name);
-    try {
-      if (!to) {
-        await buyOpnsListing(apiContext, listing.outpoint, listing.name, listing.priceSats);
-        setMsg(`${listing.name} is yours. It shows in your names within a minute.`);
-        setMine((m) => new Set(m).add(listing.name));
-      } else {
-        const r = await buyThenGive(
-          {
-            buy: () => buyOpnsListing(apiContext, listing.outpoint, listing.name, listing.priceSats),
-            idOf: (n) => opnsIdFor(apiContext, n),
-            send: (id, address) => giftOpnsName(apiContext, id, address),
-            onStep: (s) => setMsg(s === 'buying' ? 'Buying…' : s === 'finding' ? 'Wrapping it up…' : 'Sending…'),
-          },
-          listing.name,
-          to.address,
-        );
-        if (r.ok) setMsg(giftedText(listing.name, to.label, r.giftTxid));
-        else if (r.stage === 'buy') setMsg(r.error);
-        else
-          setMsg(`You bought ${listing.name}, but the gift didn't go through (${r.error}). It's safe in your wallet.`);
+      } catch (e) {
+        if (e instanceof MiningCancelled) setMsg('Cancelled. Nothing was charged.');
+        else if (e instanceof MintSettlingError) setMsg(e.message);
+        else if (e instanceof NameTakenError) {
+          setMsg(`Someone got ${n} a moment ago. Try another name.`);
+          setResult(null);
+        } else if (e instanceof NamesServerError) setMsg('The names service is busy. Try again in a minute.');
+        else setMsg(e instanceof Error ? e.message : `Couldn't get ${n}`);
+      } finally {
+        setGetting(null);
+        setBusy('');
       }
-      setListings((l) => (l ?? []).filter((x) => x.outpoint !== listing.outpoint));
-      setResult(null);
-    } catch (e) {
-      setMsg(e instanceof Error ? e.message : 'Purchase failed');
-    } finally {
-      setBusy('');
-    }
-  };
+    });
+
+  const approve = () =>
+    payOnce('buy', async (apiContext) => {
+      if (!pending || !apiContext) return;
+      const { listing, giftTo: to } = pending;
+      setPending(null);
+      setBusy(listing.name);
+      try {
+        if (!to) {
+          await buyOpnsListing(apiContext, listing.outpoint, listing.name, listing.priceSats);
+          setMsg(`${listing.name} is yours. It shows in your names within a minute.`);
+          setMine((m) => new Set(m).add(listing.name));
+        } else {
+          const r = await buyThenGive(
+            {
+              buy: () => buyOpnsListing(apiContext, listing.outpoint, listing.name, listing.priceSats),
+              idOf: (n) => opnsIdFor(apiContext, n),
+              send: (id, address) => giftOpnsName(apiContext, id, address),
+              onStep: (s) => setMsg(s === 'buying' ? 'Buying…' : s === 'finding' ? 'Wrapping it up…' : 'Sending…'),
+            },
+            listing.name,
+            to.address,
+          );
+          if (r.ok) setMsg(giftedText(listing.name, to.label, r.giftTxid));
+          else if (r.stage === 'buy') setMsg(r.error);
+          else
+            setMsg(
+              `You bought ${listing.name}, but the gift didn't go through (${r.error}). It's safe in your wallet.`,
+            );
+        }
+        setListings((l) => (l ?? []).filter((x) => x.outpoint !== listing.outpoint));
+        setResult(null);
+      } catch (e) {
+        setMsg(e instanceof Error ? e.message : 'Purchase failed');
+      } finally {
+        setBusy('');
+      }
+    });
 
   /** Selling a name you hold (owner, 14 Oct 2026: users must be able to buy AND sell names; the bulk tool is hidden). */
   const startSell = async (n: string) => {
@@ -416,33 +424,34 @@ export const NameStorePage = () => {
       setBusy('');
     }
   };
-  const giveOwned = async (n: string) => {
-    const o = owned.get(n);
-    if (!o || !apiContext) return;
-    setMsg('');
-    try {
-      const to = await giftRecipient();
-      if (!to) return setMsg('Enter their $handle or paymail');
-      setBusy(n);
-      const txid = await giftOpnsName(apiContext, o.id, to.address);
-      setOwned((m) => {
-        const next = new Map(m);
-        next.delete(n);
-        return next;
-      });
-      setMine((m) => {
-        const next = new Set(m);
-        next.delete(n);
-        return next;
-      });
-      setMsg(giftedText(n, to.label, txid));
-      setResult(null);
-    } catch (e) {
-      setMsg(e instanceof Error ? e.message : 'Enter their $handle or paymail');
-    } finally {
-      setBusy('');
-    }
-  };
+  const giveOwned = (n: string) =>
+    payOnce(n, async (apiContext) => {
+      const o = owned.get(n);
+      if (!o || !apiContext) return;
+      setMsg('');
+      try {
+        const to = await giftRecipient();
+        if (!to) return setMsg('Enter their $handle or paymail');
+        setBusy(n);
+        const txid = await giftOpnsName(apiContext, o.id, to.address);
+        setOwned((m) => {
+          const next = new Map(m);
+          next.delete(n);
+          return next;
+        });
+        setMine((m) => {
+          const next = new Set(m);
+          next.delete(n);
+          return next;
+        });
+        setMsg(giftedText(n, to.label, txid));
+        setResult(null);
+      } catch (e) {
+        setMsg(e instanceof Error ? e.message : 'Enter their $handle or paymail');
+      } finally {
+        setBusy('');
+      }
+    });
   const yourNames = useMemo(() => [...owned.keys()].sort((a, b) => a.localeCompare(b)), [owned]);
 
   return (

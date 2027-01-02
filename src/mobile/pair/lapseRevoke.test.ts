@@ -97,10 +97,13 @@ const manager = (s: InMemoryPermissionStore) => {
     listActions: async () => ({ actions: [], totalActions: 0 }),
   };
   const mgr = new LocalWalletPermissionsManager(w as never, 'wallet-admin-id', {}, { store: s } as never);
+  let heard = () => {};
+  const prompted = new Promise<void>((r) => (heard = r));
   mgr.bindCallback('onProtocolPermissionRequested', (async () => {
     prompts++;
+    heard();
   }) as never);
-  return { mgr, prompts: () => prompts };
+  return { mgr, prompts: () => prompts, prompted };
 };
 
 const KEY = 'bwallet.pair.sessions';
@@ -135,11 +138,9 @@ const expectAskedAgain = async (store: InMemoryPermissionStore) => {
   const m = manager(store);
   const asked = m.mgr.createSignature(signIn as never, PAIRED_KEY);
   asked.catch(() => undefined);
-  const outcome = await Promise.race([
-    asked.then(() => 'allowed'),
-    new Promise((r) => setTimeout(() => r('pending'), 300)),
-  ]);
-  expect(outcome).toBe('pending');
+  // Whichever comes first, however slow the machine is: the question, or a yes without one.
+  const outcome = await Promise.race([asked.then(() => 'allowed'), m.prompted.then(() => 'asked')]);
+  expect(outcome).toBe('asked');
   expect(m.prompts()).toBe(1);
 };
 
@@ -167,6 +168,18 @@ describe('A lapsed pairing withdraws its grants (b-Aware report)', () => {
 
     await pair('FFFFFFFFFFFFFFFFFFFFFF');
     await expectAskedAgain(store);
+  });
+
+  test('thirty days after it was made it ends, however busy it is', async () => {
+    clear();
+    useStore();
+    const channel = 'HHHHHHHHHHHHHHHHHHHHHH';
+    await pair(channel);
+    edit(channel, { createdAt: Date.now() - 29 * DAY });
+    expect(sessions.pairedSites().map((s) => s.c)).toContain(channel);
+    edit(channel, { createdAt: Date.now() - 31 * DAY, lastUsed: Date.now() });
+    expect(sessions.pairedSites().map((s) => s.c)).not.toContain(channel);
+    await settle();
   });
 
   test('agent session expiry revokes the paired key', async () => {
@@ -247,4 +260,24 @@ describe('A lapsed pairing withdraws its grants (b-Aware report)', () => {
     // The new pairing has its own key and none of the live one's grants (b-Aware 24 Oct 2026).
     expect((await store.listGrants({ originator: PAIRED_KEY })).length).toBe(0);
   });
+});
+
+test('a pairing without the number, for a site listed since, ends with its grants and pairs again', async () => {
+  clear();
+  const { store, revoked } = useStore();
+  await pair('NNNNNNNNNNNNNNNNNNNNNN');
+  await seedGrants(store);
+  expect(sessions.pairedSites()).toHaveLength(1);
+  try {
+    sessions.setNumberSites(['https://other.example']);
+    expect(sessions.pairedSites()).toHaveLength(1);
+    sessions.setNumberSites([HOST]);
+    expect(sessions.pairedSites()).toHaveLength(0);
+    await settle();
+    expect(revoked).toContain(normalizeOriginator(PAIRED_KEY));
+    expect(stored()).toHaveLength(0);
+  } finally {
+    sessions.setNumberSites(null);
+  }
+  await expectAskedAgain(store);
 });

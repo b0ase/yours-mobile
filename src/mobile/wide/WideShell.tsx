@@ -37,6 +37,7 @@ import { badgeLabel, badgeText } from '../tabs/tabBadges';
 import { useSignedBadge } from '../signed/badge';
 import { useTabBadges } from '../tabs/useTabBadges';
 import { NotificationsBell } from '../notify/NotificationsPanel';
+import { openNotifyTarget } from '../notify/openTarget';
 import { CALLS_ROUTE } from '../calls/route';
 import {
   DISPLAY_CURRENCIES,
@@ -523,7 +524,10 @@ const WideShell = ({ children }: { children: ReactNode }) => {
               <Icon d={I.qr} />
             </button>
             <span className="ww-bellwrap">
-              <NotificationsBell onOpenPost={() => navigate('/m/feed')} onOpen={() => navigate('/m/notifications')} />
+              <NotificationsBell
+                onOpenPost={(t) => openNotifyTarget(t, { navigate, select: () => undefined })}
+                onOpen={() => navigate('/m/notifications')}
+              />
             </span>
             <div className="ww-seg" role="group" aria-label="Display currency">
               {DISPLAY_CURRENCIES.map((c) => (

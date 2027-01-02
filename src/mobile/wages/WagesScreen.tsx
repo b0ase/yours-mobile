@@ -1,3 +1,4 @@
+import { usePayments } from '../../hooks/usePayments';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { saveTextFile } from '../agents/saveText';
@@ -306,6 +307,7 @@ type Row = { label: string; amount: string; basis: string };
 /** New statement, or (with `original`) a correction that references it. */
 const PayForm = ({ original, onDone }: { original?: PayStatement; onDone: () => void }) => {
   const { apiContext } = useServiceContext();
+  const payOnce = usePayments(apiContext);
   const rate = useBsvUsd();
   const [to, setTo] = useState(original?.workerPaymail ?? '');
   const [payerName, setPayerName] = useState(original?.payerName ?? '');
@@ -326,32 +328,33 @@ const PayForm = ({ original, onDone }: { original?: PayStatement; onDone: () => 
   // A correction sends only the difference still owed (never less than nothing).
   const sendCents = send.trim() ? cents(send) : net !== null && original ? Math.max(0, net - original.netCents) : net;
 
-  const go = async () => {
-    if (!apiContext || g === null || net === null || sendCents === null) return setMsg('Check the amounts.');
-    setBusy(true);
-    setMsg('');
-    try {
-      const peer = original ? { key: original.worker } : await resolveCallee(f, to.trim());
-      const paySats = centsToSats(sendCents, rate);
-      await payWorker(apiContext.wallet, {
-        payerName,
-        worker: peer.key,
-        workerPaymail: to.trim(),
-        period: { start, end },
-        grossCents: g,
-        deductions: rows.map((r, i) => ({ label: r.label, cents: ds[i] ?? 0, basis: r.basis })),
-        note,
-        usdPerBsv: rate,
-        paySats,
-        ...(original ? { replaces: original.id } : {}),
-      });
-      onDone();
-    } catch (e) {
-      setMsg(e instanceof Error ? e.message : 'Could not send');
-    } finally {
-      setBusy(false);
-    }
-  };
+  const go = () =>
+    payOnce('wages', async (apiContext) => {
+      if (!apiContext || g === null || net === null || sendCents === null) return setMsg('Check the amounts.');
+      setBusy(true);
+      setMsg('');
+      try {
+        const peer = original ? { key: original.worker } : await resolveCallee(f, to.trim());
+        const paySats = centsToSats(sendCents, rate);
+        await payWorker(apiContext.wallet, {
+          payerName,
+          worker: peer.key,
+          workerPaymail: to.trim(),
+          period: { start, end },
+          grossCents: g,
+          deductions: rows.map((r, i) => ({ label: r.label, cents: ds[i] ?? 0, basis: r.basis })),
+          note,
+          usdPerBsv: rate,
+          paySats,
+          ...(original ? { replaces: original.id } : {}),
+        });
+        onDone();
+      } catch (e) {
+        setMsg(e instanceof Error ? e.message : 'Could not send');
+      } finally {
+        setBusy(false);
+      }
+    });
   const set = (i: number, k: keyof Row, v: string) => setRows(rows.map((r, j) => (j === i ? { ...r, [k]: v } : r)));
   return (
     <div className="flex flex-col gap-2">

@@ -166,6 +166,44 @@ describe('guardCrossSiteSigning', () => {
   });
 });
 
+describe('a site named in a list, in an object, or under a longer key', () => {
+  const named = [
+    '{"aud":["good.com"],"nonce":"123"}',
+    '{"nonce":"1","aud":["evil.com", "https://good.com/login"]}',
+    "{'audience':['good.com']}",
+    'aud: [evil.com, good.com]',
+    '{"rp":{"id":"good.com","name":"Good"},"challenge":"x"}',
+    '{"domain":{"allowed":["good.com"]}}',
+    '{"domainName":"good.com"}',
+    '{"siteName":"good.com","nonce":1}',
+    '{"audiences":["good.com"]}',
+    '{"allowedOrigins":["https://good.com"]}',
+    'domains: evil.com, good.com',
+    'origin=evil.com;good.com',
+    `{"aud":[${'"x",'.repeat(500)}"good.com"]}`,
+  ];
+  for (const text of named)
+    test(text.slice(0, 60), () => {
+      expect(crossSiteSignRefusal('evil.com', sig(text))).toContain('good.com');
+      const own = text.replaceAll('evil.com', 'good.com');
+      expect(crossSiteSignRefusal('good.com', sig(own))).toBeNull();
+    });
+  test('a list that names no site signs as before', () => {
+    for (const text of [
+      '{"aud":["did:key:z6Mk","mobile"],"scopes":["read","write"]}',
+      '{"site":{"title":"My page 1.0","tags":["a","b"]},"links":["https://elsewhere.com/x"]}',
+      'Domain: evil.com, Nonce: abc.def1',
+    ])
+      expect(crossSiteSignRefusal('evil.com', sig(text))).toBeNull();
+  });
+  test('deeply nested lists are read once', () => {
+    const deep = '{"aud":['.repeat(6_000);
+    const t = performance.now();
+    crossSiteSignRefusal('evil.com', sig(deep));
+    expect(performance.now() - t).toBeLessThan(1_000);
+  });
+});
+
 describe('sameSite: shared hosting and dot boundaries', () => {
   test('parent and subdomain match', () => {
     expect(sameSite('app.bchatx.com', 'bchatx.com')).toBe(true);
@@ -175,6 +213,23 @@ describe('sameSite: shared hosting and dot boundaries', () => {
     expect(sameSite('evil.vercel.app', 'good.vercel.app')).toBe(false);
     expect(sameSite('evil.github.io', 'good.github.io')).toBe(false);
     expect(sameSite('evil.co.uk', 'good.co.uk')).toBe(false);
+  });
+  test('a customer’s page is not the shared host it is on, either way round', () => {
+    for (const host of [
+      'vercel.app',
+      'github.io',
+      'pages.dev',
+      'netlify.app',
+      'co.uk',
+      'com.au',
+      'me.uk',
+      'eu.org',
+      'duckdns.org',
+    ]) {
+      expect(sameSite(`someone.${host}`, host)).toBe(false);
+      expect(crossSiteSignRefusal(`someone.${host}`, sig(JSON.stringify({ domain: host })))).not.toBeNull();
+      expect(sameSite(`app.someone.${host}`, `someone.${host}`)).toBe(true);
+    }
   });
   test('no match without a dot boundary', () => {
     expect(sameSite('notbchatx.com', 'bchatx.com')).toBe(false);
@@ -1229,4 +1284,27 @@ describe('blind-hash sites: exact hosts only', () => {
     });
     expect(crossSiteSignRefusal('https://bit-sign.online', { data: bytes(record) })).toBeNull();
   });
+});
+
+test('more names for the field that says which site a message is for', () => {
+  for (const field of [
+    'domain_names',
+    'domainNames',
+    'websites',
+    'serverId',
+    'server',
+    'service',
+    'service-id',
+    'app',
+    'appId',
+  ]) {
+    const to = (v: unknown) =>
+      crossSiteSignRefusal('evil.example', sig(JSON.stringify({ [field]: v, nonce: '12345678' })));
+    expect([field, to('good.example') !== null]).toEqual([field, true]);
+    expect([field, to('evil.example')]).toEqual([field, null]);
+    expect([field, to('My app')]).toEqual([field, null]);
+  }
+  expect(
+    crossSiteSignRefusal('evil.example', sig(JSON.stringify({ websites: ['evil.example', 'good.example'] }))),
+  ).not.toBeNull();
 });

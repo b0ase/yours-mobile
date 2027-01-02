@@ -661,6 +661,65 @@ describe('site tokens: selling', () => {
     expect(p).not.toContain('"title":"Change back to you"');
   });
 
+  const TO = '1BoatSLRHtKNngkdXEeobR76b53LETtpyT';
+  const redLines = (p: unknown) =>
+    (p as { payload: { panels: { title: string; subtitle: string; tone?: string }[] } }).payload.panels
+      .filter((x) => x.tone === 'danger' && x.subtitle !== 'Leaves your wallet')
+      .map((x) => `${x.title} | ${x.subtitle}`);
+
+  test('tokens leaving in any other form of script still get the wallet’s own red line', async () => {
+    const transfer = bsv21(TOKEN, 400n, TO).toHex();
+    const own = new P2PKH().lock(TO).toHex();
+    const inscription = transfer.slice(0, -own.length);
+    for (const lockingScript of [
+      own + inscription, // the address first
+      `${inscription}51`, // no address at all
+      `${transfer}6a0568656c6c6f`, // a note after it
+    ]) {
+      const { wallet, hold, prompts } = setup();
+      const coin = await hold(TOKEN, 400n);
+      const args = sellArgs(coin.outpoint);
+      args.outputs.push({ lockingScript, satoshis: 1, outputDescription: 'Change back to you' });
+      await wallet.createAction(args, SITE);
+      expect(redLines(prompts[0])).toEqual([
+        expect.stringMatching(/^400 \S+ leave to a script, not an address \| Site's label: Change back to you$/),
+      ]);
+    }
+  });
+
+  test('a script that isn’t an address is said in red; a note and a plain payment are not', async () => {
+    const { wallet, hold, prompts } = setup();
+    const coin = await hold(TOKEN, 400n);
+    const args = sellArgs(coin.outpoint);
+    args.outputs.push({ lockingScript: bsv21(TOKEN, 400n, TO).toHex(), satoshis: 1, outputDescription: 'Buyer' });
+    args.outputs.push({ lockingScript: '006a0568656c6c6f', satoshis: 0, outputDescription: 'Note' });
+    args.outputs.push({ lockingScript: '51', satoshis: 700, outputDescription: 'Your change' });
+    await wallet.createAction(args, SITE);
+    expect(redLines(prompts[0])).toEqual([
+      expect.stringContaining(' leave to 1BoatSLR'),
+      "To a script, not an address | 0.000007 BSV. Site's label: Your change",
+    ]);
+  });
+
+  test('the amount of a plain payment is in its visible line', async () => {
+    const { wallet, hold, prompts } = setup();
+    const coin = await hold(TOKEN, 400n);
+    const args = sellArgs(coin.outpoint);
+    args.outputs.push({ lockingScript: new P2PKH().lock(TO).toHex(), satoshis: 500000, outputDescription: 'Fee' });
+    await wallet.createAction(args, SITE);
+    const { panels } = (prompts[0] as { payload: { panels: { title: string; subtitle: string }[] } }).payload;
+    expect(panels.find((x) => x.title === 'Fee')?.subtitle).toMatch(/^0\.005 BSV to 1BoatSLR/);
+  });
+
+  test('tokens that no output carries on are said to go nowhere', async () => {
+    const { wallet, hold, prompts } = setup();
+    const coin = await hold(TOKEN, 500n);
+    const args = sellArgs(coin.outpoint);
+    args.outputs.push({ lockingScript: bsv21(TOKEN, 400n, TO).toHex(), satoshis: 1, outputDescription: 'Buyer' });
+    await wallet.createAction(args, SITE);
+    expect(redLines(prompts[0])[0]).toMatch(/^100 \S+ go nowhere \| No output carries them: they may be lost$/);
+  });
+
   test('signAndProcess left on: the wallet signs and sends in one go', async () => {
     const { wallet, hold, signed } = setup();
     const coin = await hold(TOKEN, 5n);

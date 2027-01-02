@@ -670,3 +670,29 @@ describe('special-operation basket names', () => {
     }
   });
 });
+
+const OUTSIDE = 'old-names.example';
+describe('the old names of the ordinals and token baskets', () => {
+  test("a site can't list or remove from them, or hold a grant for them; delivering into them still works", async () => {
+    const asked: unknown[] = [];
+    const m = guardReservedBaskets(
+      {
+        ensureBasketAccess: async (a: unknown) => (asked.push(a), true),
+        listOutputs: async () => ({ outputs: [] }),
+        relinquishOutput: async () => ({ relinquished: true }),
+      },
+      ADMIN,
+    ) as unknown as Record<string, (a: unknown, o?: string) => Promise<unknown>>;
+    for (const basket of ['ordinals', 'bsv20', ' Ordinals ', 'BSV20']) {
+      await expect(m.listOutputs({ basket }, OUTSIDE)).rejects.toThrow(/reserved/);
+      await expect(m.relinquishOutput({ basket, output: `${'ab'.repeat(32)}.0` }, OUTSIDE)).rejects.toThrow(/reserved/);
+      await expect(m.ensureBasketAccess({ originator: OUTSIDE, basket, usageType: 'listing' })).rejects.toThrow(
+        /reserved/,
+      );
+      expect(await m.ensureBasketAccess({ originator: OUTSIDE, basket, usageType: 'insertion' })).toBe(true);
+      expect(withoutReservedBaskets([{ basket }])).toEqual([]);
+      await expect(m.listOutputs({ basket }, ADMIN)).resolves.toBeDefined();
+    }
+    expect(asked).toEqual([]);
+  });
+});

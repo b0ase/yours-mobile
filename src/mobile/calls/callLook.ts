@@ -66,6 +66,10 @@ export const atOnce = (peer: Peer, mine: Mine, says?: string | null): Peer => {
   return { key: peer.key, label: says ? `${shortKey(peer.key)} (says ${says})` : shortKey(peer.key), verified: false };
 };
 
+/** A call's name in the list: the one in your own book, or else the key with what the caller says it is. */
+export const rowName = (key: string, says: string | null | undefined, book: string | undefined, mine: Mine): string =>
+  book ?? atOnce({ key, label: shortKey(key), verified: false }, mine, isShortKey(says ?? '') ? null : says).label;
+
 /**
  * The same, once the names were looked up: one that is this key's now is a checked name. The contacts come first, then the
  * first of `claims` that is theirs. Otherwise it stays as it was at once: never a name nobody checked as if it were true.

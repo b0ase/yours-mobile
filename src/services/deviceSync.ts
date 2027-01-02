@@ -16,6 +16,7 @@
  * backup uses; a push is updateBackups.
  */
 
+import { PUSH_HOLD_MS, PUSH_LOOK_MS } from './aboutToPay';
 import { syncErrorDetail } from './syncErrorDetail';
 
 export type DeviceSyncResult = { ok: true; pulled: boolean; pushed: boolean } | { ok: false; error: string };
@@ -37,6 +38,13 @@ export type DeviceSyncDeps = {
   push: () => Promise<void | 'yielded'>;
   /** Own payments go first (services/ownPayments.ts): a run starts, and a yielded push carries on, once `idle`. */
   yieldTo?: { idle: () => Promise<void> };
+  /**
+   * Somebody is about to pay (services/aboutToPay.ts): a push isn't begun now, for PUSH_HOLD_MS at most. Never asked for
+   * pushNow, a payment's own save before it is sent.
+   */
+  aboutToPay?: () => boolean;
+  /** Something was left off the last push that may go in this long (services/plansOnPage.ts planGoesIn): push again then. */
+  leftFor?: () => number | undefined;
   /** A connected site is part-way through a multi-step action: don't take storage locks now. */
   busy?: () => boolean;
   log?: (...a: unknown[]) => void;
@@ -163,7 +171,18 @@ export function createDeviceSync(deps: DeviceSyncDeps) {
     return null;
   };
 
-  const run = async (mode: 'full' | 'push'): Promise<DeviceSyncResult> => {
+  /** Since when a push has been held back for a payment about to be made; undefined: none has. */
+  let heldSince: number | undefined;
+  const holdPush = (): boolean => {
+    if (!deps.aboutToPay?.()) {
+      heldSince = undefined;
+      return false;
+    }
+    heldSince ??= now();
+    return Math.abs(now() - heldSince) < PUSH_HOLD_MS;
+  };
+
+  const run = async (mode: 'full' | 'push', must = false): Promise<DeviceSyncResult> => {
     const idle = () => deps.yieldTo?.idle() ?? Promise.resolve();
     /** Own payments first (services/ownPayments.ts), then the account, lock and dApp-chain checks again. */
     let pullDone = false;
@@ -173,6 +192,11 @@ export function createDeviceSync(deps: DeviceSyncDeps) {
     };
     const first = notNow(mode);
     if (first) return first;
+    const later = (pulled: boolean): DeviceSyncResult => {
+      schedule(PUSH_LOOK_MS);
+      return { ok: true, pulled, pushed: false };
+    };
+    if (mode === 'push' && !must && holdPush()) return later(false);
     let pulled = false;
     let carried: number | undefined;
     try {
@@ -208,6 +232,7 @@ export function createDeviceSync(deps: DeviceSyncDeps) {
         pullDone = true; // tried: from here on a deferral is the push's
         reportPull(pullError === undefined ? { ok: true } : { ok: false, error: errText(pullError) });
       }
+      if (mode === 'full' && pullError === undefined && holdPush()) return later(pulled);
       const t1 = now();
       pendingPush = false;
       carried = unsavedSince;
@@ -229,6 +254,7 @@ export function createDeviceSync(deps: DeviceSyncDeps) {
           `[deviceSync] ${mode} took ${t2 - t0} ms (${pulled ? `pull ${t1 - t0} ms, ` : ''}push ${t2 - t1} ms${yields ? `, let own payments go first ${yields}×` : ''})`,
         );
       if (!pendingPush) lastPushOkAt = Date.now();
+      heldSince = undefined;
       reportPush(unsavedSince === undefined ? { at: 'ok' } : { at: 'ok', waitingSince: unsavedSince });
       if (pullError !== undefined) {
         // The push went through; the pull is retried (as a full sync) on the back-off.
@@ -242,6 +268,8 @@ export function createDeviceSync(deps: DeviceSyncDeps) {
         return { ok: false, error: errText(pullError) };
       }
       failures = 0;
+      const wait = deps.leftFor?.();
+      if (wait !== undefined && !pushTimer) schedule(wait + 1_000);
       return { ok: true, pulled, pushed: true };
     } catch (e) {
       // Closed under this run: its store went away ("must call makeAvailable"), no fault of the backup's.
@@ -262,9 +290,9 @@ export function createDeviceSync(deps: DeviceSyncDeps) {
     }
   };
 
-  const start = (mode: 'full' | 'push') => {
+  const start = (mode: 'full' | 'push', must = false) => {
     runningMode = mode;
-    const r = run(mode).finally(() => {
+    const r = run(mode, must).finally(() => {
       if (running === r) {
         running = null;
         runningMode = null;
@@ -326,12 +354,20 @@ export function createDeviceSync(deps: DeviceSyncDeps) {
     } finally {
       pushWaiting--;
     }
-    return start('push');
+    return start('push', true);
   };
 
   return {
     /** Pull the other devices' changes, then push this device's ("Sync with my other devices", wallet open). */
     syncNow: () => once('full'),
+    /**
+     * The rest of a pull that stopped part-way. A run still going stopped there itself (its push comes after its pull), so
+     * joining it, as syncNow does, would bring nothing more: this waits for it to end, then pulls.
+     */
+    pullMore: async (): Promise<DeviceSyncResult> => {
+      await running?.catch(() => undefined);
+      return stopped ? CLOSED : once('full');
+    },
     pushNow,
     /** Something changed here: update the backup shortly (debounced; the latest change resets the wait). */
     changed: () => {

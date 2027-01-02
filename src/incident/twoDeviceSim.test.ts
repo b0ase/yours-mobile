@@ -797,6 +797,11 @@ describe('two devices, one seed: named cases', () => {
       const p = await w.storePay('B', 20_000, { outbox: false });
       const s = await w.send('A', 250_000); // the phone never heard of the noSend (see the case above)
       expect(s.inputs).toContain(p.inputs[0]);
+      // Until that spend has six blocks on its own, the payment could still go: kept, its other coins with it.
+      w.chain.mine(5);
+      await w.settle();
+      expect((await w.statusOf('B', p.txid)).tx).toBe('nosend');
+      w.chain.mine();
       await w.settleAndCheck();
     },
   );
@@ -811,6 +816,7 @@ describe('two devices, one seed: named cases', () => {
       expect(s.inputs).toContain(p.inputs[0]);
       // The page that held the outbox is gone (a stale build, a new popup origin): only unsentExpiry can free it now.
       w.B.outbox.drop(p.txid);
+      w.chain.mine(6);
       await w.settleAndCheck();
     },
   );

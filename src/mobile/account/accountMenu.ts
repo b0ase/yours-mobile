@@ -4,6 +4,7 @@
  * behind them search, order (pinned, recent, then A–Z) and switch. Pure helpers here; UI in AccountSheets.tsx.
  */
 import { LEGACY_SESSION_KEY } from '../chat/chatAccount';
+import { dropDrafts } from '../chat/drafts';
 
 export type MenuAccount = { id: string; name: string; handle: string; paymail: string };
 
@@ -111,6 +112,7 @@ export const signOutAndLock = async (
 ) => {
   deps.saveSession(null);
   clearChatSessionFor(current, deps.store ?? ls());
+  dropDrafts(current);
   await deps.lockWallet();
 };
 

@@ -1,3 +1,4 @@
+import { usePayments } from '../../hooks/usePayments';
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -68,6 +69,7 @@ const BuySheet = (p: { pod: Podcast; rate: number; onAllow: () => void; onClose:
 
 export const PodcastMarket = ({ rate }: { rate: number }) => {
   const { apiContext } = useServiceContext();
+  const payOnce = usePayments(apiContext);
   const { search } = useLocation();
   const navigate = useNavigate();
   const { items, owned, more, refresh } = usePodcasts();
@@ -128,34 +130,35 @@ export const PodcastMarket = ({ rate }: { rate: number }) => {
     });
   };
 
-  const purchase = async (p: Podcast) => {
-    setBuy(null);
-    if (!apiContext || !p.nft?.outpoint) return;
-    setBusy(p.id);
-    setMsg('');
-    try {
-      const outpoint = walletOutpoint(p.nft.outpoint);
-      await assertOrdLockV2(outpoint);
-      // Checked before signing: the wallet pays exactly the price on the sheet, or nothing.
-      const checked = await checkedOrdinalPurchaseContext(apiContext, {
-        outpoint,
-        priceSats: p.nft.price ?? 0,
-      });
-      const res = await buyOrdinal.execute(purchaseContext(checked, outpoint), {
-        outpoint,
-        name: p.title.slice(0, 64),
-        contentType: p.nft.contentType,
-        ...MODULE_FINISHES,
-      });
-      if (res.error || !res.txid) throw res.error ?? 'Purchase failed';
-      setMsg(`You bought “${p.title}”. It plays in full once your wallet has indexed it.`);
-      refresh();
-    } catch (e) {
-      setMsg(purchaseError(e));
-    } finally {
-      setBusy('');
-    }
-  };
+  const purchase = (p: Podcast) =>
+    payOnce(p.id, async (apiContext) => {
+      setBuy(null);
+      if (!apiContext || !p.nft?.outpoint) return;
+      setBusy(p.id);
+      setMsg('');
+      try {
+        const outpoint = walletOutpoint(p.nft.outpoint);
+        await assertOrdLockV2(outpoint);
+        // Checked before signing: the wallet pays exactly the price on the sheet, or nothing.
+        const checked = await checkedOrdinalPurchaseContext(apiContext, {
+          outpoint,
+          priceSats: p.nft.price ?? 0,
+        });
+        const res = await buyOrdinal.execute(purchaseContext(checked, outpoint), {
+          outpoint,
+          name: p.title.slice(0, 64),
+          contentType: p.nft.contentType,
+          ...MODULE_FINISHES,
+        });
+        if (res.error || !res.txid) throw res.error ?? 'Purchase failed';
+        setMsg(`You bought “${p.title}”. It plays in full once your wallet has indexed it.`);
+        refresh();
+      } catch (e) {
+        setMsg(purchaseError(e));
+      } finally {
+        setBusy('');
+      }
+    });
 
   return (
     <div className="flex flex-col gap-3 w-full">

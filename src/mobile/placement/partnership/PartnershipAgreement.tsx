@@ -5,6 +5,7 @@
  * not exactly the standard agreement for those partners. Never in a store build (lazy, via VaultSection,
  * PLACEMENT_ENABLED).
  */
+import { usePayments } from '../../../hooks/usePayments';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { useServiceContext } from '../../../hooks/useServiceContext';
 import { loadSession } from '../../chat/api';
@@ -159,6 +160,7 @@ export function PartnershipSetup({ api, onProposed }: { api: BsharesApi; onPropo
 /** One room's agreement: read, sign, admit a partner, pay the partnership. */
 export function PartnershipAgreement({ api, ticker }: { api: BsharesApi; ticker: string }) {
   const { apiContext: ctx } = useServiceContext();
+  const payOnce = usePayments(ctx);
   const me = normHandle(loadSession()?.handle ?? '');
   const [rec, setRec] = useState<PartnershipRecord | null>(null);
   const [open, setOpen] = useState(false);
@@ -213,7 +215,10 @@ export function PartnershipAgreement({ api, ticker }: { api: BsharesApi; ticker:
 
   const pay = run(async () => {
     if (!active) return;
-    const r = await payPartnership(ctx, { ticker, totalSats: sats, partners: active.partners });
+    const r = await payOnce('pay', (ctx) =>
+      payPartnership(ctx, { ticker, totalSats: sats, partners: active.partners }),
+    );
+    if (!r) return;
     setPaySats('');
     return `Paid and split ${r.charges.length} ways (${r.txid.slice(0, 12)}…).`;
   });

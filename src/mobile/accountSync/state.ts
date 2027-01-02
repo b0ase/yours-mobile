@@ -30,6 +30,12 @@ export type AccountSyncState = {
   made: Record<string, true>;
   /** Other accounts the user chose to include. */
   chosen: Record<string, true>;
+  /** Accounts the user left out when turning it on, whoever made them. Until they are included they are never sent. */
+  leftOut?: Record<string, true>;
+  /** Taken out of the copy on this device, and not saved yet: the next save drops them. */
+  takeOut?: Record<string, true>;
+  /** Accounts the copy says were taken out, as far as this device has seen. */
+  outSeen?: Record<string, true>;
   /** Accounts that came from a copy, and the main account of that copy. */
   arrived?: Record<string, string>;
   /** Earlier main accounts of this device whose copy was left on the server when another one was picked. */

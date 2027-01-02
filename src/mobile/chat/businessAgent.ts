@@ -10,6 +10,7 @@
  * `pay_to` to the room owner's verified bWalletX address.
  */
 import { useEffect, useState } from 'react';
+import { paidOnChain } from '../payWait';
 import type { BchatClient } from './api';
 import type { ChatMessage } from './messages';
 
@@ -426,6 +427,16 @@ export const refundUnknown = (c: BchatClient, ticker: string, id: string, refund
   orderPost(c, ticker, id, { action: 'refund_unknown', refund_id: refundId });
 export const refundConfirmed = (c: BchatClient, ticker: string, id: string, refundId: string, txid?: string) =>
   orderPost(c, ticker, id, { action: 'refund_confirmed', refund_id: refundId, ...(txid ? { txid } : {}) });
+/** The refund to this address, if the network has one of exactly this amount since it was set aside. */
+export const refundOnChain = async (
+  to: string | null | undefined,
+  r: Pick<OrderRefund, 'sats' | 'created_at'>,
+  look: ReturnType<typeof paidOnChain> = paidOnChain(),
+): Promise<string | null> =>
+  to && P2PKH.test(to) ? look(to, Number(r.sats), Date.parse(r.created_at ?? '') || 0) : null;
+export const REFUND_IS_OUT = (txid: string) =>
+  `A payment of this amount to them is already on the network (${txid.slice(0, 8)}…), so this refund was not cancelled.`;
+
 export const refundCancel = (c: BchatClient, ticker: string, id: string, refundId: string) =>
   orderPost(c, ticker, id, { action: 'refund_cancel', refund_id: refundId });
 export const keepSurplus = (c: BchatClient, ticker: string, id: string, surplusTxid: string) =>

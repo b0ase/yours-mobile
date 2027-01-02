@@ -28,6 +28,8 @@ import { withCoinResyncLock } from './coinResyncLock';
 const TXID = /^[0-9a-f]{64}$/i;
 export const AUTO_SPENDS_BATCH = 100;
 const POOL = 4;
+/** WhatsOnChain failing this many times in a row isn't asked again in that run: every later check waits for it to end. */
+const WOC_SILENT_STOP = 5;
 
 export type WocAnswer = { txid: string; confirmed: boolean } | null;
 
@@ -54,6 +56,16 @@ export interface AutoResyncDeps {
   getSpends: (batch: string[]) => Promise<(string | null | undefined)[]>;
   /** WhatsOnChain (mainnet only; omit elsewhere): null = unspent (404); throws when it can't tell. */
   woc?: (outpoint: string) => Promise<WocAnswer>;
+  /**
+   * WhatsOnChain's word on many coins at once ("txid_vout"), asked only for those the index gave no answer for. It
+   * clears none: one it calls unspent counts as answered, one it calls spent is then looked up like a big coin.
+   */
+  many?: (outpoints: string[]) => Promise<Map<string, 'spent' | 'unspent'>>;
+  /**
+   * Every coin has an answer, and those an answer calls spent have been dealt with: what is left is only the second look
+   * at the rest, which takes a third of a second a coin.
+   */
+  onAnswered?: () => Promise<unknown>;
   markSpent: (outpoint: string, spender: string) => Promise<number>;
   markUnspent: (outpoint: string) => Promise<number>;
   /**
@@ -174,6 +186,8 @@ export type AutoResyncReport = {
    * WhatsOnChain said), the index named a spender and WhatsOnChain failed, or (full runs) WhatsOnChain failed.
    */
   unchecked?: number;
+  /** Coins no source answered for at all. */
+  unanswered?: number;
   /**
    * How far every checked coin was verified: 'index+woc' (a full run with WhatsOnChain: each coin the index calls
    * unspent was also looked up on WhatsOnChain), else 'index' (a light run, or no WhatsOnChain off mainnet: coins the
@@ -216,27 +230,46 @@ export async function autoResyncCoins(d: AutoResyncDeps): Promise<AutoResyncRepo
   });
   // One at a time; the worker-wide WhatsOnChain limiter keeps this and every other caller under ~3 a second
   // (services/wocLimiter.ts).
+  let wocSilent = 0;
   const askWoc = async (o: string): Promise<WocAnswer | undefined> => {
-    if (!d.woc) return undefined;
+    if (!d.woc || wocSilent >= WOC_SILENT_STOP) return undefined;
     try {
-      return await withRetry(() => d.woc!(o), retry);
+      const said = await withRetry(() => d.woc!(o), retry);
+      wocSilent = 0;
+      return said;
     } catch {
+      wocSilent++;
       return undefined;
     }
   };
+
+  const silent = coins.filter((o) => !index.has(o) && !big.has(o));
+  const byMany =
+    (silent.length ? await d.many?.(silent).catch(() => undefined) : undefined) ?? new Map<string, string>();
+  for (const o of silent) if (byMany.get(o) === 'spent') big.add(o);
 
   const cleared = { ...d.cleared };
   let released = 0;
   let restored = 0;
   let unchecked = 0;
+  let unanswered = 0;
   const mismatches: CoinMismatch[] = [];
   const gone: string[] = [];
   const satsOf = (o: string) => (Number(d.sats?.[o]) > 0 ? Number(d.sats![o]) : 0);
-  for (const o of coins) {
+  // Those an answer calls spent, and those without one, first. Then the check is as good as through.
+  const calm = (o: string) => index.get(o) === null;
+  const order = [...coins.filter((o) => !calm(o)), ...coins.filter(calm)];
+  const first = order.filter((o) => !calm(o)).length;
+  const answered = async () => {
+    if (mode !== 'foreground' && !unanswered) await d.onAnswered?.().catch(() => undefined);
+  };
+  for (const [i, o] of order.entries()) {
+    if (i === first) await answered();
     // An index that can't answer leaves a coin alone, except a big one: WhatsOnChain alone can still clear it below,
     // with a confirmed spend.
     if (!index.has(o) && !big.has(o)) {
       unchecked++;
+      if (!byMany.has(o)) unanswered++;
       continue;
     }
     // What WhatsOnChain said for this coin, if it was asked (for the self-check's report only, never a verdict).
@@ -259,6 +292,7 @@ export async function autoResyncCoins(d: AutoResyncDeps): Promise<AutoResyncRepo
       // Not cleared (no change). For the report only: a spender one lookup names and the other answered against is a
       // difference we could not settle; a coin a lookup failed for is unchecked, never a difference.
       const wocFailed = wocAsked && woc === undefined;
+      if (!index.has(o) && woc === undefined) unanswered++;
       if (index.has(o) && ((woc && isSpender(woc.txid)) || (isSpender(index.get(o)) && wocAsked && !wocFailed)))
         mismatches.push({ outpoint: o, sats: satsOf(o), kind: 'unconfirmed-spend' });
       else if (!index.has(o) || isSpender(index.get(o)) || (wocFailed && mode === 'full')) unchecked++;
@@ -276,6 +310,7 @@ export async function autoResyncCoins(d: AutoResyncDeps): Promise<AutoResyncRepo
       mismatches.push({ outpoint: o, sats: satsOf(o), kind: 'marked-spent' });
     }
   }
+  if (first === order.length) await answered();
   // Undo: a coin we cleared that both lookups now call unspent goes back to spendable.
   for (const o of recheck) {
     if (!(await bothCallUnspent(index.has(o) ? index.get(o) : undefined, d.woc ? () => askWoc(o) : undefined)))
@@ -304,7 +339,18 @@ export async function autoResyncCoins(d: AutoResyncDeps): Promise<AutoResyncRepo
     delete cleared[o];
   }
   const verifiedBy = mode === 'full' && d.woc ? 'index+woc' : 'index';
-  return { checked: coins.length, released, restored, cleared, mode, mismatches, unchecked, verifiedBy, gone };
+  return {
+    checked: coins.length,
+    released,
+    restored,
+    cleared,
+    mode,
+    mismatches,
+    unchecked,
+    unanswered,
+    verifiedBy,
+    gone,
+  };
 }
 
 export const AUTO_RESYNC_KEY = 'bwxAutoCoinResync';
@@ -324,7 +370,14 @@ export const AUTO_RESYNC_FOREGROUND_GAP_MS = 60 * 1000;
 
 export type AutoResyncState = Record<
   string,
-  { at?: number; lightAt?: number; fgAt?: number; cleared?: Record<string, string> }
+  {
+    at?: number;
+    lightAt?: number;
+    fgAt?: number;
+    /** When a run last got an answer about every coin the balance counts (services/balanceCheck.ts). */
+    okAt?: number;
+    cleared?: Record<string, string>;
+  }
 >;
 
 /**
@@ -387,7 +440,17 @@ export async function runAutoResyncIfDue(
       const before = await read();
       await kv.set({ [AUTO_RESYNC_KEY]: { ...before, [identityKey]: { ...before[identityKey], ...stamp } } });
     });
-    const report = await autoResyncCoins({ ...deps, mode });
+    const report = await autoResyncCoins({
+      ...deps,
+      mode,
+      onAnswered: () =>
+        withStateWrite(async () => {
+          const latest = await read();
+          await kv.set({
+            [AUTO_RESYNC_KEY]: { ...latest, [identityKey]: { ...latest[identityKey], okAt: Date.now() } },
+          });
+        }),
+    });
     await withStateWrite(async () => {
       const latest = await read();
       // Coins cleared by someone else while this ran (the send check and the heal, recordAutoCleared) are kept, so
@@ -398,7 +461,12 @@ export async function runAutoResyncIfDue(
       await kv.set({
         [AUTO_RESYNC_KEY]: {
           ...latest,
-          [identityKey]: { ...latest[identityKey], ...stamp, cleared: { ...report.cleared, ...meanwhile } },
+          [identityKey]: {
+            ...latest[identityKey],
+            ...stamp,
+            ...(mode !== 'foreground' && !report.unanswered ? { okAt: Date.now() } : {}),
+            cleared: { ...report.cleared, ...meanwhile },
+          },
         },
       });
     });

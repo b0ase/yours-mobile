@@ -35,7 +35,8 @@ export type Entry = {
 };
 
 export const BUNDLE_CONTENT_VERSION = 1;
-export type Bundle = { v: 1; accounts: Record<string, Entry> };
+/** `out`: accounts the user took out of the copy, so a device that still has one doesn't send it back. */
+export type Bundle = { v: 1; accounts: Record<string, Entry>; out?: Record<string, true> };
 export const emptyBundle = (): Bundle => ({ v: BUNDLE_CONTENT_VERSION, accounts: {} });
 
 const str = (v: unknown): v is string => typeof v === 'string';
@@ -107,7 +108,12 @@ export const parseBundle = (text: string): Bundle | 'newer' | null => {
       meta: cleanMeta(e.meta),
     };
   }
-  return { v: BUNDLE_CONTENT_VERSION, accounts };
+  const out = obj(j.out) ? Object.keys(j.out).filter((id) => !accounts[id]) : [];
+  return {
+    v: BUNDLE_CONTENT_VERSION,
+    accounts,
+    ...(out.length ? { out: Object.fromEntries(out.map((id) => [id, true as const])) } : {}),
+  };
 };
 
 /** Rebuild an account's keys from an entry. Throws when they don't give the addresses the entry names. */

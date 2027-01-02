@@ -13,6 +13,8 @@ export const RESERVED_PROTOCOLS: readonly Protocol[] = [
   [0, 'onesat'],
   // xInvites vault keys (src/mobile/chat/xInvites.ts).
   [0, 'bwx xinvites'],
+  // Locks half-written chat messages on this device (src/mobile/chat/drafts.ts).
+  [0, 'bwx chat drafts'],
   // bTrust owner / heir keys (src/mobile/btrust/inheritance.ts).
   [1, 'btrust'],
   // Token registry manifest signer (src/mobile/exchange/registry/manifest.ts).
@@ -51,6 +53,7 @@ export const RESERVED_PROTOCOLS: readonly Protocol[] = [
   [2, 'bcorp offer'],
   [2, 'bwx partnership'],
   [2, 'bwx escrow'],
+  [2, 'bwx escrow key owner'],
   [2, 'bwx commission terms'],
   // Private token deal lock keys and the holder's seed-only beacon keys (src/mobile/deals/dealLock.ts). A site that
   // could sign with them could co-sign a move of the user's deal-locked tokens.
@@ -103,6 +106,11 @@ export const EXTERNAL_OK: readonly (readonly [number, string, string])[] = [
   // Sign-in protocols: createSignature only over the caller's own challenge, bound to its real origin
   // (services/signInBinding.ts).
   [2, 'bwallet sign in', 'Sign in with bWalletX (bwalletx-connect, bit-sign, bChatX): origin-bound (signInBinding.ts)'],
+  [
+    2,
+    'bwallet service link',
+    'Linking a partner service (bit-sign b-service-rules.ts): origin-bound (signInBinding.ts)',
+  ],
   [
     2,
     'bwalletx id sign in',

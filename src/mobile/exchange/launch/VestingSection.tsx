@@ -1,3 +1,4 @@
+import { usePayments } from '../../../hooks/usePayments';
 import { useCallback, useEffect, useState } from 'react';
 import { Lock as LockIcon } from 'lucide-react';
 import { useServiceContext } from '../../../hooks/useServiceContext';
@@ -112,6 +113,7 @@ export const KeepForYourself = ({
 /** Token page: the creator's public vesting receipt (checked on chain) and, for the creator, Claim. */
 export const CreatorVesting = ({ tokenId }: { tokenId: string }) => {
   const { apiContext } = useServiceContext();
+  const payOnce = usePayments(apiContext);
   const [pub, setPub] = useState<VerifiedVesting | null | undefined>(undefined);
   const [mine, setMine] = useState<VestRow[]>([]);
   const [height, setHeight] = useState(0);
@@ -154,20 +156,21 @@ export const CreatorVesting = ({ tokenId }: { tokenId: string }) => {
   };
 
   const lockPlan = savedVestPlan(tokenId) ?? defaultVestPlan();
-  const lockNow = async () => {
-    setBusy(true);
-    setError('');
-    setMsg('');
-    try {
-      const v = await lockVestingLater(apiContext, tokenId, lockPlan);
-      setMsg(`Locked. Txid ${v.txid}`);
-      load();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+  const lockNow = () =>
+    payOnce('lock', async (apiContext) => {
+      setBusy(true);
+      setError('');
+      setMsg('');
+      try {
+        const v = await lockVestingLater(apiContext, tokenId, lockPlan);
+        setMsg(`Locked. Txid ${v.txid}`);
+        load();
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setBusy(false);
+      }
+    });
 
   if (pub === undefined && mine.length === 0 && !canLock) return null;
   const r = pub?.receipt;

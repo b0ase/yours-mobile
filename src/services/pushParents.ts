@@ -53,6 +53,8 @@ import {
   versionsOf,
   type Versions,
 } from './pushLate';
+import { BALANCE_SWITCHES } from './balanceSwitches';
+import { heldAsRead, holdPlans, pushBegins, _servers, type Read } from './plansOnPage';
 import { _forgetLocalCancels, withoutLocalCancels } from './localCancel';
 import { passTx } from './pushPassStore';
 
@@ -512,14 +514,29 @@ export async function readPushPage(
       lateRefused(key);
     } else pass = rebase();
   } else if (!fresh) pass = rebase();
+  // From the start again: what an earlier push read and kept here (below) is read again too.
+  if (fresh) pass = { ...pass, ahead: Object.fromEntries(Object.entries(pass.ahead).filter(([, n]) => n > 0)) };
   const current = pass;
   pendingVersions.delete(key);
 
   const own = Object.fromEntries(
     ORDER.map(([, name]) => [name, Math.max(0, server[name] - (current.ahead[name] ?? 0))]),
   );
-  const ownArgs: PushArgs = { ...args, offsets: ORDER.map(([, name]) => ({ name, offset: own[name] })) };
-  const page = await read(ownArgs);
+  let ownArgs: PushArgs = { ...args, offsets: ORDER.map(([, name]) => ({ name, offset: own[name] })) };
+  let page = await read(ownArgs);
+  // A payment only planned stays here (services/plansOnPage.ts): read, and not sent. A page of nothing else isn't the
+  // end of the pass: the next one is read at once.
+  const heldBack: Record<string, number> = {};
+  if (fresh) pushBegins(key);
+  let held: Read = {};
+  while (BALANCE_SWITCHES.plansStayHome && !_servers.has(store)) {
+    held = await holdPlans(store as never, page as Record<string, unknown>, key);
+    if (!Object.keys(held).length) break;
+    if (ORDER.some(([k]) => (page[k] as Rows)?.length)) break;
+    for (const [k, rows] of Object.entries(held)) heldBack[k] = (heldBack[k] ?? 0) + rows.length;
+    ownArgs = { ...args, offsets: ORDER.map(([k, name]) => ({ name, offset: own[name] + (heldBack[k] ?? 0) })) };
+    page = await read(ownArgs);
+  }
   // Everything the cursor asks for has gone: the rows of ours it has passed (services/pushLate.ts), on the page that
   // would have ended the pass (every entity read in full, so rows can be added to any).
   const ended = ORDER.every(([k]) => Array.isArray(page[k]) && !page[k]!.length);
@@ -554,6 +571,9 @@ export async function readPushPage(
     // None of these rows is counted by the cursor: all of them come off the backup's offsets.
     for (const [k] of ORDER) if (page[k]?.length) report.net[k] = page[k]!.length;
   }
+  for (const [k, rows] of Object.entries(held))
+    heldBack[k] = (heldBack[k] ?? 0) + heldAsRead(k, rows, page[k as PageKey] as Rows);
+  for (const [k, n] of Object.entries(heldBack)) report.net[k as PageKey] = (report.net[k as PageKey] ?? 0) - n;
   pendingVersions.set(key, versionsOf(page as Record<string, unknown>, late));
 
   // Ids this page carries: filed once the backup commits it (the next page's offsets show it).

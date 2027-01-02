@@ -4,7 +4,7 @@
 // bit-sign is only the mailbox (src/lib/commission-store.ts); nothing here is custodial.
 import { assertCommissionsCreateEnabled, COMMISSIONS_CREATE_ENABLED } from '../chat/commissions';
 import { sendBsv21, type OneSatContext } from '@1sat/actions';
-import { P2PKH, PublicKey, Transaction } from '@bsv/sdk';
+import { P2PKH, ProtoWallet, PublicKey, Transaction, Utils } from '@bsv/sdk';
 import { withExtraOutput } from '../airdrops/note';
 import { broadcastRaw } from '../pots/potSend';
 import { guardedSendBsv21 } from '../../services/tokenSpendGuard';
@@ -83,6 +83,47 @@ export async function signTerms(
   return { identityKey: publicKey, signature: hex(signature) };
 }
 
+/**
+ * Who an escrow key belongs to. The server passes the other parties' keys along, and two of them move the reward, so
+ * each comes with its owner's signature: the identity key of the person (or the arbiter) whose role it is, over this
+ * escrow, this role and this key.
+ */
+const ESCROW_KEY_PROTOCOL: [2, string] = [2, 'bwx escrow key owner'];
+const keyWords = (escrowId: string, k: Pick<RoleKey, 'role' | 'pubkey'>) =>
+  Array.from(new TextEncoder().encode(`bwx escrow key\n${escrowId}\n${k.role}\n${k.pubkey.toLowerCase()}`));
+
+/** This wallet's escrow key for a role, signed as its own. */
+export async function ownEscrowKey(ctx: OneSatContext, escrowId: string, role: RoleKey['role']): Promise<RoleKey> {
+  const pubkey = await escrowPubKey(ctx, escrowId);
+  const { signature } = await ctx.wallet.createSignature({
+    protocolID: ESCROW_KEY_PROTOCOL,
+    keyID: escrowId,
+    counterparty: 'anyone',
+    data: keyWords(escrowId, { role, pubkey }),
+  });
+  return { role, pubkey, signature: hex(signature) };
+}
+
+/** Throws unless `owner` (an identity key the caller looked up itself) signed this key for this role and escrow. */
+export async function checkEscrowKey(escrowId: string, k: RoleKey, owner: string): Promise<void> {
+  const ok =
+    !!k.signature &&
+    /^([0-9a-f]{2})+$/i.test(k.signature) &&
+    (await new ProtoWallet('anyone')
+      .verifySignature({
+        protocolID: ESCROW_KEY_PROTOCOL,
+        keyID: escrowId,
+        counterparty: owner,
+        data: keyWords(escrowId, k),
+        signature: Utils.toArray(k.signature, 'hex'),
+      })
+      .then(
+        (r) => r.valid,
+        () => false,
+      ));
+  if (!ok) throw new Error(`Couldn't check that the ${k.role}'s key is theirs, so nothing was locked.`);
+}
+
 async function signEscrowInput(ctx: OneSatContext, p: WireProposal): Promise<WireProposal> {
   const myKey = await escrowPubKey(ctx, p.escrowId);
   const { signature } = await ctx.wallet.createSignature({
@@ -115,8 +156,10 @@ export async function fundEscrow(
     escrowId: string;
     tokenId: string;
     amt: bigint;
-    arbiterKey: string;
-    delivererKey?: string | null;
+    arbiter: RoleKey;
+    deliverer?: RoleKey | null;
+    /** The identity keys those two must belong to, looked up by this wallet. */
+    owners: { arbiter: string; deliverer?: string };
     deadline: Date;
     /** This wallet's token receive address (where a refund lands). */
     posterAddress: string;
@@ -127,12 +170,16 @@ export async function fundEscrow(
   // Escrow ruling §6: no new escrow with the room arbiter's key. Refused here, before any key is derived or any
   // token moves, so no caller can create one. Settling a funded escrow does not come through this function.
   assertCommissionsCreateEnabled(createEnabled);
+  if (a.arbiter.role !== 'arbiter' || (a.deliverer && a.deliverer.role !== 'deliverer'))
+    throw new Error('Unexpected escrow keys; nothing was locked.');
+  await checkEscrowKey(a.escrowId, a.arbiter, a.owners.arbiter);
+  if (a.deliverer) await checkEscrowKey(a.escrowId, a.deliverer, a.owners.deliverer ?? '');
   const posterKey = await escrowPubKey(ctx, a.escrowId);
   const reserveKey = await reservePubKey(ctx, a.escrowId);
   const keys: RoleKey[] = [
     { role: 'poster', pubkey: posterKey },
-    { role: 'arbiter', pubkey: a.arbiterKey.toLowerCase() },
-    ...(a.delivererKey ? [{ role: 'deliverer' as const, pubkey: a.delivererKey.toLowerCase() }] : []),
+    { role: 'arbiter', pubkey: a.arbiter.pubkey.toLowerCase() },
+    ...(a.deliverer ? [{ role: 'deliverer' as const, pubkey: a.deliverer.pubkey.toLowerCase() }] : []),
   ];
   const escrow: Escrow = { escrowId: a.escrowId, tokenId: a.tokenId, amt: a.amt, keys };
   const script = escrowScript(escrow);
@@ -207,12 +254,24 @@ export function escrowFromRow(
   };
 }
 
-/** Poster accepts an entry: build + sign the release to the entrant's payout address. Body for POST {accept}. */
+export const NOT_THEIR_ADDRESS =
+  "The address in this entry isn't the one that belongs to the person who made it. Nothing was signed. If they changed wallets, ask them to deliver again.";
+
+/**
+ * Poster accepts an entry: build + sign the release to the entrant's payout address. Body for POST {accept}.
+ * `theirs`: the address this wallet looked up for the person who made the entry. The one in the entry came through the
+ * server, so it is only paid when it is that one.
+ */
 export async function acceptRelease(
   ctx: OneSatContext,
   row: Parameters<typeof escrowFromRow>[0],
   entry: { id: string; payout_address: string; content_sha256: string | null },
+  theirs: string,
 ): Promise<Record<string, unknown>> {
+  if (!theirs || entry.payout_address !== theirs) throw new Error(NOT_THEIR_ADDRESS);
+  const mine = await escrowPubKey(ctx, row.id);
+  if (!row.pubkeys.some((k) => k.role === 'poster' && k.pubkey.toLowerCase() === mine))
+    throw new Error("This escrow isn't the one you locked. Nothing was signed.");
   const { escrow, funding } = escrowFromRow(row, await reservePubKey(ctx, row.id));
   const unsigned = await buildSettlement(
     { kind: 'release', escrow, funding, payTo: entry.payout_address, contentSha256: entry.content_sha256 },

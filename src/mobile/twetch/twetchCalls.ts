@@ -36,7 +36,7 @@ import {
   feeLabel,
   loginTitle,
   postTitle,
-  previewText,
+  postNotes,
   signChallenge,
   validateChallenge,
   validatePostParams,
@@ -56,7 +56,18 @@ export const DISABLED_CODE = 'NOT_SUPPORTED';
 /** What the sheet shows. `kind: 'login'` has no text / fee. */
 export type TwetchAsk =
   | { kind: 'login'; host: string; handle: string; proven: boolean }
-  | { kind: 'post'; host: string; handle: string; proven: boolean; preview: string; reply: boolean; fee: string };
+  | {
+      kind: 'post';
+      host: string;
+      handle: string;
+      proven: boolean;
+      /** The whole text, exactly as it is signed. */
+      preview: string;
+      /** Its length when it is long, what it replies to, its files (twetchPost.ts postNotes). */
+      notes: string[];
+      reply: boolean;
+      fee: string;
+    };
 
 type CreateActionResult = { tx?: number[]; txid?: string };
 export type TwetchWallet = {
@@ -75,7 +86,9 @@ export type TwetchDeps = {
    * disconnected. Always given: there is no falling back to the origin a caller claims.
    */
   grantKey: string;
-  ask?: (a: TwetchAsk) => Promise<boolean>;
+  ask?: (a: TwetchAsk, key?: string) => Promise<boolean>;
+  /** USB security on: the key must be there. Called after any sheet, right before the Twetch key is used for a site. */
+  present?: () => Promise<void>;
   /** Background watch after hand-off (tests replace it). */
   settle?: (wallet: TwetchWallet, txid: string) => void;
   now?: () => number;
@@ -94,6 +107,10 @@ const LOCKED = err('LOCKED', `${APP_NAME} is locked. Unlock it and try again.`);
 const NOT_LINKED = err(NOT_LINKED_CODE, `Link your Twetch account in ${APP_NAME} first (Settings › Twetch).`);
 const NEEDS_CONNECT = err(NEEDS_CONNECT_CODE, `Connect this site to ${APP_NAME} first.`);
 const DENIED = err(USER_DENIED_CODE, USER_DENIED_MESSAGE);
+/** A post is built before its sheet (the fee comes from it), which holds coins: one at a time for a site, a few in all. */
+const posting = new Set<string>();
+const POSTS_AT_ONCE = 3;
+const BUSY = err('BUSY', `A post is already waiting for an answer in ${APP_NAME}.`);
 
 const hostOf = (origin: string) => {
   try {
@@ -105,15 +122,23 @@ const hostOf = (origin: string) => {
 
 /* ---------- the sheet queue (TwetchHost shows it) ---------- */
 
-type Pending = { ask: TwetchAsk; resolve: (ok: boolean) => void };
+type Pending = { ask: TwetchAsk; key?: string; resolve: (ok: boolean) => void };
 let pending: Pending[] = [];
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((f) => f());
-export const askTwetch = (ask: TwetchAsk): Promise<boolean> =>
+export const askTwetch = (ask: TwetchAsk, key?: string): Promise<boolean> =>
   new Promise((resolve) => {
-    pending.push({ ask, resolve });
+    pending.push({ ask, key, resolve });
     emit();
   });
+/** Takes down the sheets of one pairing (it ended), or all of them (the wallet locked or opened another account). */
+export const dropTwetchAsks = (key?: string) => {
+  const gone = pending.filter((p) => key === undefined || p.key === key);
+  if (!gone.length) return;
+  pending = pending.filter((p) => !gone.includes(p));
+  gone.forEach((p) => p.resolve(false));
+  emit();
+};
 export const currentTwetchAsk = (): TwetchAsk | null => pending[0]?.ask ?? null;
 export const answerTwetch = (ok: boolean) => {
   const [p, ...rest] = pending;
@@ -167,6 +192,12 @@ export async function handleTwetchCall(
   const ask = deps.ask ?? askTwetch;
   const host = hostOf(origin);
   const { grantKey } = deps;
+  // The site may be disconnected, or the wallet locked, while a sheet is up: asked again before anything is signed.
+  const still = async () => {
+    const at = await deps.mayRead().catch(() => 'locked' as const);
+    return at === 'yes' || (at === 'not-connected' && may === 'not-connected');
+  };
+  let building = false;
   try {
     if (action === TWETCH_LOGIN) {
       const v = validateChallenge(params, deps.now?.() ?? Date.now());
@@ -174,9 +205,12 @@ export async function handleTwetchCall(
       if (!link) return NOT_LINKED;
       const key = await deps.store.key(); // refuses on a key / account mismatch
       if (!link.loginSites?.includes(grantKey)) {
-        if (!(await ask({ kind: 'login', host, handle: twetchHandle(link), proven: deps.proven }))) return DENIED;
+        if (!(await ask({ kind: 'login', host, handle: twetchHandle(link), proven: deps.proven }, grantKey)))
+          return DENIED;
+        if (!(await still())) return DENIED;
         await deps.store.addLoginSite(grantKey);
       }
+      await deps.present?.();
       const pub = key.toPublicKey();
       return {
         result: { signature: signChallenge(v.challenge, key), publicKey: pub.toString(), address: pub.toAddress() },
@@ -189,6 +223,7 @@ export async function handleTwetchCall(
       // No sheet here, on purpose: the user approved this exact post (text + fee) on the buildPost sheet moments
       // ago, and validateSignRequest only lets through a POST /v1/posts whose body is that same txHex and text for
       // the same site. The signature registers the already-approved post with Twetch; it cannot pay or post more.
+      await deps.present?.();
       return { result: { signature: bsmSign(Utils.toArray(signRequestString(v), 'utf8'), key) } };
     }
     if (action !== TWETCH_POST) return err(DISABLED_CODE, `${action} is not supported.`);
@@ -198,6 +233,9 @@ export async function handleTwetchCall(
     if (!deps.wallet) return LOCKED;
     const key = await deps.store.key();
     const script = buildPostScript(input, key, deps.now?.() ?? Date.now());
+    if (posting.has(grantKey) || posting.size >= POSTS_AT_ONCE) return BUSY;
+    posting.add(grantKey);
+    building = true;
     const r = await deps.wallet.createAction({
       description: input.replyTxid ? 'Reply on Twetch' : 'Post on Twetch',
       outputs: [{ lockingScript: script, satoshis: 0, outputDescription: 'Twetch post' }],
@@ -215,16 +253,22 @@ export async function handleTwetchCall(
       if (!post || post.satoshis !== 0) return err('ERROR', 'The wallet changed the post output.');
       const fee = tx.getFee();
       const rate = await deps.bsvUsd().catch(() => 0);
-      const ok = await ask({
-        kind: 'post',
-        host,
-        handle: twetchHandle(link),
-        proven: deps.proven,
-        preview: previewText(input.text),
-        reply: !!input.replyTxid,
-        fee: feeLabel(fee, rate),
-      });
+      const ok = await ask(
+        {
+          kind: 'post',
+          host,
+          handle: twetchHandle(link),
+          proven: deps.proven,
+          preview: input.text,
+          notes: postNotes(input),
+          reply: !!input.replyTxid,
+          fee: feeLabel(fee, rate),
+        },
+        grantKey,
+      );
       if (!ok) return DENIED;
+      if (!(await still())) return DENIED;
+      await deps.present?.();
       const txHex = tx.toHex();
       handedOff = true;
       rememberBuilt(grantKey, { txHex, text: input.text, reply: !!input.replyTxid, fee }, deps.now?.() ?? Date.now());
@@ -236,6 +280,8 @@ export async function handleTwetchCall(
   } catch (e) {
     if (e instanceof TwetchKeyMismatch) return err(KEY_MISMATCH_CODE, e.message);
     return err('ERROR', siteFundsText(e instanceof Error ? e.message : String(e)));
+  } finally {
+    if (building) posting.delete(grantKey);
   }
 }
 

@@ -2,6 +2,9 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { LockingScript, MerklePath, P2PKH, PrivateKey, Transaction, Utils } from '@bsv/sdk';
 import {
+  currentTwetchAsk,
+  dropTwetchAsks,
+  askTwetch,
   BAD_REQUEST_CODE,
   DISABLED_CODE,
   KEY_MISMATCH_CODE,
@@ -346,6 +349,7 @@ describe('twetch.buildPost', () => {
         handle: '@dagashi',
         proven: true,
         preview: 'gm Twetch',
+        notes: ['A reply to cccccc…cccc'],
         reply: true,
         fee: 'under $0.01',
       },
@@ -611,5 +615,86 @@ describe('approvals of a pairing are its own', () => {
     const src = readFileSync(new URL('../pair/sessions.ts', import.meta.url), 'utf8');
     const call = src.slice(src.indexOf('await handleTwetchCall('), src.indexOf('await handlePairLoginCall('));
     expect(call).toContain('grantKey: keyOf(l.stored)');
+  });
+});
+
+describe('with USB security on', () => {
+  const link = () => {
+    const key = PrivateKey.fromRandom();
+    return fakeStore(key, linkFor(key, { loginSites: [ORIGIN] }));
+  };
+  const challenge = { challenge: CHALLENGE };
+
+  test('a remembered sign-in still needs the key there; without it nothing is signed', async () => {
+    let checks = 0;
+    const ok = depsFor({ store: link().store, present: async () => void checks++ });
+    expect(await handleTwetchCall(TWETCH_LOGIN, challenge, ORIGIN, ok.deps)).toHaveProperty('result.signature');
+    expect([checks, ok.asks.length]).toEqual([1, 0]);
+    const gone = depsFor({ store: link().store, present: () => Promise.reject(new Error('no key')) });
+    expect(await handleTwetchCall(TWETCH_LOGIN, challenge, ORIGIN, gone.deps)).toEqual({
+      error: { code: 'ERROR', message: expect.stringContaining('no key') },
+    });
+  });
+});
+
+describe('the whole post on the sheet, and sheets that are taken down', () => {
+  const setUp = (over: Partial<TwetchDeps> = {}) => {
+    const key = PrivateKey.fromRandom();
+    const { store, state } = fakeStore(key, linkFor(key));
+    const { wallet, calls } = fakeWallet();
+    return { ...depsFor({ store, wallet, ...over }), calls, state };
+  };
+  test('a long post is shown whole, with its length and its files', async () => {
+    const { deps, asks } = setUp();
+    const text = `${'a'.repeat(5000)} the end`;
+    await handleTwetchCall(TWETCH_POST, { text, files: [`b://${'cd'.repeat(32)}`] }, ORIGIN, deps);
+    expect(asks[0]).toMatchObject({
+      preview: text,
+      notes: ['5,008 characters. Scroll to read all of it.', 'With 1 file: cdcdcd…cdcd'],
+    });
+  });
+  test('one post at a time for a site, three in all; the next can come once it is answered', async () => {
+    const answers: ((ok: boolean) => void)[] = [];
+    const ask = () => new Promise<boolean>((r) => void answers.push(r));
+    const { deps, calls } = setUp({ ask });
+    const from = (site: string) => handleTwetchCall(TWETCH_POST, { text: 'gm' }, site, { ...deps, grantKey: site });
+    const waiting = ['https://a.test', 'https://b.test', 'https://c.test'].map(from);
+    while (answers.length < 3) await new Promise((r) => setTimeout(r, 5));
+    for (const site of ['https://a.test', 'https://d.test'])
+      expect(await from(site)).toMatchObject({ error: { code: 'BUSY' } });
+    expect(calls.create).toHaveLength(3);
+    answers.forEach((r) => r(false));
+    await Promise.all(waiting);
+    expect(calls.abort).toHaveLength(3);
+    const again = from('https://a.test');
+    while (answers.length < 4) await new Promise((r) => setTimeout(r, 5));
+    answers[3](true);
+    expect(await again).toMatchObject({ result: { txid: expect.any(String) } });
+  });
+  test('a yes given after the site was disconnected or the wallet locked does nothing', async () => {
+    for (const after of ['not-connected', 'locked'] as const)
+      for (const [action, params] of [
+        [TWETCH_POST, { text: 'gm' }],
+        [TWETCH_LOGIN, { challenge: CHALLENGE }],
+      ] as const) {
+        let now: 'yes' | typeof after = 'yes';
+        const ask = async () => ((now = after), true);
+        const { deps, calls, state } = setUp({ ask, mayRead: async () => now });
+        expect(await handleTwetchCall(action, params, ORIGIN, deps)).toMatchObject({
+          error: { code: USER_DENIED_CODE },
+        });
+        expect(calls.abort).toHaveLength(calls.create.length);
+        expect(state.sites).toEqual([]);
+      }
+  });
+  test('dropping a pairing takes down its own sheets only; no key takes down all', async () => {
+    const ask = { kind: 'login', host: 'a.test', handle: '@a', proven: false } as const;
+    const [one, two, three] = [askTwetch(ask, 'k1'), askTwetch(ask, 'k2'), askTwetch(ask, 'k2')];
+    dropTwetchAsks('k1');
+    expect(await one).toBe(false);
+    expect(currentTwetchAsk()).not.toBeNull();
+    dropTwetchAsks();
+    expect(await Promise.all([two, three])).toEqual([false, false]);
+    expect(currentTwetchAsk()).toBeNull();
   });
 });

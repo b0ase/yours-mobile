@@ -9,6 +9,7 @@ import {
   forwardTarget,
   parseRecipient,
   resolveRecipient,
+  signedLabel,
   trustResolvedKey,
   type Fetch,
 } from './names';
@@ -111,6 +112,16 @@ describe('forwarded names', () => {
     // A token send to the same name: the card refuses (no ord address), so no "same owner" line beside the refusal.
     expect(destinationFor(r, 'token').ok).toBe(false);
     expect(forwardLabel(r, 'token')).toBeUndefined();
+  });
+
+  test('the signed line says first time until the payer has trusted the key, then that it matches', async () => {
+    mem.clear();
+    const owner = wallet(43);
+    const f = host({ pubkey: owner.key, binding: await bindingFrom(owner, 'ann', 1) });
+    const ask = async () => signedLabel(await resolveRecipient(f, parseRecipient('ann@bwallet.space')));
+    expect(await ask()).toEqual({ known: false, text: expect.stringMatching(/^First time here: signed by the key/) });
+    trustCurrentKey('ann', owner.key, 1);
+    expect(await ask()).toEqual({ known: true, text: expect.stringContaining('matches the key you know') });
   });
 
   test('another name served with no forward is a mismatch: never paid, clear message', async () => {

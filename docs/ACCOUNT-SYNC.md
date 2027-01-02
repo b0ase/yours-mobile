@@ -13,7 +13,9 @@ that has the main account reads the copy, adds what it doesn't have, and sends w
 
 - **Main account:** the one the user picks when turning it on (the open account by default). The same one must be
   picked on every device. Agent accounts and pots can't be it, because an agent account's keys are made to be exported.
-- **Included without asking:** accounts made by Add account › New account, agent accounts and pots.
+- **Ticked to begin with:** accounts made by Add account › New account, agent accounts and pots. Each can be unticked
+  before syncing is turned on, and one left out stays out until the user includes it: on a shared device an account made
+  here can be someone else's. One made later, while syncing is on, goes in by itself.
 - **Asked first:** everything else. A restored or imported account, or one that was here before this feature, stays on
   this device until the user taps Include. It may be someone else's.
 - **Removed on a device** (Delete account): stays removed there, stays in the copy and on other devices, and "Bring

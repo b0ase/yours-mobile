@@ -1,7 +1,7 @@
 import { useContext, useEffect, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { BottomMenuContext } from '../../contexts/BottomMenuContext';
-import { opensWalletNfts, routeFor, TAB_TAP } from './tabs';
+import { onTabRoute, opensWalletNfts, routeFor, TAB_SHOW, TAB_TAP } from './tabs';
 import { setWalletKind } from '../wallet/walletKind';
 import { exchangeTabShown } from '../region/region';
 
@@ -33,8 +33,9 @@ export const useBottomMenu = () => {
     if (opensWalletNfts(context.selected)) setWalletKind('nfts');
     // The Exchange tab opens in every region (the UK gets the UK shape inside, region.ts exchangeShape).
     const route = routeFor(context.selected, exchangeTabShown());
-    // Already there (e.g. the phone layout swiped to it): don't push a duplicate history entry.
-    if (route && path.current !== route) navigate(route);
+    // Already there (e.g. the phone layout swiped to it): don't push a duplicate history entry. An open room is Chat's
+    // screen too: a notice for it, after a reload on the room's address, leaves it open.
+    if (route && !onTabRoute(path.current, route)) navigate(route);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [context.selected]);
 
@@ -44,8 +45,17 @@ export const useBottomMenu = () => {
       const route = routeFor((e as CustomEvent<string>).detail, exchangeTabShown());
       if (route && path.current !== route) navigate(route);
     };
+    // Asked for by a notification, not the bar: an open room keeps its address, and so stays open.
+    const onShow = (e: Event) => {
+      const route = routeFor((e as CustomEvent<string>).detail, exchangeTabShown());
+      if (route && !onTabRoute(path.current, route)) navigate(route);
+    };
     window.addEventListener(TAB_TAP, onTap);
-    return () => window.removeEventListener(TAB_TAP, onTap);
+    window.addEventListener(TAB_SHOW, onShow);
+    return () => {
+      window.removeEventListener(TAB_TAP, onTap);
+      window.removeEventListener(TAB_SHOW, onShow);
+    };
   }, [navigate]);
 
   return context;

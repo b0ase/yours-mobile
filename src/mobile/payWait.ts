@@ -177,6 +177,16 @@ export const paidOnChain =
     }
   };
 
+/**
+ * Is a payment seen on the chain this attempt's? Somebody else can pay the same address the same amount, so when the
+ * wallet lists this attempt under another transaction, it isn't. When it lists none (a reload, a stalled answer) or
+ * doesn't answer, the chain's word is all there is.
+ */
+const landedIsOurs = (landed: string | true, listed: { txid?: string }[] | null): boolean => {
+  const own = (listed ?? []).flatMap((a) => (a.txid ? [a.txid.toLowerCase()] : []));
+  return landed === true || !own.length || own.includes(landed.toLowerCase());
+};
+
 export type Resolution = { state: 'sent'; txid: string } | { state: 'pending' } | { state: 'none' } | { state: 'free' };
 
 /**
@@ -191,9 +201,13 @@ export async function resolvePending(
   const p = getPending(key);
   if (!p) return { state: 'free' };
   /** Seen without the wallet (the chain, or the receiver's word): sent, whatever the wallet says. */
-  const seen = async (): Promise<Resolution | null> => {
+  const list = () =>
+    withTimeout(wallet.listActions({ labels: [p.label], limit: 5 }), LOOK_MS, 'listActions')
+      .then((r) => r.actions)
+      .catch(() => null);
+  const seen = async (held?: { txid?: string }[] | null): Promise<Resolution | null> => {
     const l = o.landed ? await o.landed().catch(() => null) : null;
-    if (!l) return null;
+    if (!l || !landedIsOurs(l, held === undefined ? await list() : held)) return null;
     inFlight.delete(key);
     clearPending(key);
     return { state: 'sent', txid: l === true ? '' : l };
@@ -201,11 +215,9 @@ export async function resolvePending(
   if (inFlight.has(key)) return (await seen()) ?? { state: 'pending' };
   const now = o.now ?? Date.now();
   const old = now - p.at > (o.giveUpMs ?? PENDING_GIVE_UP_MS);
-  const listed = await withTimeout(wallet.listActions({ labels: [p.label], limit: 5 }), LOOK_MS, 'listActions')
-    .then((r) => r.actions)
-    .catch(() => null);
+  const listed = await list();
   // The wallet didn't answer: only the chain can tell. Otherwise keep the block.
-  if (!listed) return (await seen()) ?? { state: 'pending' };
+  if (!listed) return (await seen(null)) ?? { state: 'pending' };
   const a = listed.find((x) => x.status && OUT.has(x.status) && x.txid) ?? listed.find((x) => x.txid) ?? listed[0];
   const txid = a?.txid ?? p.txid;
   if (a?.status && OUT.has(a.status) && txid) {
@@ -219,7 +231,7 @@ export async function resolvePending(
       return { state: 'sent', txid };
     }
   }
-  const landed = await seen();
+  const landed = await seen(listed);
   if (landed) return landed;
   // Signed and queued: the wallet's sender settles it. Built and not handed over: it may still go until it is old.
   if (a?.status && QUEUED.has(a.status)) return { state: 'pending' };
@@ -339,11 +351,13 @@ export async function payWithin<T extends { txid?: string }>(o: {
   let told = false; // already answered "Sent" below: the late answer only refines the record, no second notice
   void run.then(finish).then((s) => (told && s.outcome === 'sent' ? undefined : settle(s)));
   // It may be out already (the answer lost on the way back): the wallet's own list says so.
-  const look = await withTimeout(o.wallet.listActions({ labels: [label], limit: 5 }), LOOK_MS, 'listActions')
-    .then((r) => r.actions.find((a) => a.status && OUT.has(a.status) && a.txid)?.txid ?? null)
+  const held = await withTimeout(o.wallet.listActions({ labels: [label], limit: 5 }), LOOK_MS, 'listActions')
+    .then((r) => r.actions)
     .catch(() => null);
+  const look = held?.find((a) => a.status && OUT.has(a.status) && a.txid)?.txid ?? null;
   // Or it went out and the answer stalled after the broadcast (RB's dba9333f…): the chain, or the receiver, says so.
-  const landed = look ?? (o.landed ? await o.landed().catch(() => null) : null);
+  const seen = look ?? (o.landed ? await o.landed().catch(() => null) : null);
+  const landed = seen && (look || landedIsOurs(seen, held)) ? seen : null;
   if (landed) {
     const txid = landed === true ? '' : landed;
     // Landed: settled, whatever the stalled call does later (its answer only refines the record's txid).

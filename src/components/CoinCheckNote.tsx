@@ -5,16 +5,19 @@ import { coinCheckLine, useCoinCheck } from '../utils/coinCheck';
 export const CoinCheckNote = ({
   short,
   before = '',
+  fmt,
   className,
   style,
 }: {
   short?: 'line' | 'word';
   /** What joins it to the text before it (" · "). */
   before?: string;
+  /** Satoshis in the screen's unit. Left out while amounts are hidden. */
+  fmt?: (sats: number) => string;
   className?: string;
   style?: CSSProperties;
 }) => {
-  const line = coinCheckLine(useCoinCheck(), short);
+  const line = coinCheckLine(useCoinCheck(), short, fmt);
   if (!line) return null;
   return (
     <span role={short === 'word' ? undefined : 'status'} data-testid="coin-check" className={className} style={style}>

@@ -110,12 +110,19 @@ export const localOutbox = (identityKey: string, kv?: KV): Outbox => {
   const write = (list: OutboxEntry[]) => {
     const s = store();
     if (!s) throw new Error('this device has no storage for the Store outbox');
-    s.setItem(key, JSON.stringify(list.slice(-MAX_ENTRIES)));
+    s.setItem(key, JSON.stringify(list));
   };
   return {
     all: read,
     put: (e) => {
-      write([...read().filter((x) => x.txid !== e.txid), { ...e }]);
+      const all = read();
+      const others = all.filter((x) => x.txid !== e.txid);
+      const now = Date.now();
+      // Never push an unfinished payment out to make room: a new one waits until some are settled.
+      const live = others.filter((x) => now - x.at <= OUTBOX_KEEP_MS);
+      if (live.length >= MAX_ENTRIES && others.length === all.length)
+        throw new Error('too many unfinished Store payments on this device');
+      write([...live, { ...e }]);
       const back = read().find((x) => x.txid === e.txid);
       if (!back || back.state !== e.state) throw new Error('the Store outbox did not keep the payment');
     },

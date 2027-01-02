@@ -70,6 +70,8 @@ export type BalanceOptions = {
   accountedFor?: (outpoints: string[]) => Promise<Iterable<string>>;
   /** Of these spenders, the ones whose change here counts now (services/heldOutpoints.ts carriesVia; M5). */
   spenderCarries?: (spenders: string[]) => Promise<Iterable<string>>;
+  /** Counted by the toolbox, and not money (services/sameCoin.ts): change of an unsent payment whose coin another has. */
+  notMoney?: () => Promise<number>;
 };
 
 /**
@@ -86,13 +88,14 @@ export async function balanceSplit(
   opts: BalanceOptions = {},
 ): Promise<BalanceSplit> {
   const heldBefore = await arrivingHeld(opts.accountedFor, opts.spenderCarries);
-  const [funded, waiting, changeOnTheWay] = await Promise.all([
+  const [funded, waiting, changeOnTheWay, notMoney] = await Promise.all([
     wallet.balance(),
     depositBasketSats(wallet).catch(() => 0),
     wallet.listActions ? inFlightChangeSats(wallet as ActionLister).catch(() => 0) : 0,
+    opts.notMoney?.().catch(() => 0) ?? 0,
   ]);
   const { counted, pending } = await arrivingNow(opts.accountedFor, Date.now(), heldBefore, opts.spenderCarries);
-  const total = funded + waiting + changeOnTheWay + counted;
+  const total = Math.max(0, funded + waiting + changeOnTheWay - notMoney) + counted;
   return { total, pending: Math.max(0, Math.min(total, pending)) };
 }
 

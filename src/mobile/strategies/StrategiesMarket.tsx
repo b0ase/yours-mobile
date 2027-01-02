@@ -1,3 +1,4 @@
+import { usePayments } from '../../hooks/usePayments';
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Bot, Loader2, X } from 'lucide-react';
@@ -61,6 +62,7 @@ export const LoadInto = ({ strategy, onDone }: { strategy: Strategy; onDone: () 
 /** Exchange › Strategies (SMART-WALLET-SPEC.md §7). */
 export const StrategiesMarket = () => {
   const { apiContext } = useServiceContext();
+  const payOnce = usePayments(apiContext);
   const { addSnackbar } = useSnackbar();
   const [items, setItems] = useState<Listing[] | null>(null);
   const [error, setError] = useState('');
@@ -85,21 +87,22 @@ export const StrategiesMarket = () => {
   const mine = myStrategies();
   const lockedOwned = owned.filter((o) => !mine[o]);
 
-  const buy = async (l: Listing) => {
-    if (!apiContext) return;
-    setBusy('Buying…');
-    try {
-      const { outpoint, strategy } = await buyStrategy(apiContext, l, rate);
-      rememberStrategy(outpoint, strategy);
-      setBought(strategy);
-      addSnackbar(`Bought ${strategy.name}.`, 'success');
-      refresh();
-    } catch (e) {
-      addSnackbar(e instanceof Error ? e.message : 'Purchase failed', 'error');
-    } finally {
-      setBusy('');
-    }
-  };
+  const buy = (l: Listing) =>
+    payOnce(l.origin, async (apiContext) => {
+      if (!apiContext) return;
+      setBusy('Buying…');
+      try {
+        const { outpoint, strategy } = await buyStrategy(apiContext, l, rate);
+        rememberStrategy(outpoint, strategy);
+        setBought(strategy);
+        addSnackbar(`Bought ${strategy.name}.`, 'success');
+        refresh();
+      } catch (e) {
+        addSnackbar(e instanceof Error ? e.message : 'Purchase failed', 'error');
+      } finally {
+        setBusy('');
+      }
+    });
 
   const unlock = async (outpoint: string) => {
     if (!apiContext) return;

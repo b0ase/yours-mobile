@@ -1,3 +1,4 @@
+import { usePayments } from '../../../hooks/usePayments';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -72,6 +73,7 @@ const MUTED = '#98A2B3';
 
 export const LaunchCoin = () => {
   const { apiContext, chromeStorageService } = useServiceContext();
+  const payOnce = usePayments(apiContext);
   const navigate = useNavigate();
   const { search } = useLocation();
   const rate = useBsvUsd();
@@ -145,50 +147,52 @@ export const LaunchCoin = () => {
     if (!err) setSheet(true);
   };
 
-  const launch = async () => {
-    // Checked before the icon is inscribed, so a blocked launch spends nothing (deployLaunch checks again).
-    if (!allowed) return setSheet(false);
-    const err = check();
-    if (err) {
-      setSheet(false);
-      return setError(err);
-    }
-    setBusy('Launching…');
-    try {
-      const iconOutpoint = icon ? await inscribeIcon(apiContext, icon.file, form.ticker.trim(), 'coin') : null;
-      // No launch fee: the deploy pays only the network; the indexing deposit follows under the same Allow.
-      const res = await deployLaunch(apiContext, form, opts, {
-        icon: iconOutpoint,
-        depositSats: cost.depositSats,
-        vest,
-        curve,
-      });
-      setDoneVest({ plan: vest, form, opts });
-      void showOnWallet(chromeStorageService, res.launch.tokenId);
-      notifyMinted();
-      setSheet(false);
-      setDone({ ...res, depositSats: cost.depositSats });
-    } catch (e) {
-      setSheet(false);
-      setError(e instanceof Error ? e.message : 'Launch failed');
-    } finally {
-      setBusy('');
-    }
-  };
+  const launch = () =>
+    payOnce('launch', async (apiContext) => {
+      // Checked before the icon is inscribed, so a blocked launch spends nothing (deployLaunch checks again).
+      if (!allowed) return setSheet(false);
+      const err = check();
+      if (err) {
+        setSheet(false);
+        return setError(err);
+      }
+      setBusy('Launching…');
+      try {
+        const iconOutpoint = icon ? await inscribeIcon(apiContext, icon.file, form.ticker.trim(), 'coin') : null;
+        // No launch fee: the deploy pays only the network; the indexing deposit follows under the same Allow.
+        const res = await deployLaunch(apiContext, form, opts, {
+          icon: iconOutpoint,
+          depositSats: cost.depositSats,
+          vest,
+          curve,
+        });
+        setDoneVest({ plan: vest, form, opts });
+        void showOnWallet(chromeStorageService, res.launch.tokenId);
+        notifyMinted();
+        setSheet(false);
+        setDone({ ...res, depositSats: cost.depositSats });
+      } catch (e) {
+        setSheet(false);
+        setError(e instanceof Error ? e.message : 'Launch failed');
+      } finally {
+        setBusy('');
+      }
+    });
 
   // The deposit failed after the deploy: retry it alone (same approved amount, never twice).
-  const retryDeposit = async () => {
-    if (!done) return;
-    setBusy('Paying indexing deposit…');
-    try {
-      await payLaunchDeposit(apiContext, done.launch.tokenId, done.launch.ticker, done.depositSats);
-      setDone({ ...done, indexError: null });
-    } catch (e) {
-      setDone({ ...done, indexError: e instanceof Error ? e.message : String(e) });
-    } finally {
-      setBusy('');
-    }
-  };
+  const retryDeposit = () =>
+    payOnce('deposit', async (apiContext) => {
+      if (!done) return;
+      setBusy('Paying indexing deposit…');
+      try {
+        await payLaunchDeposit(apiContext, done.launch.tokenId, done.launch.ticker, done.depositSats);
+        setDone({ ...done, indexError: null });
+      } catch (e) {
+        setDone({ ...done, indexError: e instanceof Error ? e.message : String(e) });
+      } finally {
+        setBusy('');
+      }
+    });
 
   const input = 'w-full rounded-xl px-3 py-2.5 text-sm outline-none border bg-transparent text-white';
   const inputStyle = { borderColor: LINE };

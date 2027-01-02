@@ -73,6 +73,7 @@ describe('a priced extra name', () => {
     const made: { outputs: { lockingScript: string; satoshis: number }[] }[] = [];
     const ctx = {
       wallet: Object.assign(wallet, {
+        listActions: async () => ({ totalActions: 0, actions: [] }),
         createAction: async (a: (typeof made)[number]) => {
           made.push(a);
           return { txid: 'ab'.repeat(32) };

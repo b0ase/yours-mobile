@@ -25,6 +25,7 @@ const run = (o: {
   onDevice: string[];
   deviceActions?: () => Promise<number>;
   pendingActions?: number;
+  backup?: StoreSummary;
 }) => {
   let active: string | undefined = 'r';
   return switchToLocalVerified({
@@ -33,7 +34,7 @@ const run = (o: {
     setActiveStorage: async (t) => {
       active = t === 'local' ? undefined : t;
     },
-    summarize: async () => (active ? remote : o.local),
+    summarize: async () => (active ? (o.backup ?? remote) : o.local),
     pullRemote: async () => undefined,
     deviceHolds: async (ops) => new Set(ops.filter((x) => o.onDevice.includes(x))),
     ...(o.deviceActions ? { deviceActions: o.deviceActions } : {}),
@@ -258,5 +259,44 @@ describe('a switch made by hand is checked too', () => {
     });
     expect(down.set).toEqual(['https://other', 'local']);
     expect(down.error).toContain("couldn't be read");
+  });
+});
+
+describe('tokens, NFTs, names and locks are looked for one by one', () => {
+  const t = (c: string) => `${c.repeat(64)}.0`;
+  const withAssets = (assets: string[]) => ({ ...remote, assets });
+  test('the listing reads each of their baskets, every page', async () => {
+    const rows: Record<string, string[]> = { '1sat': [t('a'), t('b'), t('c')], bsv21: [t('d'), 'null.1'], lock: [] };
+    const s = await summarizeActive(
+      {
+        listOutputs: async ({ basket, limit, offset }) => ({
+          totalOutputs: (rows[basket] ?? []).length,
+          outputs: (rows[basket] ?? [])
+            .slice(offset, offset + limit)
+            .map((outpoint) => ({ satoshis: 1, spendable: true, outpoint })),
+        }),
+        listActions: async () => ({ totalActions: 0 }),
+      },
+      { pageSize: 2 },
+    );
+    expect(s.assets?.sort()).toEqual([t('a'), t('b'), t('c'), t('d')]);
+    expect(s.spendableSats).toBe(0);
+  });
+  test('one that never arrived keeps the backup active and is named; one held on the device in any state is fine', async () => {
+    const full = withAssets([t('a'), t('b')]);
+    const short = await run({ local: withAssets([t('a')]), onDevice: [], backup: full });
+    expect(short.ok ? '' : short.reason).toContain('1 of 2 tokens, NFTs and names not on this device');
+    expect((await run({ local: withAssets([t('a')]), onDevice: [t('b')], backup: full })).ok).toBe(true);
+  });
+  test('a switch by hand needs them too', async () => {
+    let at = 'local';
+    const go = switchChecked({
+      target: 'https://other',
+      previous: 'local',
+      setActiveStorage: async (x) => void (at = x),
+      summarize: async () => withAssets(at === 'local' ? [t('a'), t('b')] : [t('a')]),
+    });
+    await expect(go).rejects.toThrow('1 of 2 tokens, NFTs and names missing');
+    expect(at).toBe('local');
   });
 });

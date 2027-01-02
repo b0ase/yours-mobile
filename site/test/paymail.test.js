@@ -2033,3 +2033,78 @@ describe('when a payment was first received', () => {
     ]);
   });
 });
+
+describe('a name that has had its stored destinations for the hour', () => {
+  const setUp = async (over = {}) => {
+    const store = memStore();
+    let recent = 201;
+    store.countRecentPayments = async () => recent;
+    let t = Date.now();
+    const seen = { accepted: true, txStatus: 'SEEN_ON_NETWORK' };
+    const h = pm.makeHandlers({
+      store,
+      env: { ...ENV, SUPABASE_SERVICE_ROLE_KEY: 'made-up', ...over.env },
+      now: () => t,
+      broadcast: async () => over.sent ?? seen,
+      network: async () => 'unclear',
+    });
+    const u = user();
+    await h.register({}, await u.sign('register', { alias: 'busy' }));
+    const at = { handle: 'busy@pay.test' };
+    const pay = (dest, satoshis, script = dest.outputs[0].script) => {
+      const tx = new Transaction();
+      tx.addOutput({ lockingScript: Script.fromHex(script), satoshis });
+      return { hex: tx.toHex(), reference: dest.reference };
+    };
+    return { store, h, u, at, pay, later: (ms) => (t += ms), recent: (n) => (recent = n) };
+  };
+  test('can still be paid: nothing is stored until the payment comes, and its owner can spend it', async () => {
+    const { store, h, u, at, pay } = await setUp();
+    const [s, dest] = await h.p2pDestination(at, { satoshis: 700 });
+    expect(s).toBe(200);
+    expect(dest.reference).toMatch(/^[0-9a-f]{32}$/);
+    expect(store.pays.size).toBe(0);
+    const again = (await h.p2pDestination(at, { satoshis: 700 }))[1];
+    expect(again.outputs[0].script).not.toBe(dest.outputs[0].script);
+    const body = pay(dest, 700);
+    expect((await h.receive(at, body))[0]).toBe(200);
+    expect((await h.receive(at, body))[1].note).toBe('already received');
+    const [p] = (await h.inbox({}, await u.sign('inbox', {})))[1].payments;
+    expect(p.outputs[0].satoshis).toBe(700);
+    const { derivationPrefix: a, derivationSuffix: b } = p.outputs[0];
+    const child = new KeyDeriver(u.priv).derivePrivateKey(pm.BRC29, `${a} ${b}`, dest.outputs[0].senderIdentityKey);
+    expect(new P2PKH().lock(child.toAddress()).toHex()).toBe(dest.outputs[0].script);
+  });
+  test("a made-up, changed or old reference, another name's, or a payment elsewhere is unknown", async () => {
+    const { store, h, at, pay, later } = await setUp();
+    const o = user();
+    await h.register({}, await o.sign('register', { alias: 'other' }));
+    const dest = (await h.p2pDestination(at, { satoshis: 700 }))[1];
+    const no = async (who, body) => expect((await h.receive(who, body))[0]).toBe(404);
+    await no(at, { ...pay(dest, 700), reference: 'ab'.repeat(16) });
+    await no(at, { ...pay(dest, 700), reference: dest.reference.replace(/.$/, (c) => (c === '0' ? '1' : '0')) });
+    await no({ handle: 'other@pay.test' }, pay(dest, 700));
+    await no(at, pay(dest, 700, new P2PKH().lock('1BoatSLRHtKNngkdXEeobR76b53LETtpyT').toHex()));
+    later(8 * 24 * 3600_000);
+    await no(at, pay(dest, 700));
+    expect(store.pays.size).toBe(0);
+  });
+  test('one the network has not seen is kept while there is room; a refused one never is', async () => {
+    const a = await setUp({ sent: { accepted: false } });
+    const dest = (await a.h.p2pDestination(a.at, { satoshis: 700 }))[1];
+    a.recent(1001);
+    expect((await a.h.receive(a.at, a.pay(dest, 700)))[0]).toBe(503);
+    expect(a.store.pays.size).toBe(0);
+    a.recent(900);
+    expect((await a.h.receive(a.at, a.pay(dest, 700)))[0]).toBe(202);
+    expect(a.store.pays.size).toBe(1);
+    const b = await setUp({ sent: { accepted: false, refused: true, txStatus: 'REJECTED' } });
+    const d2 = (await b.h.p2pDestination(b.at, { satoshis: 700 }))[1];
+    expect((await b.h.receive(b.at, b.pay(d2, 700)))[0]).toBe(400);
+    expect(b.store.pays.size).toBe(0);
+  });
+  test('without the server key it asks the caller to wait, as before', async () => {
+    const { h, at } = await setUp({ env: { SUPABASE_SERVICE_ROLE_KEY: '' } });
+    expect((await h.p2pDestination(at, { satoshis: 700 }))[0]).toBe(429);
+  });
+});

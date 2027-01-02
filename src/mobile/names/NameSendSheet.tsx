@@ -1,3 +1,4 @@
+import { usePayments } from '../../hooks/usePayments';
 import { useState } from 'react';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { Sheet } from '../phone/Sheet';
@@ -22,6 +23,7 @@ export const NameSendSheet = (p: {
   onSent: (label: string) => void;
 }) => {
   const { apiContext } = useServiceContext();
+  const payOnce = usePayments(apiContext);
   const [to, setTo] = useState('');
   const [target, setTarget] = useState<SendTarget | null>(null);
   const [busy, setBusy] = useState(false);
@@ -48,7 +50,7 @@ export const NameSendSheet = (p: {
         to={target.label}
         onBack={() => setTarget(null)}
         onSend={async () => {
-          await sendName(f, apiContext.wallet, p.me, p.alias, target);
+          await payOnce('name', (ctx) => sendName(f, ctx.wallet, p.me, p.alias, target));
           p.onSent(target.label);
         }}
       />

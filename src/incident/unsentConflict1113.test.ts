@@ -226,6 +226,7 @@ const storeOf = (d: Awaited<ReturnType<typeof setup>>) => ({
 });
 const newWiring = (d: Awaited<ReturnType<typeof setup>>, chain: Parameters<typeof wiring>[1]) => ({
   conflict: conflictCheck({
+    buried: async (by: string) => chain.confirmed.has(by), // mined, and six blocks on top
     index: async (ops: string[]) => ops.map((o) => chain.spentBy.get(o) ?? null),
     woc: (op: string) =>
       wocSpentStatus(op.replace('.', '_'), undefined, (async (u: string) => {

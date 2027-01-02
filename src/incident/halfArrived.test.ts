@@ -638,6 +638,9 @@ describe('review of 6737dd2c: the coin check stays out of the way', () => {
           stop: () => true,
         });
         expect(stopped.checked).toBe(0);
+        // Payments still waiting for their coins: the balance can't be called final (services/balanceCheck.ts).
+        const notes = () => IS.admissionListFor(d.phone.getSettings().storageIdentityKey).notes(d.kd.identityKey);
+        expect([stopped.caughtUp, (await notes()).has(IS.PULL_OPEN)]).toEqual([true, true]);
         expect(markOf(await d.state()).scanAt).toBeUndefined(); // the scan waits for a pull with no push waiting
         // A backup that never answers: the check's backup requests end within its budget (no per-call floor past it).
         // The budget covers the backup requests only (pullIntegrity.ts: t0 is taken after the device reads and the

@@ -6,6 +6,7 @@
  */
 import type { Channel } from '../channel';
 import { bchatxRoomTicker, bchatxRoomUrl, meetingPhase } from '../bmail/meeting';
+import { placeFromData, placeOf, type PlaceId } from './places';
 
 export const PUSH_ORIGIN = 'https://push.bwalletx.com';
 
@@ -75,10 +76,13 @@ export const deviceBody = (o: {
  * `chat`: the Chat tab (a chat notification that names no usable room); `calls`: Chat › Calls (a missed call notice).
  * Both have ticker ''. A `mail` route with ticker '' opens the bMail Inbox (a local "New mail" notice).
  */
+/** `place`: a screen that isn't about a room (places.ts), with `id` when it names one thing. `post`: a Feed post (local notices). */
 export type PushRoute = {
-  segment: 'rooms' | 'dms' | 'signins' | 'space' | 'partner' | 'mail' | 'chat' | 'calls';
+  segment: 'rooms' | 'dms' | 'signins' | 'space' | 'partner' | 'mail' | 'chat' | 'calls' | 'place' | 'post';
   ticker: string;
   id?: string;
+  place?: PlaceId;
+  twetchId?: number;
   openUrl?: string;
   /** rooms / dms: a document in that room to open for signature (bit-sign kind sign_request, data.documentId). */
   doc?: string;
@@ -151,7 +155,7 @@ export const routeFromData = (
   if (data.kind === 'call') return null;
   if (data.kind === 'meeting_invite') return meetingRoute(data, now);
   if (data.kind === 'sign_in') return { segment: 'signins', ticker: '' };
-  if (data.kind === 'space_live') {
+  if (data.kind === 'space_live' || data.kind === 'space_reminder') {
     // Prefer url (bwalletx://space/<slug>), fall back to slug.
     const fromUrl = typeof data.url === 'string' ? /^bwalletx:\/\/space\/([^/?#]+)\/?$/.exec(data.url)?.[1] : undefined;
     const slug = fromUrl ?? data.slug;
@@ -164,6 +168,9 @@ export const routeFromData = (
       ? { segment: 'partner', ticker: t, id: data.id }
       : { segment: 'partner', ticker: t };
   }
+  // Kinds that are about something other than a room: their own screen, never an address from the notification.
+  const place = placeFromData(data);
+  if (place) return { segment: 'place', ticker: '', ...place };
   let ticker = normTicker(data.ticker) ?? normTicker(data.room);
   if (!ticker && typeof data.url === 'string') {
     const m = /\/room\/([^/?#]+)/.exec(data.url);
@@ -193,13 +200,15 @@ export const meetingRoute = (data: Record<string, unknown>, now: number): PushRo
 /**
  * A tapped LOCAL notification (notify/engine.ts schedules them while the app runs, `extra: {notifyId, target}`) → where
  * to go, through the same queue as push taps so it works from a cold start too. Room → that room (DMs page when `dm`),
- * calls → Chat › Calls, bmail → the Inbox. Posts and wallet notices just open the app.
+ * calls → Chat › Calls, bmail → the Inbox, a post → that post, wallet and sale notices → the Wallet.
  */
 export const routeFromLocalExtra = (extra: unknown): PushRoute | null => {
   const t = (extra && typeof extra === 'object' ? (extra as { target?: unknown }).target : null) as {
     type?: unknown;
     ticker?: unknown;
     dm?: unknown;
+    txid?: unknown;
+    twetchId?: unknown;
   } | null;
   if (!t || typeof t !== 'object') return null;
   if (t.type === 'room') {
@@ -208,13 +217,21 @@ export const routeFromLocalExtra = (extra: unknown): PushRoute | null => {
   }
   if (t.type === 'calls') return { segment: 'calls', ticker: '' };
   if (t.type === 'bmail') return { segment: 'mail', ticker: '' };
+  if (t.type === 'wallet') return { segment: 'place', ticker: '', place: 'wallet' };
+  if (t.type === 'post' && typeof t.txid === 'string' && /^[0-9a-f]{64}$/i.test(t.txid))
+    return {
+      segment: 'post',
+      ticker: '',
+      id: t.txid,
+      ...(typeof t.twetchId === 'number' && { twetchId: t.twetchId }),
+    };
   return null;
 };
 
 /** Web Push click → `?push=dms:ABC` on the page it opens, read back with routeFromQuery. */
 export const routeToQuery = (r: PushRoute) =>
-  `push=${r.segment}:${encodeURIComponent(r.ticker)}${
-    r.segment === 'partner' && r.id
+  `push=${r.segment}:${encodeURIComponent(r.segment === 'place' ? (r.place ?? '') : r.ticker)}${
+    (r.segment === 'partner' || r.segment === 'place') && r.id
       ? `/${r.id}`
       : (r.segment === 'rooms' || r.segment === 'dms') && r.doc && DOC_ID_RE.test(r.doc)
         ? `/${r.doc}`
@@ -224,6 +241,9 @@ export const routeFromQuery = (search: string): PushRoute | null => {
   const v = new URLSearchParams(search).get('push');
   if (v === 'signins:' || v === 'signins') return { segment: 'signins', ticker: '' };
   if (v === 'chat:' || v === 'chat') return CHAT_ROUTE;
+  const pl = v ? /^place:([a-z]+)(?:\/([A-Za-z0-9-]{1,64}))?$/.exec(v) : null;
+  const place = pl ? placeOf(pl[1], pl[2]) : null;
+  if (place) return { segment: 'place', ticker: '', ...place };
   const sp = v ? /^space:([A-Za-z0-9_-]{1,64})$/.exec(v) : null;
   if (sp) return { segment: 'space', ticker: sp[1] };
   const ml = v ? /^mail:(.+)$/.exec(v) : null;

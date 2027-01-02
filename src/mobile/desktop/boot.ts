@@ -5,6 +5,7 @@ import { offerPairLink } from '../pair/links';
 import { offerSubscribeLink } from '../pots/subscribeLink';
 import { offerAppLink } from '../spaces/inviteLinks';
 import { SUBSCRIPTIONS_ENABLED } from '../storeBuild';
+import { LOCK_NOW_EVENT } from '../../utils/lockTimeout';
 import { isAppUrl } from './links';
 
 /**
@@ -12,14 +13,22 @@ import { isAppUrl } from './links';
  * - bwalletx:// links (at launch, and while running via the `app-url` event from src-tauri/src/lib.rs) go to the
  *   same handlers the phone apps feed from Capacitor's appUrlOpen (pair/links.ts, spaces/inviteLinks.ts,
  *   pots/subscribeLink.ts), so each link type keeps one parser. Each handler ignores links that are not its kind.
- * - Tray › Lock wallet drops the session passKey and expires the session; the lock check (ServiceProvider) shows
- *   the lock screen on its next 5 s tick, as when the timeout passes.
+ * - Tray › Lock wallet drops the session passKey and expires the session. The background lets go of the keys at
+ *   once (WALLET_LOCKED, as the lock button does), and so does the lock screen come up (LOCK_NOW_EVENT).
  */
 export const routeAppUrl = (url: string) => {
   if (!isAppUrl(url)) return;
   offerPairLink(url);
   if (SUBSCRIPTIONS_ENABLED && offerSubscribeLink(url)) return;
   offerAppLink(url);
+};
+
+/** Tray › Lock wallet. */
+export const lockFromTray = async (chrome: any, page: EventTarget = window) => {
+  await chrome.storage.session.remove('passKey');
+  await chrome.storage.local.set({ lastActiveTime: 0 });
+  void Promise.resolve(chrome.runtime.sendMessage({ action: 'WALLET_LOCKED' })).catch(() => undefined);
+  page.dispatchEvent(new Event(LOCK_NOW_EVENT));
 };
 
 export const initDesktop = async (chrome: any) => {
@@ -30,8 +39,5 @@ export const initDesktop = async (chrome: any) => {
   } catch (e) {
     console.warn('[desktop] launch link unavailable', e);
   }
-  await listen('tray-lock', async () => {
-    await chrome.storage.session.remove('passKey');
-    await chrome.storage.local.set({ lastActiveTime: 0 });
-  });
+  await listen('tray-lock', () => lockFromTray(chrome));
 };

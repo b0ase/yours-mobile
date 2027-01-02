@@ -167,14 +167,26 @@ const takeSlot = (origin: string, now: number) => {
 };
 
 /** The pots Subscription an approved request becomes: $X a month, first payment now, no end, no stacking. */
-export const newAppSub = (r: AppSubscribeRequest, potId: string, now: number) => ({
+export const newAppSub = (
+  r: AppSubscribeRequest,
+  potId: string,
+  now: number,
+  checked?: { address: string; pubkey?: string },
+) => ({
   potId,
   payee: {
     name: r.merchantName,
     origin: r.appOrigin,
     merchantKey: r.merchantKey,
-    // A paymail is pinned to the address its first payment pays, right after this approval (payeeBinding.ts).
-    ...(PAYMAIL_RE.test(r.payTo) ? { paymail: r.payTo.toLowerCase(), pinOnFirstPay: true } : { address: r.payTo }),
+    // A paymail is held to the address and key that were checked before the sheet (payeeBinding.ts).
+    ...(!PAYMAIL_RE.test(r.payTo)
+      ? { address: r.payTo }
+      : {
+          paymail: r.payTo.toLowerCase(),
+          ...(checked
+            ? { pinnedAddress: checked.address, ...(checked.pubkey ? { pinnedKey: checked.pubkey } : {}) }
+            : { pinOnFirstPay: true }),
+        }),
   },
   amount: { value: r.usdPerMonth, currency: 'USD' as const },
   period: 'month' as const,
@@ -185,10 +197,16 @@ export const newAppSub = (r: AppSubscribeRequest, potId: string, now: number) =>
 });
 
 /** Stores an approved request. bsvUsd is only used for the pot's default daily cap. */
-export const createAppSub = (r: AppSubscribeRequest, potId: string, bsvUsd: number, now = Date.now()) => {
+export const createAppSub = (
+  r: AppSubscribeRequest,
+  potId: string,
+  bsvUsd: number,
+  now = Date.now(),
+  checked?: { address: string; pubkey?: string },
+) => {
   // Pot only, never the main balance (owner, 18 Oct 2026).
   if (!isPayingPot(potId)) fail('Only a pot can pay');
-  return addSubscription(newAppSub(r, potId, now), bsvUsd, now);
+  return addSubscription(newAppSub(r, potId, now, checked), bsvUsd, now);
 };
 
 export type AppSubStatus = {
@@ -233,7 +251,7 @@ export type SubscribeDeps = {
    * Looks a paymail payee up with a standing order's set-up checks (subscribeAsk.checkAppPayee) and throws when it
    * can't be paid, e.g. its host serves an address nothing ties to its key (backlog rank 1). Run before the sheet.
    */
-  checkPayee: (payee: Payee) => Promise<unknown>;
+  checkPayee: (payee: Payee) => Promise<{ address: string; pubkey?: string } | undefined>;
   /** Ask the charger to run now (the first month is due at once). */
   chargeSoon?: () => void;
   now?: () => number;
@@ -255,15 +273,17 @@ export const handleSubscribeCall = async (
         // A paymail payee the wallet can't check would be approved and then fail every month: refuse it now, before
         // the sheet, so the user is never asked. The first payment checks again (payeeBinding.ts pinOnFirstPay).
         const payee: Payee = newAppSub(r, '', now).payee;
-        if (payee.paymail)
-          await deps.checkPayee(payee).catch((e: unknown) => fail(e instanceof Error ? e.message : String(e)));
+        // What was checked is what the order is held to, so its host can't name another address for that payment.
+        const checked = payee.paymail
+          ? await deps.checkPayee(payee).catch((e: unknown) => fail(e instanceof Error ? e.message : String(e)))
+          : undefined;
         const potId = await deps.approve(r);
         if (!potId) return fail('Declined');
         // Approved: burn the nonce (re-checked for a replay while the sheet was open), then pin the key.
         const at = deps.now?.() ?? Date.now();
         recordNonce(origin, proof, at);
         pinMerchantKey(origin, r.merchantKey);
-        const s = createAppSub(r, potId, deps.bsvUsd(), at);
+        const s = createAppSub(r, potId, deps.bsvUsd(), at, checked || undefined);
         deps.chargeSoon?.();
         return toStatus(s);
       } finally {

@@ -15,12 +15,13 @@ import {
   MAINNET_ADDRESS_PREFIX,
 } from '../utils/constants';
 import { safeFeeRate } from '../utils/feeRate';
-import { decrypt, encrypt, generateWalletSalt, isLegacySalt } from '../utils/crypto';
+import { decrypt, encrypt, generateWalletSalt, needsStrongerKey } from '../utils/crypto';
 import { NEVER_LOCK, lockTimeoutMs } from '../utils/lockTimeout';
 import { derivePassKey, type UsbUnlockMaterial } from './passKey';
 import { probeSticks } from './UsbKey.service';
 import { canDeviceOwnerAuth, deviceOwnerAuth } from '../mobile/deviceOwnerAuth';
 import { proveCurrentOwner, type ChangePasswordProof } from '../utils/changePasswordGate';
+import { withStoredKeys } from '../utils/keyLock';
 import { Keys } from '../utils/keys';
 import { deepMerge } from './serviceHelpers';
 import {
@@ -684,6 +685,10 @@ export class ChromeStorageService {
       },
       proof,
     );
+    return withStoredKeys(() => this.sealForNewPassword(newPassword));
+  };
+
+  private sealForNewPassword = async (newPassword: string): Promise<void> => {
     const passKey = await this.getPassKey();
     if (!passKey) throw new Error('Unlock the wallet first');
     const {
@@ -695,15 +700,12 @@ export class ChromeStorageService {
     if (keyRekey) throw new Error('Wallet keys are being re-encrypted; try again in a moment');
     const salt = generateWalletSalt();
     const newKey = await derivePassKey(newPassword, salt, undefined);
-    const next: Record<string, Account> = {};
-    for (const [id, acct] of Object.entries((accounts || {}) as Record<string, Account>)) {
-      if (!acct?.encryptedKeys) {
-        next[id] = acct;
-        continue;
-      }
+    /** Each stored blob, sealed again under the new key. */
+    const sealedOf = new Map<string, string>();
+    const reseal = async (encryptedKeys: string) => {
       let plain: string;
       try {
-        plain = await decrypt(acct.encryptedKeys, passKey);
+        plain = await decrypt(encryptedKeys, passKey);
         JSON.parse(plain);
       } catch {
         // The stored keys don't open with this session's key: an earlier change wrote them and its salt didn't land
@@ -716,7 +718,24 @@ export class ChromeStorageService {
       // Prove the new blob opens with the new key before anything is written.
       if ((await decrypt(sealed, newKey)) !== plain)
         throw new Error('Password change check failed; nothing was changed');
-      next[id] = { ...acct, encryptedKeys: sealed };
+      sealedOf.set(encryptedKeys, sealed);
+    };
+    // Read again until nothing is new: an account added (or renamed, or removed) while the others were being sealed is
+    // written as it is now, never as it was at the start.
+    const next: Record<string, Account> = {};
+    for (let now = accounts; ; ) {
+      const live = Object.entries((now || {}) as Record<string, Account>);
+      const todo = live.flatMap(([, a]) =>
+        a?.encryptedKeys && !sealedOf.has(a.encryptedKeys) ? [a.encryptedKeys] : [],
+      );
+      for (const blob of todo) await reseal(blob);
+      const again = await this.get(['accounts', 'keyRekey', 'salt']);
+      if (again.keyRekey || again.salt !== prevSalt) throw new Error(KEYS_CHANGED_SINCE_UNLOCK);
+      now = again.accounts;
+      if (Object.values(now ?? {}).some((a) => a?.encryptedKeys && !sealedOf.has(a.encryptedKeys))) continue;
+      for (const [id, acct] of Object.entries((now || {}) as Record<string, Account>))
+        next[id] = acct?.encryptedKeys ? { ...acct, encryptedKeys: sealedOf.get(acct.encryptedKeys) as string } : acct;
+      break;
     }
     // Recovery note first (one item, one write), then the swap, then clear the note: exactly as upgradeKdf. A swap cut
     // off halfway (an app kill: phones write accounts and salt as separate secure items) leaves keys and salt that
@@ -748,10 +767,12 @@ export class ChromeStorageService {
    * and the next unlock tries again. Skipped with the USB security key on (its re-key has its own flow).
    * Returns true only when the wallet was upgraded.
    */
-  upgradeKdf = async (password: string): Promise<boolean> => {
+  upgradeKdf = (password: string): Promise<boolean> => withStoredKeys(() => this.sealForStrongerKey(password));
+
+  private sealForStrongerKey = async (password: string): Promise<boolean> => {
     try {
       const { salt, accounts, keyRekey, usbSecurity } = await this.get(['salt', 'accounts', 'keyRekey', 'usbSecurity']);
-      if (!password || !isLegacySalt(salt) || keyRekey || usbSecurity?.enabled) return false;
+      if (!password || !needsStrongerKey(salt) || keyRekey || usbSecurity?.enabled) return false;
       const passKey = await this.getPassKey();
       if (!passKey) return false;
       // The session key must be this password's key, or we would re-encrypt under a key the user can't reproduce.

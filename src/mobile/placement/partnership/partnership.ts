@@ -83,6 +83,8 @@ export function admitPartner(current: Partner[], joiner: Omit<Partner, 'shareBps
     BigInt(TOTAL_BPS - newBps),
     current.map((p) => BigInt(p.shareBps)),
   );
+  const out = kept.findIndex((k) => k <= 0n);
+  if (out >= 0) throw new Error(`That leaves $${current[out].handle} with no share at all. Choose a smaller one.`);
   return [
     ...current.map((p, i) => ({ ...p, shareBps: Number(kept[i]) })),
     { handle: h, name: joiner.name.trim(), shareBps: newBps },
@@ -142,11 +144,28 @@ export type AgreementInput = {
 };
 
 /**
- * Which wording an agreement uses: 'current' (14 Nov 2026 on: each partner's shares move only with their own
- * approval) or 'legacy' (the majority warning before that). New drafts are always written in the current wording;
- * legacy is only regenerated to check agreements made with it.
+ * Which wording an agreement uses:
+ *  - 'current': whoever runs the room signs too (section 8, January 2027).
+ *  - 'partners-only': from 14 Nov 2026 until then. Each partner's shares move only with their own approval.
+ *  - 'legacy': the majority warning before that.
+ * bit-sign writes new drafts in its own current wording; the others are kept so that an agreement made with one still
+ * checks, and a draft that was open when the wording changed can still be signed.
  */
-export type AgreementWording = 'current' | 'legacy';
+export type AgreementWording = 'current' | 'partners-only' | 'legacy';
+const WORDINGS: readonly AgreementWording[] = ['current', 'partners-only', 'legacy'];
+
+/** Section 8. To follow a change in bit-sign's wording before it is used, change 'current' here and nothing else. */
+const PARTNERS_SIGN = [
+  '   Each partner signs this exact text with their wallet. The agreement takes effect when all have signed.',
+];
+const SIGNATURES: Record<AgreementWording, readonly string[]> = {
+  current: [
+    '   Each partner signs this exact text with their wallet, and so does somebody who runs the room, if anybody does.',
+    '   The agreement takes effect when they have all signed.',
+  ],
+  'partners-only': PARTNERS_SIGN,
+  legacy: PARTNERS_SIGN,
+};
 
 export function agreementText(i: AgreementInput, wording: AgreementWording = 'current'): string {
   const need = signaturesNeeded(i.rule, i.partners.length);
@@ -188,7 +207,7 @@ export function agreementText(i: AgreementInput, wording: AgreementWording = 'cu
     '   Partnership shares are not offered to the public and are not a promise of any return.',
     '',
     '8. Signatures',
-    '   Each partner signs this exact text with their wallet. The agreement takes effect when all have signed.',
+    ...SIGNATURES[wording],
   ].join('\n');
 }
 
@@ -233,7 +252,7 @@ export function agreementProblem(v: Checkable, expectTicker?: string): string | 
 }
 
 /**
- * The wording a standard agreement uses ('current' or 'legacy', see agreementText), or null when it is not one
+ * The wording a standard agreement uses (see AgreementWording), or null when it is not one
  * (agreementProblem says why). The older majority wording checks only for a version already active or signed.
  */
 export function agreementWording(v: Checkable, expectTicker?: string): AgreementWording | null {
@@ -261,7 +280,7 @@ function checkAgreement(
     rule: v.rule,
     supersedes: h2[2] ? Number(h2[2]) : undefined,
   };
-  const wording = (['current', 'legacy'] as const).find((w) => agreementText(input, w) === v.agreementText);
+  const wording = WORDINGS.find((w) => agreementText(input, w) === v.agreementText);
   if (!wording) return no('The text differs from the standard agreement for these partners.');
   if (sha256Hex(v.agreementText) !== v.agreementSha256.toLowerCase())
     return no('The recorded fingerprint does not match.');

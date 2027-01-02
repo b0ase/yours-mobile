@@ -1,10 +1,11 @@
 import { ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { ChromeStorageService } from '../../services/ChromeStorage.service';
 import { KeysService } from '../../services/Keys.service';
-import { isSessionExpired } from '../../utils/lockTimeout';
+import { isSessionExpired, LOCK_NOW_EVENT } from '../../utils/lockTimeout';
 import { ServiceContext, ServiceContextProps } from '../ServiceContext';
 import { createContext } from '@1sat/actions';
 import { fetchExchangeRate } from '../../utils/wallet';
+import { settleWhatOpensIt } from '../../mobile/passkey/seedBackup';
 import { trackPayments } from '../../services/keepOpen';
 import { createCWI, OneSatServices } from '@1sat/wallet-browser';
 import { makeResilientTransport } from '../../utils/resilientChromeTransport';
@@ -44,6 +45,8 @@ const initializeServices = async (onUsbRemoved: () => void, isLocked: () => bool
   markBootStage('services: reading storage');
   const all = await chromeStorageService.getAndSetStorage();
   markBootStage('services: storage read');
+  // Before the unlock page shows: a wallet stored just as the page stopped still gets its passkey (seedBackup.ts).
+  settleWhatOpensIt(all);
   accountWatch.started(chromeStorageService.getCurrentAccountObject().selectedAccount);
   try {
     const bytes = JSON.stringify(all ?? {}).length;
@@ -215,9 +218,11 @@ export const ServiceProvider: React.FC<{ children: ReactNode }> = ({ children })
     checkLockState();
 
     const interval = setInterval(checkLockState, 5000);
+    window.addEventListener(LOCK_NOW_EVENT, checkLockState);
 
     return () => {
       clearInterval(interval);
+      window.removeEventListener(LOCK_NOW_EVENT, checkLockState);
     };
   }, [lockWallet, isReady, services]);
 

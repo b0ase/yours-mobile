@@ -3,6 +3,7 @@ import { CHANNEL } from '../channel';
 import { IS_EXTENSION } from '../extension';
 import { isTauri } from '../webApp';
 import { manifestVersion } from '../../utils/versionLabel';
+import { fetchChecked, saveFile } from './checkedDownload';
 import { LATEST_URL } from './directUpdate';
 import {
   EXTENSION_NEVER_REMOVE,
@@ -88,6 +89,8 @@ const loadLatest = async (): Promise<unknown> => {
 export default function NewerBuildBanner() {
   const [notice, setNotice] = useState<Notice | null>(null);
   const [open, setOpen] = useState(false);
+  /** 'busy' while the new build is fetched and checked; else what went wrong. */
+  const [saving, setSaving] = useState<string | null>(null);
 
   const surface =
     typeof window === 'undefined' || inOverlayPage()
@@ -128,15 +131,28 @@ export default function NewerBuildBanner() {
     setNotice(null);
     setOpen(false);
   };
+  const download = async () => {
+    if (!notice.downloadUrl) return;
+    if (!notice.file) return openLink(notice.downloadUrl);
+    setSaving('busy');
+    try {
+      saveFile(await fetchChecked(notice.file, notice.downloadUrl), notice.downloadUrl.split('/').pop()!);
+      setSaving(null);
+    } catch (e) {
+      setSaving(e instanceof Error ? e.message : "The download didn't work. Try again.");
+    }
+  };
   const link = 'underline underline-offset-2';
   const accent = { color: 'var(--bw-accent, #F5C542)' };
 
   return (
     <div
       role="status"
-      className="fixed left-3 right-3 z-[60] mx-auto max-w-md rounded-xl px-3 py-2 text-xs shadow-lg"
+      className="fixed left-3 right-3 z-[60] mx-auto max-w-md overflow-y-auto rounded-xl px-3 py-2 text-xs shadow-lg"
       style={{
         bottom: 'calc(var(--wallet-inset-bottom, 0px) + 5rem)',
+        // With large text the steps are taller than a small window: they scroll.
+        maxHeight: 'calc(100% - var(--wallet-inset-bottom, 0px) - 5.75rem)',
         background: 'var(--bw-card, #1d2026)',
         color: 'var(--bw-text, #fff)',
       }}
@@ -175,9 +191,10 @@ export default function NewerBuildBanner() {
               <button
                 className="flex-1 rounded-lg py-1.5 font-semibold"
                 style={{ background: 'var(--bw-accent, #F5C542)', color: 'var(--bw-on-accent, #111)' }}
-                onClick={() => openLink(notice.downloadUrl!)}
+                disabled={saving === 'busy'}
+                onClick={() => void download()}
               >
-                Download {notice.version}
+                {saving === 'busy' ? 'Checking…' : `Download ${notice.version}`}
               </button>
             )}
             <button
@@ -188,6 +205,7 @@ export default function NewerBuildBanner() {
               Reload
             </button>
           </div>
+          {saving && saving !== 'busy' && <div role="alert">{saving}</div>}
           <button className={`${link} self-start opacity-70`} onClick={() => openLink(notice.notesUrl)}>
             What's new
           </button>

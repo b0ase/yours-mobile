@@ -533,7 +533,8 @@ type Phase = 'green' | 'joining' | 'live' | 'ended' | 'error';
  * and Reload instead of a black screen (owner, 9 Oct 2026: raising a hand blanked the app).
  */
 export const SpaceScreen = (props: SpaceScreenProps) => (
-  <SpaceBoundary onClose={props.onClose}>
+  // Another Space is another screen: its stage, its call and its paid listening, never the last one's.
+  <SpaceBoundary key={props.ticker} onClose={props.onClose}>
     <SpaceScreenInner {...props} />
   </SpaceBoundary>
 );

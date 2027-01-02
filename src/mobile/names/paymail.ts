@@ -56,7 +56,7 @@ const postJson = async (f: Fetch, url: string, body: unknown) => {
     body: JSON.stringify(body),
   });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j?.error || `HTTP ${r.status}`);
+  if (!r.ok) throw Object.assign(new Error(j?.error || `HTTP ${r.status}`), { status: r.status, seq: j?.seq });
   return j;
 };
 
@@ -742,10 +742,23 @@ export const bindingSeq = async (f: Fetch, alias: string): Promise<number> => {
   return Number(j?.binding?.seq) || 0;
 };
 
+/** A version number no real name is near: one above it, in a server's answer, is never signed. */
+const MAX_SERVED_SEQ = 2 ** 32;
+
 export const releaseName = async (f: Fetch, wallet: NameSigner, alias: string, to: string): Promise<number> => {
+  const release = async (seq: number) => {
+    await postJson(f, api('handover-release'), await signRequest(wallet, 'release', { alias, to, seq: String(seq) }));
+    return seq;
+  };
   const seq = (await bindingSeq(f, alias)) + 1;
-  await postJson(f, api('handover-release'), await signRequest(wallet, 'release', { alias, to, seq: String(seq) }));
-  return seq;
+  try {
+    return await release(seq);
+  } catch (e) {
+    // The name's record can be ahead of what is served (its last owner signed it): the server says where it is.
+    const at = (e as { status?: number; seq?: unknown }).status === 409 ? Number((e as { seq?: unknown }).seq) : NaN;
+    if (!Number.isSafeInteger(at) || at < seq || at > MAX_SERVED_SEQ) throw e;
+    return release(at + 1);
+  }
 };
 
 export const cancelRelease = async (f: Fetch, wallet: NameSigner, alias: string) =>

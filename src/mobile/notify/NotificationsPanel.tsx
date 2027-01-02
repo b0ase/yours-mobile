@@ -1,4 +1,3 @@
-import { openBMail } from '../bmail/store';
 import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -17,11 +16,13 @@ import {
 } from 'lucide-react';
 import { useBackClose } from '../backStack';
 import { useNavigate } from 'react-router-dom';
-import { CALLS_ROUTE } from '../calls/route';
 import { useBottomMenu } from '../../hooks/useBottomMenu';
-import { asMenuItem } from '../tabs/tabs';
+import { asMenuItem, showTab } from '../tabs/tabs';
 import { feedTimeLabel } from '../feed/post';
 import { unreadCount, type NotifyItem, type NotifyKind, type NotifyTarget } from './notify';
+import { useSnackbar } from '../../hooks/useSnackbar';
+import { openAfterPaying } from '../account/payingNow';
+import { openNotifyTarget } from './openTarget';
 import { clearItems, readAll, readOne } from './store';
 import { useNotifyItems } from './useNotifyItems';
 import { askNotifyPermissionOnce, pollNow } from './engine';
@@ -113,18 +114,21 @@ const NotificationsSheet = ({
 }) => {
   useBackClose(true, onClose);
   const { handleSelect } = useBottomMenu();
+  const { addSnackbar } = useSnackbar();
   const navigate = useNavigate();
   const open = (i: NotifyItem) => {
     readOne(i.id);
     const t = i.target;
     if (!t) return;
-    if (t.type === 'post') return onOpenPost(t);
-    onClose();
-    if (t.type === 'bmail') return openBMail();
-    // Missed / incoming call: the calls list in the content area (/m/calls).
-    if (t.type === 'calls') return navigate(CALLS_ROUTE);
-    if (t.type === 'connections') return navigate('/m/settings');
-    handleSelect(asMenuItem(t.type === 'room' ? 'chat' : 'bsv'));
+    openAfterPaying(
+      JSON.stringify(t),
+      () => {
+        if (t.type === 'post') return onOpenPost(t);
+        onClose();
+        openNotifyTarget(t, { navigate, select: (tab) => showTab(tab, (x) => handleSelect(asMenuItem(x))) });
+      },
+      (words) => addSnackbar(words, 'info'),
+    );
   };
   return createPortal(
     <div className="fixed inset-0 z-[150] flex flex-col" style={{ background: 'var(--bw-bg)' }}>

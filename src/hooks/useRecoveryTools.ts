@@ -146,6 +146,8 @@ export const useRecoveryTools = () => {
   const [recoveringSeed, setRecoveringSeed] = useState(false);
   const [seedResult, setSeedResult] = useState('');
   const [seedPaused, setSeedPaused] = useState(false);
+  /** The saved search can't be read: the note says what Start fresh may cost, and the next tap on it goes ahead. */
+  const [seedDamaged, setSeedDamaged] = useState(false);
   const handleRecoverSeedChange = async (fresh = false) => {
     if (recoveringSeed) return;
     setRecoveringSeed(true);
@@ -156,8 +158,9 @@ export const useRecoveryTools = () => {
       const r = await sendMessageAsync<{
         success: boolean;
         error?: string;
-        data?: { summary?: string; paused?: boolean };
-      }>({ action: 'STORAGE_RECOVER_SEED_CHANGE', fresh });
+        data?: { summary?: string; paused?: boolean; damaged?: boolean };
+      }>({ action: 'STORAGE_RECOVER_SEED_CHANGE', fresh, anyway: fresh && seedDamaged });
+      setSeedDamaged(!!r?.data?.damaged);
       const text = r?.data?.summary ?? r?.error ?? 'No answer from the wallet. Try again.';
       setSeedResult(text);
       setSeedPaused(!!r?.data?.paused || !r?.success);
@@ -232,6 +235,7 @@ export const useRecoveryTools = () => {
     seedResult,
     seedPaused,
     handleRecoverSeedChange,
+    seedDamaged,
     resyncing,
     resyncResult,
     handleResyncCoins,

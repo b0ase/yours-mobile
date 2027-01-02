@@ -12,11 +12,6 @@
       "reason": "Reviewed and allowed: Pots and locks pay the user's own locked BSV back to them on a schedule (chart title)."
     },
     {
-      "chunk": "YouPage",
-      "match": "comes back the same",
-      "reason": "False positive: 'it all comes back the same' (restore from the 12 words), not 'back' in the sense of funding."
-    },
-    {
       "chunk": "index",
       "match": "backing up",
       "reason": "False positive: 'backing up your data' (wallet storage backups)."
@@ -295,6 +290,11 @@
       "chunk": "sessions",
       "match": "listing payout unreadable",
       "reason": "Not shown in a store build: p2p/verify.ts checks a listing only inside a Market purchase, and a store build cannot buy (marketTradingEnabled false: MarketPage buy() returns at once, TradeView and TokenBoard show no Buy). Pulled into this chunk by the Market page (one app, 9 Dec 2026)."
+    },
+    {
+      "chunk": "index",
+      "pattern": "^about above add again age agree all alone already also always amazing among another answer any around arrive ask away awesome baby ball beach become before begin behind believe below best better between bike black blue body book box boy bring brother bus business call can car card change chat check child choice city clean close club coffee come cool correct cost country couple cry dad day decide dinner discover doctor dog door dream drink drive early earn easy eight either else end enjoy enough enter exact expect eye face family famous father feel few film final find fine finish first floor fly follow food foot forget found friend front fun funny game garden gather gift girl give glad good great green group guess half hand happy hard have head health heart heavy help high hire hold holiday home hope hour hundred hurry husband idea include inside into invite job join joke just keep key kid kind kiss kitchen know large later laugh learn leave left letter life light like list little live long loud love lunch machine make man match mean message middle milk minute miss mom month more morning mother move movie much music must name near need never news next nice night nothing now number off offer office often old once one online only open option order other outside over own page paper park party people perfect person phone photo picture place play please point post practice present pretty price problem public push put question quick quit rain ready real reason remember remind rent report return rich ride right ring road room rule run sad safe same save say school sea second sell seven shop short sick side sign simple since sing sister six size sleep slow small smart smile snow song soon sorry sound speak special spend sport spot stairs stand start state stay still story street strong stuff such sun sure swim table talk ten test thank that then there they thing this three time tip today together tomorrow tonight top total town travel trip trouble true trust try turn two under until update upon use very video view visit voice wait walk want warm wash water way wear weather welcome what when where wife will win window winter wish woman wonder word work world worry write wrong yard year yellow you young zero zone$",
+      "reason": "Not text anyone sees: the list of everyday words that chat/draftGuard.ts uses to tell an ordinary message from recovery words ('earn' and 'sell' are two of them). The pattern is the whole list from first word to last, so any other text, or a change to the list, still fails."
     }
   ],
   "productName": [

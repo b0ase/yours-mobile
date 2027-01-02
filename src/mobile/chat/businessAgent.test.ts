@@ -24,6 +24,7 @@ import {
   refundReference,
   releasePayHold,
   type OrderDetail,
+  refundOnChain,
 } from './businessAgent';
 
 const ID = '11111111-2222-3333-4444-555555555555';
@@ -382,4 +383,17 @@ describe('the pay view holds before it sends', () => {
     expect(/if \(!res\.txid\) \{[^}]*releasePayHold\(/.test(src)).toBe(true);
     expect(src.match(/releasePayHold\(/g)?.length).toBe(1);
   });
+});
+
+test('a refund the network already has is found before it can be cancelled', async () => {
+  const asked: unknown[] = [];
+  const look = async (...a: [string, number, number]) => (asked.push(a), 'ab'.repeat(32));
+  const to = '1BoatSLRHtKNngkdXEeobR76b53LETtpyT';
+  const at = '2027-01-01T00:00:00.000Z';
+  expect(await refundOnChain(to, { sats: '700', created_at: at } as never, look)).toBe('ab'.repeat(32));
+  expect(asked).toEqual([[to, 700, Date.parse(at)]]);
+  expect(await refundOnChain(null, { sats: '700' } as never, look)).toBeNull();
+  const src = await Bun.file(new URL('./BusinessAgentViews.tsx', import.meta.url)).text();
+  expect(src.indexOf('await refundOnChain(')).toBeGreaterThan(0);
+  expect(src.indexOf('await refundOnChain(')).toBeLessThan(src.indexOf('await refundCancel('));
 });

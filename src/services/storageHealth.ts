@@ -44,7 +44,8 @@ export function storageLabel(config: StorageConfig | undefined): StorageLabel {
   }
   return {
     title: 'Stored on this device only',
-    detail: 'No backup copy: if this browser is cleared, restore from your 12 words',
+    detail:
+      'No backup copy. Your 12 words alone may not find everything: save a backup file (Settings › Wallet Backup)',
     warn: true,
   };
 }

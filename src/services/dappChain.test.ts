@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import {
   CHAIN_IDLE_MS,
   chainActive,
+  chainMark,
   continuesChain,
   endChain,
   isAlreadyProcessedAbort,
@@ -50,5 +51,22 @@ describe('a site multi-step action (vexvoid.com streamed mint, 11 Oct 2026)', ()
       ),
     ).toBe(true);
     expect(isAlreadyProcessedAbort(new Error('Insufficient funds'))).toBe(false);
+  });
+});
+
+describe('a step that failed before anything was signed', () => {
+  test('leaves nothing waiting, and a chain that was running goes on as it was', () => {
+    endChain();
+    const undo = chainMark();
+    markChainStep(1000);
+    undo();
+    expect(chainActive(1001)).toBe(false);
+    markChainStep(1000);
+    const again = chainMark();
+    markChainStep(1000 + CHAIN_IDLE_MS - 1);
+    again();
+    expect(chainActive(1000 + CHAIN_IDLE_MS + 1)).toBe(false);
+    expect(chainActive(1001)).toBe(true);
+    endChain();
   });
 });

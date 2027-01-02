@@ -1,3 +1,4 @@
+import { usePayments } from '../../hooks/usePayments';
 import { useMemo, useState } from 'react';
 import { buyBsv21 } from '@1sat/actions';
 import { useNavigate } from 'react-router-dom';
@@ -72,6 +73,7 @@ const useOpenRoom = () => {
  */
 export const BuyAndChat = ({ token, rate }: { token: PersonToken; rate: number }) => {
   const { apiContext, chromeStorageService } = useServiceContext();
+  const payOnce = usePayments(apiContext);
   const { addSnackbar } = useSnackbar();
   const openRoom = useOpenRoom();
   const [state, setState] = useState<'idle' | 'loading' | 'none' | 'sheet' | 'buying'>('idle');
@@ -121,50 +123,51 @@ export const BuyAndChat = ({ token, rate }: { token: PersonToken; rate: number }
     setState(l ? 'sheet' : 'none');
   };
 
-  const buy = async (l: Listing) => {
-    setState('buying');
-    try {
-      const outpoint = walletOutpoint(l.outpoint);
-      await assertOrdLockV2(outpoint);
-      // Checked before signing: the wallet pays exactly the price on the sheet, or nothing.
-      const checked = await checkedPurchaseContext(apiContext, {
-        tokenId: token.tokenId,
-        outpoint,
-        amount: BigInt(l.amount ?? '0'),
-        priceSats: l.priceSats,
-        maxOverlayFee: overlayFee ?? 0,
-      });
-      const res = await buyBsv21.execute(purchaseContext(checked, outpoint), {
-        tokenId: token.tokenId,
-        outpoint,
-        amount: l.amount ?? '0',
-        ...MODULE_FINISHES,
-      });
-      if (!res.txid || res.error) {
-        addSnackbar(purchaseError(res.error), 'error');
+  const buy = (l: Listing) =>
+    payOnce(l.outpoint, async (apiContext) => {
+      setState('buying');
+      try {
+        const outpoint = walletOutpoint(l.outpoint);
+        await assertOrdLockV2(outpoint);
+        // Checked before signing: the wallet pays exactly the price on the sheet, or nothing.
+        const checked = await checkedPurchaseContext(apiContext, {
+          tokenId: token.tokenId,
+          outpoint,
+          amount: BigInt(l.amount ?? '0'),
+          priceSats: l.priceSats,
+          maxOverlayFee: overlayFee ?? 0,
+        });
+        const res = await buyBsv21.execute(purchaseContext(checked, outpoint), {
+          tokenId: token.tokenId,
+          outpoint,
+          amount: l.amount ?? '0',
+          ...MODULE_FINISHES,
+        });
+        if (!res.txid || res.error) {
+          addSnackbar(purchaseError(res.error), 'error');
+          setState('sheet');
+          return;
+        }
+        void showOnWallet(chromeStorageService, token.tokenId);
+        addHistory({
+          txid: res.txid,
+          tokenId: token.tokenId,
+          symbol: `$${token.ticker}`,
+          amountLabel: l.label,
+          totalSats: l.priceSats,
+          at: Date.now(),
+        });
+        clearMarketCache();
+        const rec = curve ? await recordPurchase(token.tokenId, res.txid) : null;
+        const badge = supporterBadge(rec?.supporter);
+        addSnackbar(`You're in $${token.handle}'s room${badge ? ` · ${badge}` : ''}`, 'success');
+        setState('idle');
+        openRoom(token);
+      } catch (e) {
+        addSnackbar(purchaseError(e), 'error');
         setState('sheet');
-        return;
       }
-      void showOnWallet(chromeStorageService, token.tokenId);
-      addHistory({
-        txid: res.txid,
-        tokenId: token.tokenId,
-        symbol: `$${token.ticker}`,
-        amountLabel: l.label,
-        totalSats: l.priceSats,
-        at: Date.now(),
-      });
-      clearMarketCache();
-      const rec = curve ? await recordPurchase(token.tokenId, res.txid) : null;
-      const badge = supporterBadge(rec?.supporter);
-      addSnackbar(`You're in $${token.handle}'s room${badge ? ` · ${badge}` : ''}`, 'success');
-      setState('idle');
-      openRoom(token);
-    } catch (e) {
-      addSnackbar(purchaseError(e), 'error');
-      setState('sheet');
-    }
-  };
+    });
 
   return (
     <>

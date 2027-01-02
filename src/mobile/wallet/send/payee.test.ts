@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, test } from 'bun:test';
 import {
   canonPaymail,
   canonPayee,
@@ -11,6 +11,7 @@ import {
   sendPayeeMeta,
   shape,
 } from './payee';
+import { forgetPending, loadRecents, notePending, pendingMeta, rememberSent } from './sendLogic';
 
 const mem = () => {
   const m = new Map<string, string>();
@@ -198,6 +199,39 @@ describe('OpNS names get the same warnings (b-Aware 899)', () => {
     recordPaid('acct', [{ paymail: 'frog', label: 'frog' }], 1, s);
     expect(hasPaid('acct', 'frog', s)).toBe(true);
     expect(payeeNote('acct', 'frog', { label: 'frog' }, s, [])?.firstTime).toBe(false);
+  });
+
+  // As the Send card does it: what is paid is the address the name resolved to.
+  const sheetFor = (r: Parameters<typeof sendPayeeMeta>[0] & { target: string }, s: ReturnType<typeof mem>) => {
+    notePending(r.target, sendPayeeMeta(r, r.input));
+    return payeeNote('acct', r.target, pendingMeta(r.target), s, []);
+  };
+  const A = '1BoatSLRHtKNngkdXEeobR76b53LETtpyT';
+  const B = '1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa';
+  // What a name led to is kept for the session: other test files run in this same one.
+  afterAll(() => [A, B].forEach(forgetPending));
+  const opns = (input: string, target: string) => ({ input, target, via: 'opns-owner' as const });
+
+  test('paying a name by its address warns of a look-alike, and the name paid is remembered', () => {
+    const s = mem();
+    expect(sheetFor(opns('boase', A), s)?.firstTime).toBe(true);
+    rememberSent('acct', [A], 1, s);
+    expect(sheetFor(opns('boase', A), s)).toMatchObject({ firstTime: false, lookalike: undefined });
+    const other = sheetFor(opns('b0ase', B), s);
+    expect(other?.firstTime).toBe(true);
+    expect(other?.lookalike?.name).toBe('boase');
+    expect(loadRecents('acct', s)[0]).toEqual({ input: 'boase', label: 'boase', at: 1 });
+  });
+
+  test('so does a paymail whose host only gives an address; a bare address has no name to check', () => {
+    const s = mem();
+    recordPaid('acct', [{ paymail: 'boase@bwalletx.com', label: '$boase' }], 1, s);
+    for (const input of ['$b0ase', 'b0ase@bwalletx.com'])
+      expect(sheetFor({ input, target: A, via: 'paymail-address' }, s)?.lookalike?.name).toBe('$boase');
+    expect(sheetFor({ input: A, target: A, via: 'address' }, s)).toMatchObject({
+      firstTime: false,
+      lookalike: undefined,
+    });
   });
 
   test('an OpNS name shaped like someone already paid is a look-alike', () => {

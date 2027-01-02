@@ -665,6 +665,13 @@ describe('every transport is wired to the shared check', () => {
     expect(at).toBeLessThan(bg.indexOf('reservedProtocolRefusal(String(message?.action'));
   });
 
+  test('extension frames: a sign-in from a page inside another site stops before the sheet about that frame', () => {
+    const bg = src('../background.ts');
+    const at = bg.indexOf('frameSignInRefusal(sender)');
+    expect(at).toBeGreaterThan(bg.indexOf('const frame = framePolicy(sender)'));
+    expect(at).toBeLessThan(bg.indexOf('ask = askFramePair(originator, topHost)'));
+  });
+
   test('in-app dApp browser and framed bApps: the verified origin, before the Face ID gate', () => {
     const d = src('../mobile/dappBrowser.ts');
     const at = d.indexOf('signInBindingRefusal(type, params, o.origin)');

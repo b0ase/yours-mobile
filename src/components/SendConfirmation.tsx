@@ -1,3 +1,6 @@
+import { useRef } from 'react';
+import { useAboutToPay } from '../hooks/useAboutToPay';
+import { pressedAt, useOnScreen } from '../hooks/useOnScreen';
 import { useKeepOpen } from '../services/keepOpen';
 import { motion, AnimatePresence } from 'framer-motion';
 import { AlertTriangle, Send } from 'lucide-react';
@@ -7,8 +10,10 @@ import { Button } from './Button';
 import { Show } from './Show';
 import { PageLoader } from './PageLoader';
 import { lineItemLabel } from './sendLineItemLabel';
+import { sheetProblem } from '../mobile/wallet/send/approvalAmounts';
 import { DollarAmount, useSheetPrice } from './DollarAmount';
 import { EARLIER_UNKNOWN_MESSAGE } from '../utils/uncertainSends';
+import { newApproval } from '../services/approvalIds';
 
 export type SendLineItem = {
   address: string;
@@ -51,9 +56,15 @@ export type SendConfirmationProps = {
   earlier?: { recipient: string; amount: string; sentAt: string }[];
   /** The device store couldn't be read in time, so earlier sends are unknown (17d L5): the sheet says so. */
   earlierUnknown?: boolean;
-  onConfirm: () => void;
+  /** Something to know before approving: this is everything, so the amounts are estimates. */
+  notice?: string;
+  /** With this approval's own id: what is paid under it is paid once (services/approvalIds.ts). */
+  onConfirm: (approval: string) => void;
   onCancel: () => void;
 };
+
+/** A press this soon after the sheet is there to be read was meant for the button that opened it, not for what the sheet says. */
+export const SHEET_READ_MS = 300;
 
 export const SendConfirmation = (props: SendConfirmationProps) => {
   const {
@@ -67,11 +78,35 @@ export const SendConfirmation = (props: SendConfirmationProps) => {
     isProcessing = false,
     earlier = [],
     earlierUnknown = false,
+    notice,
     onConfirm,
     onCancel,
   } = props;
   const warn = earlier.length > 0;
+  // Lines and total in sats must say the same, or Send is off and says why.
+  const problem = sheetProblem(lineItems, totalSats);
   useKeepOpen(show);
+  useAboutToPay(show);
+  // One opened sheet confirms at most once. It is still on screen for a moment while it fades out, with this payment's
+  // button on it, so what counts is kept here and read at the press itself, not at the last render. Only opening the
+  // sheet again starts over: a payment that was refused closes it, and the next Send opens a new one.
+  const sheet = useRef({ open: false, confirmed: false, approval: '' });
+  const since = useOnScreen(show);
+  if (show && !sheet.current.open) sheet.current = { open: true, confirmed: false, approval: newApproval() };
+  else if (!show) sheet.current.open = false;
+  const confirmOnce = (e?: { timeStamp?: number }) => {
+    const s = sheet.current;
+    if (!s.open || s.confirmed || problem) return;
+    if (since.current === undefined || pressedAt(e) - since.current < SHEET_READ_MS) return;
+    s.confirmed = true;
+    onConfirm(s.approval);
+  };
+  const cancelOnce = () => {
+    const s = sheet.current;
+    if (!s.open) return;
+    s.confirmed = true; // Cancel, then Send as it fades: nothing is sent
+    onCancel();
+  };
   // Dollars first, sats small underneath (owner, 24 Oct 2026).
   const price = useSheetPrice(usdPerBsv);
 
@@ -186,6 +221,12 @@ export const SendConfirmation = (props: SendConfirmationProps) => {
                   </div>
                 )}
 
+                {notice && (
+                  <p role="status" className="w-full mb-4 text-sm font-semibold" style={{ color: contrast }}>
+                    {notice}
+                  </p>
+                )}
+
                 {/* Line items */}
                 <div className="w-full mb-4 space-y-3 overflow-y-auto" style={{ maxHeight: '12rem' }}>
                   {lineItems.map((item, i) => (
@@ -293,6 +334,12 @@ export const SendConfirmation = (props: SendConfirmationProps) => {
                   <div className="mb-6" />
                 </Show>
 
+                {problem && (
+                  <p role="alert" className="w-full mb-4 text-sm text-left" style={{ color: '#ff6b6b' }}>
+                    {problem}
+                  </p>
+                )}
+
                 {/* Action buttons */}
                 <div className="flex items-center gap-3 w-[87%]">
                   <div className="flex-1">
@@ -300,7 +347,7 @@ export const SendConfirmation = (props: SendConfirmationProps) => {
                       theme={theme}
                       type={warn ? 'primary' : 'secondary-outline'}
                       label="Cancel"
-                      onClick={onCancel}
+                      onClick={cancelOnce}
                     />
                   </div>
                   <div className="flex-1">
@@ -308,7 +355,8 @@ export const SendConfirmation = (props: SendConfirmationProps) => {
                       theme={theme}
                       type={warn ? 'secondary-outline' : 'primary'}
                       label={warn ? 'Send anyway' : 'Send'}
-                      onClick={onConfirm}
+                      disabled={!!problem}
+                      onClick={confirmOnce}
                     />
                   </div>
                 </div>

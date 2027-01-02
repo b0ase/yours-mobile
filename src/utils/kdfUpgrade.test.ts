@@ -317,6 +317,50 @@ describe('changePassword: a swap cut off halfway is repaired at the next unlock 
     expect(await unlocked(again)).toBe(plainA);
   });
 
+  kdfTest('an account added, renamed or removed in another window meanwhile is written as it is then', async () => {
+    local.selectedAccount = '1A';
+    const svc = await service();
+    (svc as any).storage = local;
+    const plainC = JSON.stringify({ mnemonic: 'g h i', walletWif: 'wif-c' });
+    const added = await encrypt(plainC, await deriveKey(PW, LEGACY_SALT));
+    const area = (globalThis as any).chrome.storage.local;
+    const get = area.get;
+    let landed = false;
+    area.get = (keys: any, cb: any) => {
+      get(keys, cb);
+      // Right after the accounts were read.
+      if (!landed && Array.isArray(keys) && keys.includes('accounts') && keys.includes('kdfPending')) {
+        landed = true;
+        local.accounts['1C'] = { addresses: { identityAddress: '1C' }, encryptedKeys: added };
+        local.accounts['1A'].name = 'Renamed';
+        delete local.accounts['1B'];
+      }
+    };
+    try {
+      await svc.changePassword(NEW_PW, { currentPassword: PW });
+    } finally {
+      area.get = get;
+    }
+    const key = await deriveKey(NEW_PW, local.salt);
+    expect(landed).toBe(true);
+    expect(Object.keys(local.accounts).sort()).toEqual(['1A', '1C', '1W']);
+    expect(local.accounts['1A'].name).toBe('Renamed');
+    expect(await decrypt(local.accounts['1C'].encryptedKeys, key)).toBe(plainC);
+    expect(await decrypt(local.accounts['1A'].encryptedKeys, key)).toBe(plainA);
+  });
+
+  kdfTest('a wallet whose salt names a lower count than today is moved up too', async () => {
+    const low = `pbkdf2:100000:${LEGACY_SALT}`;
+    const key = await deriveKey(PW, low);
+    local.salt = low;
+    local.accounts = { '1A': { addresses: { identityAddress: '1A' }, encryptedKeys: await encrypt(plainA, key) } };
+    const svc = await service();
+    await svc.setPassKey(key);
+    expect(await svc.upgradeKdf(PW)).toBe(true);
+    expect(saltIterations(local.salt)).toBe(KDF_ITERATIONS);
+    expect(await svc.upgradeKdf(PW)).toBe(false);
+  });
+
   kdfTest('killed with the NEW salt beside the OLD keys: the old password opens and the salt goes back', async () => {
     local.selectedAccount = '1A';
     const svc = await service();

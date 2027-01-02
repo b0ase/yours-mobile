@@ -1,5 +1,5 @@
 import { resolvePaymentHandle, sendBsv as upstreamSendBsv } from '@1sat/actions';
-import { Transaction, Utils } from '@bsv/sdk';
+import { P2PKH, Transaction, Utils } from '@bsv/sdk';
 import { CAP, destinationFor, fill, getCapabilities, isOurDomain, resolvePaymail } from '../mobile/names/names';
 import { checkP2pDestination, type P2pOutput } from './paymailDestination';
 import { serverOutputsProblem } from './paymentLimits';
@@ -43,6 +43,14 @@ export class PaymentOutputMismatch extends Error {
 
 const isSats = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n > 0;
 
+/** The one script an approved request pays, or '' when it has none to compare with (data, an inscription). */
+const approvedScript = (r: SendBsvRequest): string => {
+  if (r.script) return r.script.toLowerCase();
+  if (!r.address || r.inscription) return '';
+  return new P2PKH().lock(r.address).toHex();
+};
+const plainOutput = (sats: number, script: string) => `${sats}:${script}`;
+
 /**
  * Returns null when `outputs` match the approved `requests`, otherwise the reason they do not.
  * Pure: exported for tests.
@@ -50,12 +58,12 @@ const isSats = (n: unknown): n is number => typeof n === 'number' && Number.isSa
 export const checkPaymentOutputs = (requests: readonly SendBsvRequest[], outputs: readonly Output[]): string | null => {
   if (!outputs.length) return 'no outputs';
   const wantPaymail = new Map<string, number>();
-  const wantPlain: number[] = [];
+  const wantPlain: string[] = [];
   for (const r of requests) {
     if (!isSats(r.satoshis)) return 'invalid approved amount';
     const pm = r.paymail ?? r.handle;
     if (pm) wantPaymail.set(pm, (wantPaymail.get(pm) ?? 0) + r.satoshis);
-    else wantPlain.push(r.satoshis);
+    else wantPlain.push(plainOutput(r.satoshis, approvedScript(r)));
   }
 
   // A BRC-169 handle payment: one request, one output the wallet built with the approved amount. Only a request
@@ -69,7 +77,7 @@ export const checkPaymentOutputs = (requests: readonly SendBsvRequest[], outputs
 
   const gotPaymail = new Map<string, number>();
   const hostOuts = new Map<string, Output[]>();
-  const gotPlain: number[] = [];
+  const gotPlain: Output[] = [];
   for (const o of outputs) {
     if (!isSats(o.satoshis)) return 'output with an invalid amount';
     const d = o.outputDescription ?? '';
@@ -84,7 +92,7 @@ export const checkPaymentOutputs = (requests: readonly SendBsvRequest[], outputs
     }
     const m = PLAIN.exec(d);
     if (m && Number(m[1]) === o.satoshis) {
-      gotPlain.push(o.satoshis);
+      gotPlain.push(o);
       continue;
     }
     return 'output the approved requests do not account for';
@@ -94,9 +102,19 @@ export const checkPaymentOutputs = (requests: readonly SendBsvRequest[], outputs
     const size = serverOutputsProblem(hostOuts.get(pm) ?? [], sats);
     if (size) return `${pm}'s host sent payment details we can't accept: ${size}`;
   }
-  const a = [...wantPlain].sort((x, y) => x - y);
-  const b = [...gotPlain].sort((x, y) => x - y);
-  if (a.length !== b.length || a.some((v, i) => v !== b[i])) return 'outputs do not match the approved payments';
+  // By where the money goes, not only by amount. A data or inscription request has no one script to compare with.
+  const left = [...wantPlain];
+  for (const exact of [true, false])
+    for (const o of exact ? [...gotPlain] : gotPlain) {
+      const i = left.indexOf(plainOutput(o.satoshis!, exact ? String(o.lockingScript ?? '').toLowerCase() : ''));
+      if (i < 0) {
+        if (exact) continue;
+        return 'outputs do not match the approved payments';
+      }
+      left.splice(i, 1);
+      if (exact) gotPlain.splice(gotPlain.indexOf(o), 1);
+    }
+  if (left.length) return 'outputs do not match the approved payments';
   return null;
 };
 

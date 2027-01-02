@@ -966,15 +966,106 @@ describe('payDue respects a Pause or Cancel tapped mid-run (b-Aware, 23 Oct 2026
     expect(getSub(s.id)?.lastError).toBe('Not enough in this pot');
   });
 
-  test('cancel during sign, payment goes through: stays cancelled', async () => {
+  test('cancel while it is being sent, payment goes through: stays cancelled', async () => {
     const s = setup();
     const r = await payDue(
-      { bsvUsd: 50, resolve: async () => '1L', ...P(async () => (cancelSub(s.id, NOW), 'tx1')) },
+      { bsvUsd: 50, resolve: async () => '1L', ...P(async () => 'tx1'), broadcast: async () => cancelSub(s.id, NOW) },
       NOW,
     );
     expect(r[0]).toMatchObject({ ok: true, txid: 'tx1' });
     expect(getSub(s.id)?.status).toBe('cancelled');
     expect(getSub(s.id)?.periodIndex).toBe(3);
+  });
+
+  const changes: [string, (id: string) => void][] = [
+    ['Pause', (id) => pauseSub(id, NOW)],
+    ['Cancel', (id) => cancelSub(id, NOW)],
+    ['the pot’s Stop', () => setAgentStopped('1Pot', true)],
+    ['Stop all', () => setAllAgentsStopped(true)],
+    ['a lower cap', () => setAgentDailyCap('1Pot', 5)],
+  ];
+  for (const [what, change] of changes) {
+    test(`${what}, while the payee is looked up: nothing is signed or sent`, async () => {
+      const s = setup();
+      const done: string[] = [];
+      await payDue(
+        {
+          bsvUsd: 50,
+          resolve: async () => (change(s.id), '1L'),
+          ...P(async () => (done.push('signed'), 'tx1')),
+          broadcast: async () => void done.push('sent'),
+        },
+        NOW,
+      );
+      expect(done).toEqual([]);
+      expect(getSub(s.id)?.paidCount).toBe(0);
+    });
+
+    test(`${what}, while it is being signed: nothing is sent, and its bills are still owed`, async () => {
+      const s = setup();
+      const sent: string[] = [];
+      const r = await payDue(
+        {
+          bsvUsd: 50,
+          resolve: async () => '1L',
+          ...P(async () => (change(s.id), 'tx1')),
+          broadcast: async (raw) => void sent.push(raw),
+        },
+        NOW,
+      );
+      expect(r.some((x) => x.ok)).toBe(false);
+      expect(sent).toEqual([]);
+      expect(getPending(s.id)).toBeNull();
+      expect(getSub(s.id)?.paidCount).toBe(0);
+      expect(getAgentLog('1Pot').reduce((n, e) => n + e.usd, 0)).toBe(0);
+    });
+
+    test(`${what}, in the last moment before it is sent: not sent`, async () => {
+      const s = setup();
+      const sent: string[] = [];
+      let looks = 0;
+      const r = await payDue(
+        {
+          bsvUsd: 50,
+          resolve: async () => '1L',
+          ...P(async () => 'tx1'),
+          // Asked at the start of the run, and again right before sending.
+          spendingPaused: async () => (++looks === 2 && change(s.id), false),
+          broadcast: async (raw) => void sent.push(raw),
+        },
+        NOW,
+      );
+      expect(looks).toBe(2);
+      expect(r.some((x) => x.ok)).toBe(false);
+      expect(sent).toEqual([]);
+    });
+  }
+
+  test('a payment that can’t be counted against the pot’s cap isn’t sent; it goes once there is room', async () => {
+    const s = setup();
+    setAgentDailyCap('1Pot', 100);
+    const store = globalThis.localStorage;
+    const sent: string[] = [];
+    const deps = {
+      bsvUsd: 50,
+      resolve: async () => '1L',
+      ...P(async () => 'tx1'),
+      broadcast: async (raw: string) => void sent.push(raw),
+    };
+    const set = store.setItem;
+    store.setItem = (k, v) => {
+      if (k.startsWith('bwallet.agentSpend') || k.startsWith('bwallet.agentLog')) throw new Error('quota');
+      set(k, v);
+    };
+    try {
+      expect((await payDue(deps, NOW))[0].ok).toBe(false);
+    } finally {
+      store.setItem = set;
+    }
+    expect(sent).toEqual([]);
+    expect((await payDue(deps, NOW + 1))[0].ok).toBe(true);
+    expect(sent).toEqual(['raw:tx1']);
+    expect(getSub(s.id)?.paidCount).toBe(3);
   });
 
   test('a normal failure leaves the order active (or lowFunds)', async () => {

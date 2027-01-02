@@ -1,3 +1,4 @@
+import { useAboutToPay } from '../../hooks/useAboutToPay';
 import { useKeepOpen } from '../../services/keepOpen';
 import type { CSSProperties, ReactNode } from 'react';
 import { Loader2 } from 'lucide-react';
@@ -154,6 +155,7 @@ const btnBase: CSSProperties = { fontFamily: CARD_FONT, border: 0, cursor: 'poin
 
 export const ApprovalCard = (p: ApprovalCardProps) => {
   useKeepOpen(true);
+  useAboutToPay();
   const red = p.tone === 'red';
   const ink = red ? CARD.redInk : CARD.ink;
   const tight = !!p.compact;

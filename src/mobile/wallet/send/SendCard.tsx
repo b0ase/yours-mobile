@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { motion } from 'framer-motion';
+import { useAboutToPay } from '../../../hooks/useAboutToPay';
 import { useDisplayCurrency } from '../../../hooks/useDisplayCurrency';
 import { fiatCode, fiatSymbol, fiatToUsd, usdToFiat } from '../../../utils/displayCurrency';
 import { ClipboardPaste, Plus, ScanLine, Trash2, Users } from 'lucide-react';
@@ -16,6 +17,7 @@ import {
   balanceLine,
   fmtUsd,
   loadRecents,
+  forgetPending,
   notePending,
   parseAmount,
   pastedRecipient,
@@ -53,8 +55,6 @@ type Props = {
   onAdd: () => void;
   onRemove: (id: string) => void;
   onMax: () => void;
-  /** The amount was edited after Max: it is no longer a send-all. */
-  onAmountEdited: () => void;
   onSubmit: (e: FormEvent<HTMLFormElement>) => void;
   /** Optional message to the payee, sent sealed by bMail after the payment (one recipient, $handle or paymail). */
   message?: string;
@@ -65,6 +65,7 @@ const GOLD = 'var(--bw-accent-hi)';
 const RED = '#ff4444';
 
 export const SendCard = (p: Props) => {
+  useAboutToPay();
   const fx = useDisplayCurrency();
   const { theme } = p;
   const fg = theme.color.global.contrast;
@@ -137,7 +138,6 @@ export const SendCard = (p: Props) => {
   };
 
   const setAmount = (r: SendRow, v: number | null) => {
-    p.onAmountEdited();
     // Typed in the display currency (Settings › Currency); stored in US dollars.
     if (r.amountType === 'usd') p.onUpdate(r.id, 'usdSendAmount', v === null ? null : fiatToUsd(v, fx));
     else p.onUpdate(r.id, 'satSendAmount', v === null ? null : Math.round(v * SATS_PER_BSV));
@@ -194,7 +194,6 @@ export const SendCard = (p: Props) => {
         const setUnit = (unit: 'usd' | 'bsv') => {
           if (unit === r.amountType) return;
           setDrafts((d) => ({ ...d, [r.id]: undefined }));
-          p.onAmountEdited();
           p.onUpdate(r.id, 'amountType', unit);
         };
         return (
@@ -252,7 +251,7 @@ export const SendCard = (p: Props) => {
               big
               value={r.address}
               onChange={(v) => p.onUpdate(r.id, 'address', v)}
-              onStatus={(s, resolved) => {
+              onStatus={(s, resolved, address) => {
                 setStatus((m) => ({ ...m, [r.id]: s }));
                 const label = resolved
                   ? resolved.input.startsWith('$')
@@ -260,9 +259,8 @@ export const SendCard = (p: Props) => {
                     : (resolved.displayName ?? resolved.input)
                   : '';
                 setNames((n) => ({ ...n, [r.id]: label }));
-                if (s === 'ready' && resolved) {
-                  notePending(resolved.target, sendPayeeMeta(resolved, label));
-                }
+                if (s === 'ready' && resolved) notePending(resolved.target, sendPayeeMeta(resolved, label));
+                else if (address) forgetPending(address);
               }}
               style={{ width: '100%', margin: '0' }}
             />
@@ -393,7 +391,6 @@ export const SendCard = (p: Props) => {
                             aria-pressed={on}
                             onClick={() => {
                               setDrafts((d) => ({ ...d, [r.id]: undefined }));
-                              p.onAmountEdited();
                               p.onUpdate(r.id, 'usdSendAmount', usdN);
                             }}
                             className="min-h-[40px] px-4 rounded-full text-sm font-semibold cursor-pointer"
@@ -418,7 +415,6 @@ export const SendCard = (p: Props) => {
                             aria-pressed={on}
                             onClick={() => {
                               setDrafts((d) => ({ ...d, [r.id]: undefined }));
-                              p.onAmountEdited();
                               p.onUpdate(r.id, 'satSendAmount', satN);
                             }}
                             className="min-h-[40px] px-4 rounded-full text-sm font-semibold cursor-pointer"
@@ -484,7 +480,6 @@ export const SendCard = (p: Props) => {
               setAddress(id, to);
               if (sats) {
                 setDrafts((d) => ({ ...d, [id]: undefined }));
-                p.onAmountEdited();
                 p.onUpdate(id, 'amountType', 'bsv');
                 p.onUpdate(id, 'satSendAmount', sats);
               }

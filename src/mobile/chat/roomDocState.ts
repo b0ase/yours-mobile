@@ -21,6 +21,7 @@
  *
  * Display only: nothing here deletes, signs or pays. PURE (roomDocState.test.ts).
  */
+import { fetchNothing } from './docFrame';
 import type { ChatMessage } from './messages';
 
 const norm = (h: unknown) =>
@@ -524,7 +525,9 @@ export const fitHtml = (html: string): string => {
   const head =
     '<meta name="viewport" content="width=device-width, initial-scale=1">' +
     '<style>html,body{max-width:100%;overflow-wrap:anywhere}img,svg,table{max-width:100%;height:auto}</style>';
-  return /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (h) => `${h}${head}`) : `${head}${html}`;
+  return fetchNothing(
+    /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (h) => `${h}${head}`) : `${head}${html}`,
+  );
 };
 
 /** A seal that did not go through means the document is NOT signed (owner, 6 Dec 2026). */

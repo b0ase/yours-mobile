@@ -164,10 +164,15 @@ export const addRecents = (list: RecentRecipient[], add: RecentRecipient[]): Rec
 
 // Resolved names seen in the Send card, keyed by the destination handed to the send code
 // (paymail or address), so a successful send can be remembered under its friendly name.
-const pending = new Map<string, Omit<RecentRecipient, 'at'>>();
-export const notePending = (target: string, meta: Omit<RecentRecipient, 'at'>) => {
+/** `payee`: the name that was paid, when `target` is only its address (payee.ts sendPayeeMeta). */
+type PendingMeta = Omit<RecentRecipient, 'at'> & { payee?: string };
+const pending = new Map<string, PendingMeta>();
+export const notePending = (target: string, meta: PendingMeta) => {
   if (target) pending.set(target, meta);
 };
+
+/** A bare address was typed or pasted: a name that led to it earlier isn't who is paid now. */
+export const forgetPending = (target: string) => void pending.delete(target);
 
 /** The resolved name seen for a destination in this session (confirm sheet). */
 export const pendingMeta = (target: string) => pending.get(target);
@@ -177,11 +182,15 @@ export const rememberSent = (acct: string, targets: string[], now = Date.now(), 
   if (!acct || !s) return;
   const add = targets.filter(Boolean).map((t) => {
     const m = pending.get(t);
-    return m ? { ...m, at: now } : { input: t, label: shortTarget(t), at: now };
+    if (!m) return { input: t, label: shortTarget(t), at: now };
+    const { payee: _payee, ...recent } = m;
+    return { ...recent, at: now };
   });
   recordPaid(
     acct,
-    targets.filter(Boolean).map((t, i) => ({ paymail: t, label: add[i].label, avatar: add[i].avatar })),
+    targets
+      .filter(Boolean)
+      .map((t, i) => ({ paymail: pending.get(t)?.payee ?? t, label: add[i].label, avatar: add[i].avatar })),
     now,
     s,
   );

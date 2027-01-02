@@ -13,10 +13,9 @@
  * The wallet's own servers are covered (ownBackendKeys.ts): a site can't sign under 'auth message signature' towards a
  * server the wallet itself signs in to (online storage, bMail).
  *
- * Not covered here: relaying a BRC-103 session itself to anyone else. evil.com can open a BRC-103 (AuthFetch) session with good.com's
- * server and ask the wallet to sign its messages; those frames name no site, and a signature under 'auth message
- * signature' verifies at any BRC-103 peer. Stopping that needs the peer's identity (the counterparty) tied to the
- * calling site, not a reading of the data.
+ * Not covered here: relaying a BRC-103 session itself to anyone else. A site can open a BRC-103 (AuthFetch) session with
+ * another's server and ask the wallet to sign its messages; those frames name no site. That is asked about once per site
+ * and service, in words that say so, and never ticked when another site already uses that service (servicePeers.ts).
  */
 
 import { normalizeOriginator } from '@1sat/wallet';
@@ -36,11 +35,26 @@ import { APP_NAME } from '../mobile/storeBuild';
 // The readers live in signDataScan.ts (review 13 Nov 2026); re-exported for existing callers and tests.
 export { bareHost, boundHosts, normaliseKey } from './signDataScan';
 
+/** Hosts that give each customer a name under their own: what runs there is not the host itself. */
+const SHARED_HOSTS = new Set(
+  `amazonaws.com appspot.com azurestaticapps.net azurewebsites.net bitbucket.io blogspot.com bolt.host bubbleapps.io
+  carrd.co claudeusercontent.com cloudfront.net csb.app deno.dev duckdns.org dweb.link eu.org firebaseapp.com fly.dev framer.app framer.website
+  github.io gitlab.io glitch.me herokuapp.com hf.space hostingersite.com ipfs.io lovable.app myshopify.com netlify.app
+  ngrok-free.app ngrok-free.dev ngrok.app ngrok.dev ngrok.io notion.site onrender.com pages.dev r2.dev railway.app
+  repl.co replit.app replit.dev run.app square.site stackblitz.io streamlit.app substack.com surge.sh trycloudflare.com
+  tumblr.com up.railway.app v0.app val.run vercel.app vercel.dev web.app webcontainer.io webflow.io weebly.com
+  wixsite.com wordpress.com workers.dev`.split(/\s+/),
+);
+const COUNTRY_SUFFIX = /^(?:ac|co|com|edu|gob|gov|me|net|ne|or|org)\.[a-z]{2}$/;
+const isSharedHost = (h: string) => !h.includes('.') || SHARED_HOSTS.has(h) || COUNTRY_SUFFIX.test(h);
+
 /**
  * Equal hosts, or one a dot-boundary subdomain of the other (app.bchatx.com and bchatx.com). Siblings never
- * match: a.vercel.app / b.vercel.app, a.github.io / b.github.io and a.co.uk / b.co.uk are different sites.
+ * match: a.vercel.app / b.vercel.app, a.github.io / b.github.io and a.co.uk / b.co.uk are different sites. Nor does a
+ * customer's page match the shared host it is on (a.vercel.app and vercel.app).
  */
-export const sameSite = (a: string, b: string) => a === b || a.endsWith(`.${b}`) || b.endsWith(`.${a}`);
+export const sameSite = (a: string, b: string) =>
+  a === b || (a.endsWith(`.${b}`) && !isSharedHost(b)) || (b.endsWith(`.${a}`) && !isSharedHost(a));
 
 /** Largest `data` the guard reads (and so the largest an outside caller may ask to sign). */
 export const MAX_SIGN_DATA = 64 * 1024;

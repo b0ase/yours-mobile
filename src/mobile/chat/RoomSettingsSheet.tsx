@@ -7,7 +7,7 @@
  *    members can see earlier messages (HistoryToggle; saved on its own, not by Save).
  *  - Anyone else → "Room rules" summary.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { type ComponentProps, useCallback, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ShieldCheck, X } from 'lucide-react';
 import type { OneSatContext } from '@1sat/actions';
@@ -118,7 +118,7 @@ const Row = ({ label, value }: { label: string; value: string }) => (
   </div>
 );
 
-export const RoomSettingsSheet = ({
+const SettingsForRoom = ({
   client,
   ctx,
   me,
@@ -440,3 +440,7 @@ export const RoomSettingsSheet = ({
     </SSheet>
   );
 };
+
+export const RoomSettingsSheet = (p: ComponentProps<typeof SettingsForRoom>) => (
+  <SettingsForRoom key={p.ticker} {...p} />
+);

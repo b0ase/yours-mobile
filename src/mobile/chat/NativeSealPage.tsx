@@ -4,6 +4,7 @@ import { Hash, Utils } from '@bsv/sdk';
 import { sdk as toolboxSdk } from '@bsv/wallet-toolbox-client';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { isNative } from '../native';
+import { fetchNothing, hasOutsideParts, OUTSIDE_PARTS_LINE } from './docFrame';
 import { BchatClient, ChatApiError, defaultHttp, loadSession, saveSession } from './api';
 import { walletSigner } from './signer';
 import { nativeAuth } from '../siteGateNative';
@@ -869,10 +870,15 @@ const NativeSealScreen = () => {
         <iframe
           title="Document"
           sandbox=""
-          srcDoc={inertHtml(signedHtml ?? doc.html)}
+          srcDoc={fetchNothing(inertHtml(signedHtml ?? doc.html))}
           className="min-h-0 w-full flex-1"
           style={{ background: '#fff', border: 0 }}
         />
+      )}
+      {doc && hasOutsideParts(doc.html) && (
+        <p className="px-3 pt-2 text-[12px]" style={{ color: '#a1a1aa' }} data-testid="seal-outside-parts">
+          {OUTSIDE_PARTS_LINE}
+        </p>
       )}
       <div
         className="px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3"
@@ -1199,8 +1205,13 @@ const NativeSealScreen = () => {
  * a document with nothing held goes to the vault in the frame instead. NATIVE_SEAL_NEW_ENABLED
  * (VITE_NATIVE_SEAL_NEW=1) brings back new native seals.
  */
+/** Another document is another screen: nothing read or drawn for the last one is on it. */
 export const NativeSealPage = () => {
-  const { doc: docId = '' } = useParams();
+  const { ticker = '', doc = '' } = useParams();
+  return <SealPageFor key={`${ticker}/${doc}`} docId={doc} />;
+};
+
+const SealPageFor = ({ docId }: { docId: string }) => {
   // Decided once, on arrival: a seal held mid-screen must not bounce the screen that is finishing it.
   const [vault] = useState(() =>
     sealScreenRedirect(docId, { held: heldSealStateFor(docId) !== null, nativeNew: NATIVE_SEAL_NEW_ENABLED }),

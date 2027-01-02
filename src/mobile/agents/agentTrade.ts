@@ -21,6 +21,7 @@ import {
   checkAgentSpend,
   getAgentAccount,
   releaseAgentSpend,
+  SPEND_NOT_SAVED,
   settleAgentSpend,
 } from './agentAccounts';
 import { serialSpend } from './spendQueue';
@@ -307,6 +308,10 @@ export const runAgentAction = async (
     run: (gate: <C extends { wallet: WalletLike }>(c: C) => C) => Promise<R>,
   ): Promise<R | null> => {
     const booking = bookAgentSpend(id, { at: Date.now(), detail: pendingDetail, usd, rule });
+    if (!booking) {
+      refusal = SPEND_NOT_SAVED;
+      return null;
+    }
     const gate = <C extends { wallet: WalletLike }>(c: C): C => gatedContext(c, () => lastLook(kind, 0));
     const unknown = (why: string) =>
       settleAgentSpend(id, booking, {

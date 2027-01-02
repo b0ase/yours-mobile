@@ -161,6 +161,9 @@ describe('phone pairing after the phone sleeps', () => {
 
   test('resume after sleep with a valid session: fresh socket, call answered, no re-approval', async () => {
     const { site, phone, ws: before } = await pair('WAKEBBBBBBBBBBBBBBBBBB');
+    // Waking reopens every pairing still held (earlier tests' too, in any order), so look up this channel's newest
+    // socket rather than the last one opened.
+    const newest = () => FakeWS.all.findLast((w) => w.url.includes('/v1/c/WAKEBBBBBBBBBBBBBBBBBB'))!;
     visibility = 'hidden';
     sessions.onPairVisibility();
     const realNow = Date.now;
@@ -168,13 +171,12 @@ describe('phone pairing after the phone sleeps', () => {
     try {
       visibility = 'visible';
       sessions.onPairVisibility();
-      await settle();
+      await until(() => newest() !== before);
     } finally {
       Date.now = realNow;
     }
-    // The old socket still said OPEN (iOS after sleep); it was replaced anyway. Waking reopens every pairing still
-    // held (earlier tests' too, in any order), so look up this channel's newest socket rather than the last one opened.
-    const after = FakeWS.all.findLast((w) => w.url.includes('/v1/c/WAKEBBBBBBBBBBBBBBBBBB'))!;
+    // The old socket still said OPEN (iOS after sleep); it was replaced anyway.
+    const after = newest();
     expect(after).not.toBe(before);
     expect(after.url).toContain('/v1/c/WAKEBBBBBBBBBBBBBBBBBB');
     // The rejoin announces itself so the site resends. `phone` only opens frames newer than the last it read, so

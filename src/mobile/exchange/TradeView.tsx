@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { usePayments } from '../../hooks/usePayments';
+import { type ComponentProps, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { assertOrdLockV2 } from '../market/ordlockVersion';
 import { buyBsv21 } from '@1sat/actions';
 import { ArrowLeft, Star } from 'lucide-react';
@@ -107,13 +108,14 @@ type TradeViewProps = {
  * /exchange/<token>. A directory-only token (directoryOnly.ts, $SCAMMERS: Holder Terms 8.3) gets its directory card
  * and nothing else: no market is read, no chart, price, order book, Buy, Sell or listing. Every other token: the market.
  */
-export const TradeView = (p: TradeViewProps) => {
+const TradeFor = (p: TradeViewProps) => {
   const entry = directoryEntry(p.id);
   return entry ? <DirectoryCard entry={entry} onBack={p.onBack} /> : <MarketTradeView {...p} />;
 };
 
 const MarketTradeView = ({ id, rate, fav, onFav, onBack, onPick }: TradeViewProps) => {
   const { apiContext, chromeStorageService } = useServiceContext();
+  const payOnce = usePayments(apiContext);
   const { addSnackbar } = useSnackbar();
   const ref = useMemo(() => ({ kind: 'bsv21' as const, id, key: `bsv21:${id}` }), [id]);
   const [meta, setMeta] = useState<RoomMeta | null | undefined>(undefined);
@@ -202,68 +204,69 @@ const MarketTradeView = ({ id, rate, fav, onFav, onBack, onPick }: TradeViewProp
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const mine = useMemo(() => loadHistory().filter((h) => h.tokenId === id), [id, histRev]);
 
-  const buy = async ({ listing }: Pending) => {
-    if (!TRADING) return;
-    if (fundFee && !fund) {
-      addSnackbar("Couldn't reach the token's index fund. Try again in a moment.", 'error');
-      return;
-    }
-    setBusy(true);
-    try {
-      const outpoint = walletOutpoint(listing.outpoint);
-      // Pre-buy: is the listing still there? 1Sat's search can lag a sale by minutes.
-      if ((await listingSpendState(listing.outpoint)) === 'spent') {
-        setSpent((s) => new Set([...s, listing.outpoint.replace('.', '_')]));
-        const next = nextAsk(asks, listing.outpoint);
-        addSnackbar(STALE_LISTING_MESSAGE, 'info');
-        setPending(next ? { listing: next, perToken: perToken(next) } : null);
+  const buy = ({ listing }: Pending) =>
+    payOnce(listing.outpoint, async (apiContext) => {
+      if (!TRADING) return;
+      if (fundFee && !fund) {
+        addSnackbar("Couldn't reach the token's index fund. Try again in a moment.", 'error');
+        return;
+      }
+      setBusy(true);
+      try {
+        const outpoint = walletOutpoint(listing.outpoint);
+        // Pre-buy: is the listing still there? 1Sat's search can lag a sale by minutes.
+        if ((await listingSpendState(listing.outpoint)) === 'spent') {
+          setSpent((s) => new Set([...s, listing.outpoint.replace('.', '_')]));
+          const next = nextAsk(asks, listing.outpoint);
+          addSnackbar(STALE_LISTING_MESSAGE, 'info');
+          setPending(next ? { listing: next, perToken: perToken(next) } : null);
+          clearMarketCache();
+          load();
+          return;
+        }
+        await assertOrdLockV2(outpoint);
+        // Checked before signing: exact price to the seller, tokens to our key, fees no more than shown.
+        const checked = await checkedPurchaseContext(apiContext, {
+          tokenId: id,
+          outpoint,
+          amount: BigInt(listing.amount ?? '0'),
+          priceSats: listing.priceSats,
+          maxOverlayFee: overlayFee ?? 0,
+          ...(fundFee && fund
+            ? { fee: { address: fund.address, sats: fundFeeSats(listing.priceSats), required: true } }
+            : {}),
+        });
+        const res = await buyBsv21.execute(purchaseContext(checked, outpoint), {
+          tokenId: id,
+          outpoint,
+          amount: listing.amount ?? '0',
+          ...(fundFee && fund ? fundFeeOptions(fund) : {}),
+          ...MODULE_FINISHES,
+        });
+        if (!res.txid || res.error) {
+          addSnackbar(purchaseError(res.error), 'error');
+          return;
+        }
+        void showOnWallet(chromeStorageService, id);
+        addHistory({
+          txid: res.txid,
+          tokenId: id,
+          symbol: sym,
+          amountLabel: listing.label,
+          totalSats: listing.priceSats + (fundFee ? fundFeeSats(listing.priceSats) : 0),
+          at: Date.now(),
+        });
+        setHistRev((n) => n + 1);
+        addSnackbar(`Bought ${listing.label}`, 'success');
+        setPending(null);
         clearMarketCache();
         load();
-        return;
+      } catch (e) {
+        addSnackbar(purchaseError(e), 'error');
+      } finally {
+        setBusy(false);
       }
-      await assertOrdLockV2(outpoint);
-      // Checked before signing: exact price to the seller, tokens to our key, fees no more than shown.
-      const checked = await checkedPurchaseContext(apiContext, {
-        tokenId: id,
-        outpoint,
-        amount: BigInt(listing.amount ?? '0'),
-        priceSats: listing.priceSats,
-        maxOverlayFee: overlayFee ?? 0,
-        ...(fundFee && fund
-          ? { fee: { address: fund.address, sats: fundFeeSats(listing.priceSats), required: true } }
-          : {}),
-      });
-      const res = await buyBsv21.execute(purchaseContext(checked, outpoint), {
-        tokenId: id,
-        outpoint,
-        amount: listing.amount ?? '0',
-        ...(fundFee && fund ? fundFeeOptions(fund) : {}),
-        ...MODULE_FINISHES,
-      });
-      if (!res.txid || res.error) {
-        addSnackbar(purchaseError(res.error), 'error');
-        return;
-      }
-      void showOnWallet(chromeStorageService, id);
-      addHistory({
-        txid: res.txid,
-        tokenId: id,
-        symbol: sym,
-        amountLabel: listing.label,
-        totalSats: listing.priceSats + (fundFee ? fundFeeSats(listing.priceSats) : 0),
-        at: Date.now(),
-      });
-      setHistRev((n) => n + 1);
-      addSnackbar(`Bought ${listing.label}`, 'success');
-      setPending(null);
-      clearMarketCache();
-      load();
-    } catch (e) {
-      addSnackbar(purchaseError(e), 'error');
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
 
   const changeColor = stats.change === null ? MUTED : stats.change >= 0 ? GREEN : RED;
   // The only extra on a buy is a reward token's index-fund fee (to GorillaPool, not us); bCorp takes no cut.
@@ -607,3 +610,6 @@ const MarketTradeView = ({ id, rate, fav, onFav, onBack, onPick }: TradeViewProp
     </div>
   );
 };
+
+/** One token's page. A listing picked on it is never bought on another's. */
+export const TradeView = (p: ComponentProps<typeof TradeFor>) => <TradeFor key={p.id} {...p} />;

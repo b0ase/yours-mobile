@@ -14,7 +14,7 @@ import {
   dataPushes,
   feeLabel,
   mapFields,
-  previewText,
+  postNotes,
   signChallenge,
   validateChallenge,
   validatePostParams,
@@ -189,8 +189,15 @@ describe('login challenge', () => {
 
 describe('sheet helpers', () => {
   test('preview cuts long text', () => {
-    expect(previewText('short')).toBe('short');
-    expect(previewText('a'.repeat(400))).toBe('a'.repeat(280) + '…');
+    expect(postNotes({ text: 'short' })).toEqual([]);
+    expect(postNotes({ text: 'a'.repeat(4000) })).toEqual(['4,000 characters. Scroll to read all of it.']);
+    expect(
+      postNotes({
+        text: 'x',
+        replyTxid: 'ab'.repeat(32),
+        files: [`b://${'cd'.repeat(32)}`, `b://${'ef'.repeat(32)}@1`],
+      }),
+    ).toEqual(['A reply to ababab…abab', 'With 2 files: cdcdcd…cdcd, efefef…ef@1']);
   });
   test('fee in dollars', () => {
     expect(feeLabel(200, 40)).toBe('under $0.01');

@@ -560,7 +560,7 @@ test('releases, posts, bounties and single mints use the same rule', () => {
   for (const f of [
     'media/releases/AddReleasePage.tsx',
     'feed/FeedPage.tsx',
-    'tabs/ChatPage.tsx',
+    'tabs/RoomSheets.tsx',
     'mint/MintButton.tsx',
   ]) {
     expect(src(f)).toMatch(/payPartOnce\(/);

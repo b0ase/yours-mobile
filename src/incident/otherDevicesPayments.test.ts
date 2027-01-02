@@ -139,11 +139,11 @@ describe('a payment the other device gave up on', () => {
     expect(await failedOnA(txid)).toBe(true);
   }, 60_000);
 
-  test('is given up on at once when a block holds another payment with one of its coins', async () => {
+  test('is given up on at once when a block, six deep, holds another payment with one of its coins', async () => {
     const txid = await givenUp();
     // B has its coins back, and pays someone else with them; that is mined.
     const other = await w.send('B', 60_000);
-    w.chain.mine();
+    w.chain.mine(6);
     expect(w.chain.has(other.txid)).toBe(true);
     await pull('A');
     expect(await failedOnA(txid)).toBe(true);
@@ -152,7 +152,7 @@ describe('a payment the other device gave up on', () => {
   test('is not given up on when only the second source says its coin is spent', async () => {
     const txid = await givenUp();
     await w.send('B', 60_000);
-    w.chain.mine();
+    w.chain.mine(6);
     w.fault('woc', '500', 100_000); // WhatsOnChain can't be asked: only it says "in a block"
     await pull('A');
     w.advance(8 * HOUR);

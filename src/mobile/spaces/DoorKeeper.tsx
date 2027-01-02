@@ -4,7 +4,7 @@
  * payment, and sends 1 ticket (the room's entry amount) from your wallet to the payer. A small pill shows the door
  * price and how many were let in; payments it could not finish are listed to check by hand.
  */
-import { useEffect, useRef, useState } from 'react';
+import { type ComponentProps, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { WalletInterface } from '@bsv/sdk';
 import { useServiceContext } from '../../hooks/useServiceContext';
@@ -22,7 +22,7 @@ const PASS_MS = 5000;
 
 type Door = { tokenId: string; amountRaw: string; usd: number };
 
-export const DoorKeeper = ({ client, ticker, me }: { client: BchatClient; ticker: string; me: string }) => {
+const DoorFor = ({ client, ticker, me }: { client: BchatClient; ticker: string; me: string }) => {
   const { apiContext } = useServiceContext();
   const wallet = apiContext.wallet as unknown as WalletInterface;
   const rate = useBsvUsd();
@@ -140,3 +140,6 @@ export const DoorKeeper = ({ client, ticker, me }: { client: BchatClient; ticker
     document.body,
   );
 };
+
+/** Each Space has its own door, with its own token and price: never the last one's. */
+export const DoorKeeper = (p: ComponentProps<typeof DoorFor>) => <DoorFor key={p.ticker} {...p} />;

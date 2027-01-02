@@ -55,6 +55,21 @@ describe('the Store outbox (P0, 3 Nov 2026)', () => {
     expect(localOutbox('02cc', kv).all()).toEqual([]);
   });
 
+  test('an unfinished payment is never pushed out to make room for a new one', () => {
+    const m = new Map<string, string>();
+    const kv = { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v) };
+    const o = localOutbox('02aa', kv);
+    const at = Date.now();
+    const id = (i: number) => i.toString(16).padStart(64, '0');
+    for (let i = 0; i < 20; i++) o.put(entry({ txid: id(i), at }));
+    expect(() => o.put(entry({ txid: id(20), at }))).toThrow('too many unfinished');
+    expect(o.all()).toHaveLength(20);
+    o.put(entry({ txid: id(0), at, state: 'sent' })); // one of them moving on is fine
+    o.drop(id(1));
+    o.put(entry({ txid: id(20), at }));
+    expect(o.all().map((e) => e.txid)).toContain(id(0));
+  });
+
   test('entries older than the keep time are dropped', () => {
     const o = memoryOutbox();
     o.put(entry({ at: 0 }));

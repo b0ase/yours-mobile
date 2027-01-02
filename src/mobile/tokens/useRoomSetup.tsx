@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { SendConfirmation } from '../../components/SendConfirmation';
+import { useApprovedPayments } from '../../hooks/useApprovedPayments';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { useTheme } from '../../hooks/useTheme';
 import { useSnackbar } from '../../hooks/useSnackbar';
@@ -52,7 +53,8 @@ export const useRoomSetup = (
   } = {},
 ) => {
   const { addSnackbar } = useSnackbar();
-  const { apiContext } = useServiceContext();
+  const { apiContext: wallet } = useServiceContext();
+  const { apiContext, once } = useApprovedPayments(wallet);
   const { theme } = useTheme();
   const live = useBsvUsd();
   const rate = exchangeRate > 0 ? exchangeRate : live;
@@ -162,7 +164,7 @@ export const useRoomSetup = (
   const total = status ? setupTotal(status, setupFeeFor(setupFeeSats(chargeUsd(serverFee), rate), issuer)) : null;
 
   const pay = async (t: NonNullable<typeof total>, oneTap = false) => {
-    if (!status) return;
+    if (!status) return setConfirming(false);
     setBusy(true);
     setMsg('');
     try {
@@ -209,7 +211,7 @@ export const useRoomSetup = (
     }
     setQuote(total);
     // One tap under the threshold (total incl. network fee); otherwise the confirm sheet.
-    if (indexAutoPay.take(total.totalSats, rate).ok) void pay(total, true);
+    if (indexAutoPay.take(total.totalSats, rate).ok) void once(() => pay(total, true));
     else setConfirming(true);
   };
 
@@ -232,7 +234,7 @@ export const useRoomSetup = (
       }
       total={moneyWithSats(quote?.totalSats ?? 0, rate)}
       isProcessing={busy}
-      onConfirm={() => quote && void pay(quote)}
+      onConfirm={(id) => quote && void once(() => pay(quote), id)}
       onCancel={() => !busy && setConfirming(false)}
     />
   );

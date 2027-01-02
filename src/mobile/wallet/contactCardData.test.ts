@@ -10,6 +10,7 @@ import {
   opnsCandidates,
   parseBitsignPublic,
   parseRoles,
+  fetchPaymailPublic,
 } from './contactCardData';
 import { keepGlobals } from '../../testing/stubGlobals';
 
@@ -207,4 +208,21 @@ describe('contact card: OpNS names (b-Aware opns-indexer)', () => {
     expect(opnsCardKey({ ...r, opnsChecked: 'index' })).toBeUndefined();
     expect(opnsCardKey({ pubkey: KEY, opnsChecked: 'chain', opnsKeySigned: false })).toBeUndefined();
   });
+});
+
+test("looking up a card never follows another site's redirect", async () => {
+  const asked: [string, unknown][] = [];
+  const caps = {
+    f12f968c92d6: 'https://pay.test/p/{alias}@{domain.tld}',
+    pki: 'https://pay.test/k/{alias}@{domain.tld}',
+  };
+  const f = (async (url: string, init?: { redirect?: string }) => {
+    asked.push([url, init?.redirect]);
+    if (url.includes('bsvalias')) return Response.json({ bsvalias: '1.0', capabilities: caps });
+    return Response.json(url.includes('/p/') ? { name: 'Ann' } : { pubkey: `02${'a'.repeat(64)}` });
+  }) as never;
+  expect(await fetchPaymailPublic(f, 'ann@pay.test')).toMatchObject({ name: 'Ann' });
+  const own = asked.filter(([u]) => u.startsWith('https://pay.test/'));
+  expect(own.length).toBeGreaterThanOrEqual(3);
+  expect(own.map(([, r]) => r)).toEqual(own.map(() => 'error'));
 });

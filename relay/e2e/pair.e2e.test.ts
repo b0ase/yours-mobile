@@ -208,3 +208,91 @@ test('after the window: a site with claim + wc pairs; one without is refused', a
   server.closeAllConnections?.();
   server.close();
 }, 20000);
+
+// One code, one phone (31 Dec 2026): whoever scans it second is told it was used, whatever the first one did with it.
+test('a second phone gets "already used": while the card is up, after Stop, once connected and after a reconnect', async () => {
+  const server = http.createServer((req, res) => void res.writeHead(req.url === '/health' ? 200 : 404).end());
+  const relay = createRelay({ server, legacyUntil: 0 });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+  const relayHost = `localhost:${(server.address() as { port: number }).port}`;
+  const site = await import('./fixtures/site/site.ts');
+  const phone = await import('../../src/mobile/pair/sessions.ts');
+  const proto = await import('../../src/pair/protocol.ts');
+  const until = async (f: () => unknown, ms = 5000) => {
+    const t = Date.now();
+    while (!f()) {
+      if (Date.now() - t > ms) throw new Error('timeout');
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  };
+  const used = (link: string) => expect(phone.beginPairing(link)).rejects.toThrow(phone.PAIR_CODE_USED_MESSAGE);
+  const show = async () => {
+    const states: { k: string; [x: string]: unknown }[] = [];
+    const stop = site.startPairing((s: { k: string }) => states.push(s), {
+      relay: relayHost,
+      siteClaims: async (c: string, sitePub: string) => ({
+        claim: proto.newClaim(),
+        wc: await proto.claimDigest(proto.walletClaimFor(c, sitePub)),
+      }),
+    });
+    await until(() => states.find((s) => s.k === 'qr'));
+    return { states, stop, link: (states.find((s) => s.k === 'qr') as { link: string }).link };
+  };
+
+  // Stop: the site hears it, nothing is stored, and the code stays used.
+  const a = await show();
+  const first = await phone.beginPairing(a.link, { source: 'camera' });
+  await used(a.link);
+  await until(() => a.states.find((s) => s.k === 'code'));
+  first.cancel();
+  await until(() => a.states.find((s) => s.k === 'error'));
+  expect(a.states.at(-1)).toMatchObject({ k: 'error', message: 'Cancelled on the phone.' });
+  expect(phone.pairedSites()).toEqual([]);
+  await used(a.link);
+  a.stop();
+
+  // A wrong number: ended on both sides, and the relay refuses the code to everyone from then on.
+  const w = await show();
+  const typed = await phone.beginPairing(`${w.link}&nm=1`, { source: 'camera' });
+  await until(() => w.states.find((s) => s.k === 'code'));
+  if (typed.enterNumber('00')) expect(typed.enterNumber('01')).toBe(false); // "00" is right 1 time in 100
+  await until(() => w.states.find((s) => s.k === 'error'));
+  expect(phone.pairedSites()).toEqual([]);
+  await used(w.link);
+  phone.__resetPairingForTests(); // the wallet's own memory of it gone: the relay still refuses
+  await used(w.link);
+  w.stop();
+
+  // Yes: the code stays used, also once the first phone has dropped off and come back with its stored key.
+  const b = await show();
+  const second = await phone.beginPairing(b.link, { source: 'camera' });
+  await until(() => b.states.find((s) => s.k === 'code'));
+  await second.confirm();
+  await until(() => b.states.find((s) => s.k === 'ready'));
+  await used(b.link);
+  const now = Date.now;
+  const doc = globalThis.document as unknown as { visibilityState: string };
+  try {
+    doc.visibilityState = 'hidden';
+    phone.onPairVisibility();
+    Date.now = () => now() + phone.WAKE_MS + 1000;
+    doc.visibilityState = 'visible';
+    phone.setAgentPairDeps({ ctx: undefined, currentId: 'account', accountCount: 1 });
+    phone.onPairVisibility(); // every socket replaced, as after a sleep
+  } finally {
+    Date.now = now;
+  }
+  const wallet = (
+    b.states.find((s) => s.k === 'ready') as { wallet: { getPublicKey: (a: unknown) => Promise<unknown> } }
+  ).wallet;
+  expect(await wallet.getPublicKey({ identityKey: true })).toEqual({ publicKey: '02' + 'ab'.repeat(32) });
+  await used(b.link);
+
+  b.stop();
+  site.disconnectPhone();
+  for (const s of phone.pairedSites() as { c: string }[]) phone.forget(s.c, false);
+  phone.__resetPairingForTests();
+  relay.close();
+  server.closeAllConnections?.();
+  server.close();
+}, 30000);

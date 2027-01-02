@@ -34,3 +34,6 @@ export const isSessionExpired = (lastActiveTime: number | undefined | null, limi
   if (limitMs === NEVER_LOCK) return false;
   return now - Number(lastActiveTime) >= limitMs;
 };
+
+/** The wallet was locked outside its own screens (the desktop tray): the lock screen doesn't wait for its next look. */
+export const LOCK_NOW_EVENT = 'bwx-lock-now';

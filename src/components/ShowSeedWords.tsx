@@ -275,7 +275,8 @@ export const ShowSeedWords = ({
         )}
       </div>
       <p className="text-[11px] mt-3 mb-3" style={MUTED}>
-        Write the words down in this order. With them you can restore this account in {APP_NAME} on any device.
+        Write the words down in this order. They open this account’s keys in {APP_NAME} on any device. Some coins,
+        tokens and history also need a backup file: Settings › Wallet Backup.
       </p>
       <button
         className={`${secondary} flex items-center justify-center gap-2`}

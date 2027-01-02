@@ -18,6 +18,7 @@ import {
   type LoginAsk,
   type PairLoginDeps,
   PAIRED_HUB_REFUSAL,
+  PAIRED_LINK_REFUSAL,
 } from './pairLogin';
 
 const ORIGIN = 'https://www.bchatx.com';
@@ -56,7 +57,7 @@ describe('login signature', () => {
       const r = await handlePairLoginCall('CH1', ORIGIN, 'createSignature', login(), d, NOW);
       expect(r).toEqual({ result: { signature: [1, 2, 3] } });
     }
-    expect(asks).toEqual(Array(3).fill({ host: 'www.bchatx.com', origin: ORIGIN, handle: '$b0asex', proven: true }));
+    expect(asks).toEqual(Array(3).fill({ host: 'www.bchatx.com', origin: ORIGIN, handle: 'b0asex', proven: true }));
     expect(calls.filter((c) => c.fn === 'createSignature')).toHaveLength(3);
   });
 
@@ -98,6 +99,53 @@ describe('login signature', () => {
       expect(r && 'error' in r && r.error.code).toBe('REJECTED');
       expect(asks).toHaveLength(0);
       expect(calls).toHaveLength(0);
+    }
+  });
+
+  test('a service link is never signed over a pairing, not even for the paired site', async () => {
+    const { d, asks, calls } = deps();
+    for (const data of ['anything', loginMessage(ORIGIN, NONCE, EXP)]) {
+      const p = { ...login({}, data), protocolID: [2, ' Bwallet service link'] };
+      const r = await handlePairLoginCall('CHL', ORIGIN, 'createSignature', p, d, NOW);
+      expect(r && 'error' in r && r.error.code).toBe('REJECTED');
+    }
+    expect(asks).toHaveLength(0);
+    expect(calls).toHaveLength(0);
+  });
+
+  test('a proper service link over a pairing: the phone says where it can be done', async () => {
+    const site = 'https://shop.example';
+    const text = [
+      'Link Shop to your bWalletX',
+      '',
+      'Shop may take its fees from your balance: at most $1 a charge and $20 a day.',
+      'You can unlink it at any time.',
+      '',
+      'Service: shop',
+      `Origin: ${site}`,
+      `Identity: 02${'ab'.repeat(32)}`,
+      `Nonce: ${NONCE}`,
+      `Expires: ${EXP}`,
+    ].join('\n');
+    const shown: string[] = [];
+    const g = globalThis as { document?: unknown };
+    const was = Object.getOwnPropertyDescriptor(g, 'document');
+    const el = { className: '', textContent: '', setAttribute: () => undefined, remove: () => undefined };
+    Object.defineProperty(g, 'document', {
+      configurable: true,
+      value: { createElement: () => el, body: { appendChild: () => void shown.push(el.textContent) } },
+    });
+    try {
+      const { d, asks, calls } = deps();
+      const p = { ...login({}, text), protocolID: [2, 'bwallet service link'] };
+      const r = await handlePairLoginCall('CHL2', site, 'createSignature', p, d, NOW);
+      expect(r).toEqual({ error: { code: 'REJECTED', message: PAIRED_LINK_REFUSAL } });
+      expect(shown).toEqual([PAIRED_LINK_REFUSAL]);
+      expect(PAIRED_LINK_REFUSAL).toMatch(/^This can't be done from a paired phone\. Open the page in \w+, or use the/);
+      expect([...asks, ...calls]).toEqual([]);
+    } finally {
+      if (was) Object.defineProperty(g, 'document', was);
+      else delete g.document;
     }
   });
 
@@ -157,7 +205,7 @@ describe('origin binding on the pairing path (security review, 2 Nov 2026)', () 
   test('an unproven pairing for an ordinary site still asks, and the sheet says the host is only claimed', async () => {
     const { d, asks } = deps([true]);
     await handlePairLoginCall('CHB6', ORIGIN, 'createSignature', login(), { ...d, proven: false }, NOW);
-    expect(asks).toEqual([{ host: 'www.bchatx.com', origin: ORIGIN, handle: '$b0asex', proven: false }]);
+    expect(asks).toEqual([{ host: 'www.bchatx.com', origin: ORIGIN, handle: 'b0asex', proven: false }]);
     const sheet = readFileSync(join(import.meta.dir, 'PairLoginHost.tsx'), 'utf8');
     expect(sheet).toContain("proven ? 'Sign in to ' : 'A site that claims to be '");
   });
@@ -166,7 +214,7 @@ describe('origin binding on the pairing path (security review, 2 Nov 2026)', () 
     const { d, asks, calls } = deps();
     const r = await handlePairLoginCall('CHB3', HUB, 'createSignature', hubCall(), d, NOW);
     expect(r).toEqual({ result: { signature: [1, 2, 3] } });
-    expect(asks).toEqual([{ host: 'id.bwalletx.com', origin: HUB, handle: '$b0asex', proven: true }]);
+    expect(asks).toEqual([{ host: 'id.bwalletx.com', origin: HUB, handle: 'b0asex', proven: true }]);
     expect(calls[0].args).toEqual({
       protocolID: [2, 'bwalletx id sign in'],
       keyID: NONCE,

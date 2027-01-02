@@ -1,3 +1,4 @@
+import { usePayments } from '../../hooks/usePayments';
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Info, Search, ShoppingCart } from 'lucide-react';
@@ -37,6 +38,7 @@ const BUYER_TERMS = "Names are sold as on-chain text. Don't use a name to impers
 
 export const OpnsMarket = ({ rate }: { rate: number }) => {
   const { apiContext, chromeStorageService } = useServiceContext();
+  const payOnce = usePayments(apiContext);
   const bulk = canBulkMint(chromeStorageService.getCurrentAccountObject()?.account?.addresses?.identityAddress);
   const [list, setList] = useState<OpnsListing[] | null>(null);
   const [err, setErr] = useState('');
@@ -110,20 +112,21 @@ export const OpnsMarket = ({ rate }: { rate: number }) => {
             },
     );
 
-  const purchase = async (l: OpnsListing) => {
-    setBuy(null);
-    setBusy(l.name);
-    setMsg('');
-    try {
-      await buyOpnsListing(apiContext, l.outpoint, l.name, l.priceSats);
-      setMsg(`You bought ${l.name}. It shows in your names once indexed.`);
-      setReload((n) => n + 1);
-    } catch (e) {
-      setMsg(e instanceof Error ? e.message : 'Purchase failed');
-    } finally {
-      setBusy('');
-    }
-  };
+  const purchase = (l: OpnsListing) =>
+    payOnce(l.outpoint, async (apiContext) => {
+      setBuy(null);
+      setBusy(l.name);
+      setMsg('');
+      try {
+        await buyOpnsListing(apiContext, l.outpoint, l.name, l.priceSats);
+        setMsg(`You bought ${l.name}. It shows in your names once indexed.`);
+        setReload((n) => n + 1);
+      } catch (e) {
+        setMsg(e instanceof Error ? e.message : 'Purchase failed');
+      } finally {
+        setBusy('');
+      }
+    });
 
   return (
     <div className="flex flex-col gap-3 w-full">

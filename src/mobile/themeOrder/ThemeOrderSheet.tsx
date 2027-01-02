@@ -1,3 +1,4 @@
+import { usePayments } from '../../hooks/usePayments';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowLeft, ExternalLink, ImagePlus, Plus, X } from 'lucide-react';
@@ -89,6 +90,7 @@ const inputCls =
 
 export default function ThemeOrderSheet({ onClose, initialTab = 'order' }: { onClose: () => void; initialTab?: Tab }) {
   const { apiContext, chromeStorageService } = useServiceContext();
+  const payOnce = usePayments(apiContext);
   const account = chromeStorageService.getCurrentAccountObject().account;
   const identityKey = account?.pubKeys?.identityPubKey ?? '';
   const [tab, setTab] = useState<Tab>(initialTab);
@@ -187,22 +189,23 @@ export default function ThemeOrderSheet({ onClose, initialTab = 'order' }: { onC
     }
   };
 
-  const confirmPay = async () => {
-    if (pay.k !== 'ready') return;
-    const { quote, label } = pay;
-    setPay({ k: 'paying', quote, label });
-    try {
-      const order = await payQuote(apiContext, f, quote);
-      setPay({ k: 'done', order });
-      setForm(EMPTY);
-      setFiles([]);
-      setTried(false);
-      setSlugTouched(false);
-      void loadMine();
-    } catch (e) {
-      setPay({ k: 'error', msg: e instanceof Error ? e.message : 'Payment failed', quote, label });
-    }
-  };
+  const confirmPay = () =>
+    payOnce('order', async (apiContext) => {
+      if (pay.k !== 'ready') return;
+      const { quote, label } = pay;
+      setPay({ k: 'paying', quote, label });
+      try {
+        const order = await payQuote(apiContext, f, quote);
+        setPay({ k: 'done', order });
+        setForm(EMPTY);
+        setFiles([]);
+        setTried(false);
+        setSlugTouched(false);
+        void loadMine();
+      } catch (e) {
+        setPay({ k: 'error', msg: e instanceof Error ? e.message : 'Payment failed', quote, label });
+      }
+    });
 
   // ONE approval sheet: the quote, one Pay button. Pressing Pay pays; nothing else pops up.
   if (pay.k === 'ready' || pay.k === 'paying' || (pay.k === 'error' && pay.quote)) {

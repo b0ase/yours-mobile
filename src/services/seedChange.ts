@@ -38,13 +38,15 @@
  *  - an item that fails maxTries runs is given up on and reported; a scan "expires" after maxRuns runs or maxAgeMs,
  *    which only gives those items another chance: queues, spends and examined transactions are kept;
  *  - a finished scan's next tap starts a new scan that keeps the spends WhatsOnChain reported mined;
- *  - "Start fresh" throws everything away.
+ *  - "Start fresh" begins again from the ids of every coin the saved search knew. One that can't be read is only replaced
+ *    once the person has been told what that may cost.
  * Runs are per account, WhatsOnChain calls time out, and the claims fit inside the run's time budget. It refuses to run
  * while the remote store is the active one (review L1).
  */
 import { Hash, P2PKH, Transaction, Utils } from '@bsv/sdk';
 import { Wallet } from '@bsv/wallet-toolbox-client';
 import { brc29Script, type TxidRecoverDeps } from './recoverByTxid';
+import { readSpentRows } from './wocSpentRows';
 
 const TXID = /^[0-9a-f]{64}$/;
 const OUTPOINT = /^[0-9a-f]{64}\.(?:0|[1-9]\d{0,9})$/;
@@ -254,31 +256,8 @@ export function wocLookMany(
           continue;
         }
         if (!r.ok) return out;
-        const rows = (await r.json()) as {
-          utxo?: { txid?: unknown; vout?: unknown };
-          spentIn?: { txid?: unknown; status?: unknown } | null;
-          error?: unknown;
-        }[];
-        const twice = new Set<string>();
-        const say = (op: string, s: SpendState | { state: 'unknown' }) => {
-          const had = out.get(op);
-          if (had && JSON.stringify(had) !== JSON.stringify(s)) twice.add(op);
-          out.set(op, s);
-        };
-        for (const row of Array.isArray(rows) ? rows : []) {
-          const op = `${String(row?.utxo?.txid).toLowerCase()}.${String(row?.utxo?.vout)}`;
-          if (!ask.includes(op) || row.error) continue;
-          if (row.spentIn == null) {
-            say(op, { state: 'unspent' });
-            continue;
-          }
-          const by = String(row.spentIn.txid ?? '').toLowerCase();
-          if (/unknown/i.test(String(row.spentIn.status ?? '')) || by === op.slice(0, 64))
-            say(op, { state: 'unknown' });
-          else if (TXID.test(by)) say(op, { state: 'spent', by, confirmed: row.spentIn.status === 'confirmed' });
-        }
-        for (const op of twice) out.delete(op); // two answers for one coin are none
-        return out;
+        const rows: unknown = await r.json();
+        return readSpentRows(rows, ask);
       } catch {
         await sleep(Math.min(8000, 1000 * 2 ** i));
       }
@@ -439,8 +418,10 @@ export type SeedChangeState = {
   addresses: string[];
   /** Seed addresses read in this scan, and when (the recheck pass reads those older than recheckMs again). */
   addressesRead: [string, number][];
-  /** Transactions to examine, with their walk depth. */
+  /** Transactions to examine, with their walk depth: what spent this wallet's own coins, first. */
   txs: [string, number][];
+  /** …and those only read in an address's history (anybody's payments to it), after every coin of the wallet's own. */
+  seenTxs?: string[];
   /** Outpoints whose spender is still to be looked up, with their depth. */
   outpoints: [string, number][];
   examined: string[];
@@ -456,7 +437,118 @@ export type SeedChangeState = {
   found: FoundEntry[];
   tooDeep: number;
   stats: { lookups: number; txs: number; addresses: number };
+  /** Every coin known when the last scan ended ("txid.0,1,4"): where the next scan starts, beside storage's own. */
+  known?: string[];
+  /** The restore this scan was begun for (services/changeSearch.ts). */
+  restartedFor?: number;
 };
+
+/** Coins as "txid.vout", written by transaction: about 80 bytes for a payment, however much change it has. */
+const pack = (outpoints: Iterable<string>): string[] => {
+  const by = new Map<string, Set<string>>();
+  for (const o of outpoints) {
+    if (!OUTPOINT.test(o)) continue;
+    const [txid, vout] = o.split('.');
+    by.set(txid, (by.get(txid) ?? new Set()).add(vout));
+  }
+  return [...by].map(([txid, vouts]) => `${txid}.${[...vouts].join(',')}`);
+};
+const unpack = (packed: string[]): string[] =>
+  packed.flatMap((p) => {
+    const [txid, vouts = ''] = String(p).split('.');
+    return vouts.split(',').map((v) => `${txid}.${v}`);
+  });
+/** Every coin a scan has heard of, whatever it made of it. */
+const knownTo = (s: SeedChangeState): string[] => [
+  ...unpack(s.known ?? []),
+  ...s.outpoints.map(([o]) => o),
+  ...s.spends.map(([o]) => o),
+  ...s.found.map((f) => `${f.txid}.${f.vout}`),
+  ...[...s.retry, ...s.gaveUp].filter((r) => r.kind === 'outpoint').map((r) => r.id),
+];
+/** …and every transaction it knew only by its id. */
+const txsKnownTo = (s: SeedChangeState): string[] => [
+  ...(s.seenTxs ?? []),
+  ...s.txs.map(([t]) => t),
+  ...[...s.retry, ...s.gaveUp].filter((r) => r.kind === 'tx').map((r) => r.id),
+];
+/**
+ * A new scan that starts from everything `old` had heard of, with nothing taken as examined or added: the records those
+ * answers were about may be gone, and a coin paid by name is on no address the words make. `mined`: spends reported
+ * mined are kept (they never change), so they needn't be asked about again.
+ */
+const startingFrom = (old: SeedChangeState, now: number, mined: boolean): SeedChangeState => {
+  const s = fresh(now);
+  s.outpoints = [...new Set(knownTo(old))].filter((o) => OUTPOINT.test(o)).map((o) => [o, 0]);
+  s.seenTxs = [...new Set(txsKnownTo(old))].filter((t) => TXID.test(t));
+  if (mined) {
+    const confirmed = new Set(old.confirmed);
+    s.spends = old.spends.filter(([o, by]) => by !== '' && confirmed.has(o));
+    s.confirmed = s.spends.map(([o]) => o);
+  }
+  return s;
+};
+
+/** All that a later scan needs of one that is over: the ids to start from. Small, whatever was found on the way. */
+const endedFrom = (s: SeedChangeState, now: number): SeedChangeState => ({
+  ...fresh(s.startedAt),
+  updatedAt: now,
+  runs: s.runs,
+  done: true,
+  restartedFor: s.restartedFor,
+  known: pack(knownTo(s)),
+  seenTxs: [...new Set(txsKnownTo(s))],
+});
+
+const isText = (x: unknown): x is string => typeof x === 'string';
+const isNum = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
+const isPair = (second: (x: unknown) => boolean) => (x: unknown) =>
+  Array.isArray(x) && x.length === 2 && isText(x[0]) && second(x[1]);
+const isRetry = (x: unknown) => {
+  const r = x as Retry | null;
+  return !!r && ['tx', 'outpoint', 'address'].includes(r.kind) && isText(r.id) && isNum(r.depth) && isNum(r.tries);
+};
+const isFound = (x: unknown) => {
+  const f = x as FoundEntry | null;
+  return !!f && isText(f.txid) && isNum(f.vout) && isNum(f.satoshis) && isText(f.state);
+};
+const LISTS: Record<string, (x: unknown) => boolean> = {
+  addresses: isText,
+  addressesRead: isPair(isNum),
+  txs: isPair(isNum),
+  outpoints: isPair(isNum),
+  examined: isText,
+  spends: isPair(isText),
+  unspentAt: isPair(isNum),
+  confirmed: isText,
+  retry: isRetry,
+  gaveUp: isRetry,
+  found: isFound,
+};
+const LATER_LISTS: Record<string, (x: unknown) => boolean> = { seenTxs: isText, known: isText };
+/** The saved scan with whatever in it can't be used left out, and whether that was anything. */
+function readable(loaded: unknown): { s: SeedChangeState; damaged: boolean } {
+  const s = fresh(0);
+  const from = (loaded && typeof loaded === 'object' ? loaded : {}) as Record<string, unknown>;
+  let damaged = from.v !== 3;
+  for (const [name, ok] of Object.entries({ ...LISTS, ...LATER_LISTS })) {
+    const list = from[name];
+    if (list === undefined && name in LATER_LISTS) continue;
+    const good = Array.isArray(list) ? list.filter(ok) : [];
+    if (!Array.isArray(list) || good.length < list.length) damaged = true;
+    (s as unknown as Record<string, unknown>)[name] = good;
+  }
+  for (const name of ['startedAt', 'updatedAt', 'runs', 'tooDeep'] as const)
+    if (isNum(from[name])) s[name] = from[name];
+    else damaged = true;
+  const stats = from.stats as SeedChangeState['stats'] | undefined;
+  if (stats && isNum(stats.lookups) && isNum(stats.txs) && isNum(stats.addresses)) s.stats = { ...stats };
+  else damaged = true;
+  s.done = from.done === true;
+  s.rechecked = from.rechecked === true;
+  if (isNum(from.restartedFor)) s.restartedFor = from.restartedFor;
+  return { s, damaged };
+}
 
 export type SeedChangeKV = { load: () => Promise<SeedChangeState | null>; save: (s: SeedChangeState) => Promise<void> };
 
@@ -471,7 +563,12 @@ export type SeedChangeDeps = {
    * spender from storage (no network call) and still examines it, so change rows missing from storage, all or some, are
    * found (review L2).
    */
-  storageOutpoints: () => Promise<{ open: string[]; settled: [string, string][] }>;
+  storageOutpoints: () => Promise<{
+    open: string[];
+    settled: [string, string][];
+    /** Backups this wallet has that couldn't be read: coins only they know of are missing from `open`. */
+    unread?: number;
+  }>;
   /** Addresses the seed derives (each history is read once per scan, ahead of coins up to 30% of a run). */
   seedAddresses: () => Promise<string[]>;
   /** Txids in an address's history (funding and spending); undefined when it couldn't be read. */
@@ -480,20 +577,27 @@ export type SeedChangeDeps = {
   getRawTx: (txid: string) => Promise<number[] | undefined>;
   /** Add unspent change of one mined transaction to storage (never broadcasts; re-checks unspent first). */
   claim: (txid: string, change: FoundChange[]) => Promise<ClaimResult>;
-  /** Push to backups once at the end when something was added. */
-  pushBackups?: () => Promise<unknown>;
+  /** Ask for what was added to be saved to the backups, once at the end. Never waited on with the storage held. */
+  pushBackups?: () => unknown;
+  /** No payment of the person's own is running (services/ownPayments.ts): waited for before a run and each addition. */
+  idle?: () => Promise<void>;
+  /** After a restore: a new scan, once for this restore, from every coin the saved one had heard of. */
+  restartFor?: number;
   /** A reason not to run at all (e.g. the remote store is still the active one), or undefined. */
   refusal?: () => string | undefined;
-  /** Throw the saved scan away, confirmed spends included, and start again ("Start fresh"). */
+  /** A new scan ("Start fresh"): only which coins to start from is kept of the saved one. */
   fresh?: boolean;
+  /** …also when the saved one can't be read or is damaged: the person was told what that may cost. */
+  freshAnyway?: boolean;
   kv: SeedChangeKV;
   progress?: (step: string) => void;
   log?: (msg: string) => void;
   now?: () => number;
+  /** True: stop as at the time limit, saving how far it got (the wallet was locked or another account opened). */
+  stop?: () => boolean;
   /** Per-run time budget, claims included (default 4 min). */
   runMs?: number;
-  /** Walk depth limit (default 10 000 hops) and transactions per scan (default 20 000). */
-  maxDepth?: number;
+  /** Transactions one run examines (default 20 000); the next run goes on from there. */
   maxTxs?: number;
   /** Runs an item may fail before it is given up on (default 3). */
   maxTries?: number;
@@ -517,6 +621,8 @@ export type SeedChangeReport = {
   /** This run stopped at its time budget; the next run carries on from the saved state. */
   paused: boolean;
   restoredSats: number;
+  /** Of that, what this run added. */
+  addedSats: number;
   restored: number;
   alreadySats: number;
   pendingSats: number;
@@ -526,11 +632,18 @@ export type SeedChangeReport = {
   retry: number;
   /** Items skipped after maxTries failed runs. */
   gaveUp: number;
+  /** Payments and coins left for the next run when this one reached its limit. */
   tooDeep: number;
+  /** Backups that couldn't be read: what only they know of was not looked for. */
+  unread: number;
+  /** How far this run got couldn't be saved, so the next one begins where this one did. */
+  unsaved: boolean;
   examined: number;
   lookups: number;
   runs: number;
   error?: string;
+  /** The saved scan couldn't be read, or only part of it could: nothing was done, and only Start fresh goes on. */
+  damaged?: 'unreadable' | 'damaged';
 };
 
 const fresh = (now: number): SeedChangeState => ({
@@ -557,8 +670,9 @@ const fresh = (now: number): SeedChangeState => ({
 
 /**
  * The state this run starts from.
- * - Start fresh, nothing saved, or an older format: a new scan.
- * - The last scan finished: a new scan that keeps only the spends WhatsOnChain reported mined (they never change).
+ * - Nothing saved, or an older format: a new scan.
+ * - Start fresh, the last scan finished, or the account was restored since: a new scan that starts from every coin the
+ *   saved one had heard of, each to be asked about again. The saved one is only replaced once the new one is saved.
  * - The scan expired (maxRuns runs or maxAgeMs): the same scan, with items given up on queued again. Nothing else is
  *   reset, so a long walk never loses its progress.
  * - Otherwise: carry on.
@@ -570,14 +684,10 @@ function startState(
   maxRuns: number,
   maxAgeMs: number,
 ) {
-  if (deps.fresh || !loaded || loaded.v !== 3 || !Array.isArray(loaded.addressesRead)) return fresh(t0);
-  if (loaded.done) {
-    const s = fresh(t0);
-    const confirmed = new Set(loaded.confirmed);
-    s.spends = loaded.spends.filter(([o, by]) => by !== '' && confirmed.has(o));
-    s.confirmed = s.spends.map(([o]) => o);
-    return s;
-  }
+  if (!loaded) return fresh(t0);
+  const restart = deps.restartFor !== undefined && loaded.restartedFor !== deps.restartFor;
+  const anew = deps.fresh || deps.freshAnyway;
+  if (anew || loaded.done || restart) return startingFrom(loaded, t0, !anew && !restart);
   if (loaded.runs >= maxRuns || t0 - loaded.startedAt > maxAgeMs) {
     for (const r of loaded.gaveUp.splice(0)) loaded.retry.push({ ...r, tries: 0 });
     loaded.runs = 0;
@@ -602,17 +712,25 @@ export function recoverSeedChange(deps: SeedChangeDeps): Promise<SeedChangeRepor
   return run;
 }
 
+/** The search has stopped trying by itself: only the ids are kept. Left alone when it can't be read, or while one runs. */
+export async function keepOnlyIds(account: string, kv: SeedChangeKV, now = Date.now()): Promise<void> {
+  const saved: unknown = await kv.load();
+  if (!saved || running.has(account)) return;
+  const { s, damaged } = readable(saved);
+  if (!damaged && !(s.done && s.known)) await kv.save(endedFrom(s, now));
+}
+
 const CLAIMABLE: FoundEntry['state'][] = ['unspent', 'pending', 'failed'];
 
 async function runOnce(deps: SeedChangeDeps): Promise<SeedChangeReport> {
   const now = deps.now ?? (() => Date.now());
   const log = deps.log ?? (() => undefined);
   const progress = deps.progress ?? (() => undefined);
+  const stop = deps.stop ?? (() => false);
   const t0 = now();
   const runMs = deps.runMs ?? 240_000;
   // The walk stops at 80% of the budget so the claims fit inside it (the extension worker is killed at 5 min).
   const walkMs = Math.floor(runMs * 0.8);
-  const maxDepth = deps.maxDepth ?? 10_000;
   const maxTxs = deps.maxTxs ?? 20_000;
   const maxTries = deps.maxTries ?? 3;
   const maxRuns = deps.maxRuns ?? 20;
@@ -624,7 +742,27 @@ async function runOnce(deps: SeedChangeDeps): Promise<SeedChangeReport> {
   const refused = deps.refusal?.();
   if (refused) return { ...emptyReport(), error: refused };
 
-  const s = startState(await deps.kv.load().catch(() => null), deps, t0, maxRuns, maxAgeMs);
+  await deps.idle?.();
+  let loaded: SeedChangeState | null = null;
+  // Neither is taken for "nothing saved": a new scan would be written over one that may be the only way to some coins.
+  const cant = (damaged: 'unreadable' | 'damaged', why: string): SeedChangeReport => ({
+    ...emptyReport(),
+    damaged,
+    error: `the saved search couldn’t be read (${why})`,
+  });
+  try {
+    const saved: unknown = await deps.kv.load();
+    const version = (saved as { v?: unknown } | null)?.v;
+    if (saved != null && version !== 1 && version !== 2) {
+      const r = readable(saved);
+      if (r.damaged && !deps.freshAnyway) return cant('damaged', 'part of it is missing');
+      loaded = r.s;
+    }
+  } catch (e) {
+    if (!deps.freshAnyway) return cant('unreadable', e instanceof Error ? e.message : String(e));
+  }
+  const s = startState(loaded, deps, t0, maxRuns, maxAgeMs);
+  s.restartedFor = deps.restartFor ?? s.restartedFor;
   s.runs++;
   const examined = new Set(s.examined);
   const spends = new Map(s.spends);
@@ -646,6 +784,8 @@ async function runOnce(deps: SeedChangeDeps): Promise<SeedChangeReport> {
     } else s.retry.push({ kind, id, depth, tries: n });
   };
 
+  let unsaved = false;
+  let unread = 0;
   const save = async () => {
     s.examined = [...examined];
     s.spends = [...spends];
@@ -654,7 +794,24 @@ async function runOnce(deps: SeedChangeDeps): Promise<SeedChangeReport> {
     s.addressesRead = [...addressesRead];
     s.found = [...found.values()];
     s.updatedAt = now();
-    await deps.kv.save(s).catch((e) => log(`[seedChange] saving progress failed: ${String(e)}`));
+    unsaved = await deps.kv.save(s).then(
+      () => false,
+      (e: unknown) => {
+        log(`[seedChange] saving progress failed: ${String(e)}`);
+        return true;
+      },
+    );
+  };
+  /**
+   * The end: only the coins' ids are kept (the next scan starts from them too), not what was found about each, which is
+   * about 700 bytes a payment for nothing.
+   */
+  const saveEnded = async () => {
+    await save(); // gathers it all into `s`
+    unsaved = await deps.kv.save(endedFrom(s, now())).then(
+      () => false,
+      () => true,
+    );
   };
   const say = () => {
     const total = [...found.values()]
@@ -664,6 +821,7 @@ async function runOnce(deps: SeedChangeDeps): Promise<SeedChangeReport> {
       `Checked ${s.stats.lookups} coins and ${s.stats.txs} payments${total ? `, found ${bsv(total)} BSV` : ''}…`,
     );
   };
+  let restoredNow = 0;
   const tally = (): SeedChangeReport => {
     const all = [...found.values()];
     const sum = (k: FoundEntry['state']) => all.filter((f) => f.state === k).reduce((t, f) => t + f.satoshis, 0);
@@ -671,6 +829,7 @@ async function runOnce(deps: SeedChangeDeps): Promise<SeedChangeReport> {
       done: s.done,
       paused: false,
       restoredSats: sum('restored'),
+      addedSats: restoredNow,
       restored: all.filter((f) => f.state === 'restored').length,
       alreadySats: sum('already'),
       pendingSats: sum('pending'),
@@ -679,6 +838,8 @@ async function runOnce(deps: SeedChangeDeps): Promise<SeedChangeReport> {
       retry: s.retry.length,
       gaveUp: s.gaveUp.length,
       tooDeep: s.tooDeep,
+      unread,
+      unsaved,
       examined: s.stats.txs,
       lookups: s.stats.lookups,
       runs: s.runs,
@@ -696,6 +857,7 @@ async function runOnce(deps: SeedChangeDeps): Promise<SeedChangeReport> {
     //    spent and lost again since), and so do the seed addresses' histories.
     progress('Reading this wallet’s records…');
     const fromStorage = await deps.storageOutpoints();
+    unread = fromStorage.unread ?? 0;
     const settled = new Map(fromStorage.settled);
     const queued = new Set(s.outpoints.map(([o]) => o));
     const openStarts: [string, number][] = [];
@@ -726,21 +888,32 @@ async function runOnce(deps: SeedChangeDeps): Promise<SeedChangeReport> {
 
     let steps = 0;
     let addressSpent = 0;
-    while (now() - t0 < walkMs) {
+    let seenTaken = 0;
+    const examinedBefore = examined.size;
+    const full = () => examined.size - examinedBefore >= maxTxs;
+    s.seenTxs ??= [];
+    while (now() - t0 < walkMs && !stop() && !full()) {
       if (++steps % 20 === 0) {
         await save();
         say();
       }
       // a. Examine a transaction: does it carry this wallet's change, or pay a seed address?
-      const t = s.txs.pop();
+      // What spent the wallet's own coins first. One only seen in an address's history may be a stranger's: while coins
+      // are waiting, those take no more than the addresses' share of the time, and a quarter of the run's limit.
+      const waiting = s.outpoints.length + s.addresses.length > 0;
+      const seenToo = !waiting || (addressSpent < addressMs && seenTaken < maxTxs / 4);
+      const own = s.txs.pop();
+      const seen = !own && seenToo ? s.seenTxs.pop() : undefined;
+      const t: [string, number] | undefined = own ?? (seen ? [seen, 0] : undefined);
       if (t) {
         const [txid, depth] = t;
         if (examined.has(txid) || gaveUp.has(tag('tx', txid))) continue;
-        if (examined.size >= maxTxs) {
-          s.tooDeep++;
-          continue;
-        }
+        const before = now();
         const raw = await deps.getRawTx(txid).catch(() => undefined);
+        if (seen) {
+          seenTaken++;
+          addressSpent += now() - before;
+        }
         let tx: Transaction | undefined;
         try {
           tx = raw?.length ? Transaction.fromBinary(raw) : undefined;
@@ -753,10 +926,6 @@ async function runOnce(deps: SeedChangeDeps): Promise<SeedChangeReport> {
         }
         examined.add(txid);
         s.stats.txs++;
-        if (depth + 1 > maxDepth) {
-          s.tooDeep++;
-          continue;
-        }
         for (const c of deterministicChangeOf(deps.keyDeriver, tx)) {
           const k = key(txid, c.vout);
           const f = found.get(k) ?? { txid, vout: c.vout, satoshis: c.satoshis, state: 'unspent' };
@@ -784,7 +953,7 @@ async function runOnce(deps: SeedChangeDeps): Promise<SeedChangeReport> {
           continue;
         }
         addressesRead.set(a, now());
-        for (const txid of new Set(h)) if (TXID.test(txid) && !examined.has(txid)) s.txs.push([txid, 0]);
+        for (const txid of new Set(h)) if (TXID.test(txid) && !examined.has(txid)) s.seenTxs.push(txid);
         continue;
       }
       // c. Find who spent a coin: storage's own record of a settled payment, a spend known already, or WhatsOnChain.
@@ -843,7 +1012,9 @@ async function runOnce(deps: SeedChangeDeps): Promise<SeedChangeReport> {
       }
       break;
     }
-    const walkDone = !s.txs.length && !s.outpoints.length && !s.addresses.length && !s.retry.length;
+    const left = s.txs.length + s.seenTxs.length + s.outpoints.length + s.addresses.length;
+    const walkDone = !left && !s.retry.length;
+    s.tooDeep = full() ? left : 0;
 
     // 3. Claim change found unspent (and any an earlier run couldn't add), inside the run's budget. The claim asks the
     //    chain again before it writes anything, so an older "unspent" answer can't add a spent coin.
@@ -851,16 +1022,20 @@ async function runOnce(deps: SeedChangeDeps): Promise<SeedChangeReport> {
     for (const f of found.values())
       if (CLAIMABLE.includes(f.state) && spends.get(key(f.txid, f.vout)) === '')
         byTx.set(f.txid, [...(byTx.get(f.txid) ?? []), f]);
-    let restoredNow = 0;
     let claimsLeft = false;
     let n = 0;
     for (const [txid, entries] of byTx) {
-      if (now() - t0 >= runMs) {
+      if (now() - t0 >= runMs || stop()) {
         claimsLeft = true; // carried over to the next run
         break;
       }
       progress(`Adding change ${++n} of ${byTx.size}…`);
       try {
+        await deps.idle?.();
+        if (stop()) {
+          claimsLeft = true; // locked or switched while it waited
+          break;
+        }
         const raw = await deps.getRawTx(txid);
         const tx = raw?.length ? Transaction.fromBinary(raw) : undefined;
         const change =
@@ -891,14 +1066,16 @@ async function runOnce(deps: SeedChangeDeps): Promise<SeedChangeReport> {
       }
       await save(); // checkpoint after every claim
     }
-    if (restoredNow > 0 && deps.pushBackups) {
-      progress('Saving to your backup…');
-      await deps.pushBackups().catch((e) => log(`[seedChange] backup push failed: ${String(e)}`));
-    }
+    if (restoredNow > 0) deps.pushBackups?.();
 
     s.done = walkDone && !s.retry.length && !claimsLeft;
-    await save();
-    const report = { ...tally(), paused: !s.done && (now() - t0 >= walkMs || claimsLeft) };
+    const report = { ...tally(), paused: !s.done && (now() - t0 >= walkMs || claimsLeft || stop() || full()) };
+    // With something still to settle the next try needs more than the ids: it is kept whole until then. Not one that gave
+    // up on something: the next begins again anyway, and whole it can fill what the web has for everything.
+    const open = report.failed + report.pendingSats + report.heldSats + unread;
+    if (s.done && (!open || report.gaveUp)) await saveEnded();
+    else await save();
+    report.unsaved = unsaved;
     log(
       `[seedChange] run ${s.runs}, ${now() - t0} ms: ${report.examined} txs, ${report.lookups} lookups, restored ${report.restoredSats} sats${report.paused ? ' (paused)' : ''}`,
     );
@@ -913,6 +1090,7 @@ const emptyReport = (): SeedChangeReport => ({
   done: false,
   paused: false,
   restoredSats: 0,
+  addedSats: 0,
   restored: 0,
   alreadySats: 0,
   pendingSats: 0,
@@ -921,6 +1099,8 @@ const emptyReport = (): SeedChangeReport => ({
   retry: 0,
   gaveUp: 0,
   tooDeep: 0,
+  unread: 0,
+  unsaved: false,
   examined: 0,
   lookups: 0,
   runs: 0,
@@ -937,6 +1117,8 @@ export const p2pkhHex = (address: string): string => {
 
 /** One line for Settings › Troubleshooting. */
 export function seedChangeSummary(r: SeedChangeReport): string {
+  if (r.damaged)
+    return 'The search saved on this device can’t be read, so it can’t carry on. Nothing was changed. Start fresh begins a new one, but coins paid to your name that only the old search knew may not be found again.';
   if (r.error) return `Couldn’t run: ${r.error}`;
   const parts: string[] = [];
   if (r.restoredSats > 0)
@@ -956,10 +1138,12 @@ export function seedChangeSummary(r: SeedChangeReport): string {
     parts.push(
       `${r.gaveUp} item${r.gaveUp === 1 ? '' : 's'} couldn’t be checked after several tries and ${r.gaveUp === 1 ? 'was' : 'were'} skipped; Start fresh tries again.`,
     );
-  if (r.tooDeep > 0)
+  if (r.unread > 0)
     parts.push(
-      `Stopped at this scan’s limit: ${r.tooDeep} more payment${r.tooDeep === 1 ? ' was' : 's were'} not checked, so some change may still be missing.`,
+      `Your online backup couldn’t be read, so coins only it knows about weren’t looked for; tap again when it answers.`,
     );
+  if (r.unsaved && !r.done)
+    parts.push('How far it got couldn’t be saved (this device’s storage may be full), so the next tap begins again.');
   if (!parts.length)
     parts.push(
       r.alreadySats > 0

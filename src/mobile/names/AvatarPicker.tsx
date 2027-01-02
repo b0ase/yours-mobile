@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { Camera } from 'lucide-react';
 import { SendConfirmation } from '../../components/SendConfirmation';
+import { useApprovedPayments } from '../../hooks/useApprovedPayments';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { useTheme } from '../../hooks/useTheme';
 import { useIdentity } from '../../hooks/useIdentity';
@@ -30,7 +31,8 @@ const f = (u: string, i?: RequestInit) => fetch(u, i);
  * profile) is a separate, explicit button behind the standard confirmation sheet.
  */
 export const AvatarPicker = ({ displayName }: { displayName: string }) => {
-  const { apiContext, chromeStorageService } = useServiceContext();
+  const { apiContext: wallet, chromeStorageService } = useServiceContext();
+  const { apiContext, once } = useApprovedPayments(wallet);
   const { theme } = useTheme();
   const account = chromeStorageService.getCurrentAccountObject().account;
   const id = account?.addresses?.identityAddress ?? '';
@@ -177,7 +179,7 @@ export const AvatarPicker = ({ displayName }: { displayName: string }) => {
         ]}
         total={`~${moneyNow(cost)}`}
         isProcessing={busy}
-        onConfirm={() => void publish()}
+        onConfirm={(id) => void once(publish, id)}
         onCancel={() => !busy && setConfirming(false)}
       />
     </div>

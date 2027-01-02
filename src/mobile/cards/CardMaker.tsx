@@ -1,3 +1,4 @@
+import { usePayments } from '../../hooks/usePayments';
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowLeft, RotateCcw } from 'lucide-react';
@@ -89,6 +90,7 @@ export default function CardMaker({
   onMint: (file: File, title: string, to: string) => void;
 }) {
   const { apiContext } = useServiceContext();
+  const payOnce = usePayments(apiContext);
   const [price, setPrice] = useState<CardPrice | null>(null);
   const [closed, setClosed] = useState(false);
   const [priceErr, setPriceErr] = useState('');
@@ -180,21 +182,22 @@ export default function CardMaker({
     setSt({ k: 'failed', pay, msg, canRetry: r.canRetry });
   };
 
-  const confirmPay = async () => {
-    if (st.k !== 'ready' || !price) return;
-    const { quote } = st;
-    setSt({ k: 'paying', quote });
-    let pay: CardPayment;
-    try {
-      pay = await payCardQuote(apiContext, quote, limitsFrom(price));
-    } catch (e) {
-      return setSt({ k: 'error', msg: e instanceof Error ? e.message : 'Payment failed', quote });
-    }
-    saveInFlight(pay);
-    setRetries(1);
-    setRevealed(false);
-    await make(pay, 1);
-  };
+  const confirmPay = () =>
+    payOnce('card', async (apiContext) => {
+      if (st.k !== 'ready' || !price) return;
+      const { quote } = st;
+      setSt({ k: 'paying', quote });
+      let pay: CardPayment;
+      try {
+        pay = await payCardQuote(apiContext, quote, limitsFrom(price));
+      } catch (e) {
+        return setSt({ k: 'error', msg: e instanceof Error ? e.message : 'Payment failed', quote });
+      }
+      saveInFlight(pay);
+      setRetries(1);
+      setRevealed(false);
+      await make(pay, 1);
+    });
 
   const retry = () => {
     if (st.k !== 'failed' || !st.canRetry || retries < 1) return;

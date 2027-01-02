@@ -233,6 +233,8 @@ export interface ReplyRef {
   id: string;
   author: string | null;
   snippet: string;
+  /** Set only when drawn: the message isn't on this device, so the words are the sender's copy of them. */
+  unseen?: boolean;
 }
 
 export interface MessagePage {

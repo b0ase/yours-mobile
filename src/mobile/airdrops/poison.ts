@@ -19,7 +19,8 @@ export const looksLike = (a: string, b: string) =>
 
 /** The warning to show for `recipient`, or null. */
 export const poisonWarning = (recipient: string, d: PoisonData): string | null => {
-  const r = recipient.trim();
+  // Pasted text can carry characters nobody sees; the address is what is left without them.
+  const r = recipient.replace(/[\p{C}\p{Z}\s]/gu, '');
   if (!/^[13][1-9A-HJ-NP-Za-km-z]{24,40}$/.test(r) || d.sentTo.includes(r)) return null;
   const hit = d.suspects.find((s) => s === r || looksLike(s, r));
   if (!hit) return null;

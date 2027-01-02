@@ -10,6 +10,19 @@ export const USB_OFF_REASON =
 export const ONLY_HERE_NOTE = 'This account is only on this device. Write down its 12 words.';
 export const WILL_SYNC_NOTE = 'This account will be on your other devices too. Still write down its 12 words.';
 
+export const IN_COPY_NOTE =
+  'Ticked accounts stay in the copy, and come to your devices. The others are taken out of it: their keys, names and settings go from the copy, and they stay on any device that already has them.';
+/** An older app on another device still sends the accounts it has: one taken out comes back from there. */
+export const OLDER_DEVICE_NOTE = `Update ${APP_NAME} on your other devices first: an older one can put an account back.`;
+/** Every account the copy holds stays in it until the person unticks it on the screen that lists them. */
+export const allStay = (accounts: readonly { id: string }[]): string[] => accounts.map((a) => a.id);
+/** Said for as long as it is true: these are not left out yet. */
+export const notOutText = (n: number): string =>
+  `${n === 1 ? 'One account' : `${n} accounts`} you chose to take out ${n === 1 ? 'is' : 'are'} still in your saved copy, because it couldn't be saved yet. Tap Sync now to try again.`;
+export const TAKE_OUT = 'Take out of my copy';
+export const takeOutText = (name: string): string =>
+  `Take ${name} out of your saved copy? Its keys, name and settings are removed from the copy, so it won't be added to any more devices. The account itself isn't touched: it and its money stay here, and on any device that already has it. ${OLDER_DEVICE_NOTE}`;
+
 export const problemText = (code: SyncProblem): string => {
   switch (code) {
     case 'offline':
@@ -41,7 +54,8 @@ export const problemText = (code: SyncProblem): string => {
   }
 };
 
-export const errorText = (e: unknown): string => problemText(e instanceof SyncError ? e.code : 'storage');
+export const errorText = (e: unknown): string =>
+  e instanceof NotOnYet ? e.message : problemText(e instanceof SyncError ? e.code : 'storage');
 
 const ago = (ms: number): string => {
   const min = Math.floor(ms / 60_000);
@@ -63,3 +77,10 @@ export const statusLine = (s: AccountSyncState, now: number, usbOn = false): str
   const last = s.lastSyncedAt ? `Accounts last synced ${ago(Math.max(0, now - s.lastSyncedAt))}.` : 'Not synced yet.';
   return s.problem ? `${last} ${problemText(s.problem)}` : last;
 };
+
+/** Turning it on reads the saved copy first. When that can't be reached nothing was turned on, and this says so. */
+export class NotOnYet extends Error {}
+export const NOT_ON_YET =
+  "You're offline, or the server can't be reached, so this isn't on yet. Turning it on needs a connection. Your accounts here haven't changed.";
+export const beforeOn = (e: unknown): unknown =>
+  e instanceof SyncError && e.code === 'offline' ? new NotOnYet(NOT_ON_YET) : e;

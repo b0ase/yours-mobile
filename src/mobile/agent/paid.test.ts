@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import {
   paymentFailedText,
   MAX_MESSAGE_SATS,
@@ -11,6 +11,8 @@ import {
   freeBody,
   freeFallbackReply,
   FREE_REST_TEXT,
+  loadPaidTo,
+  savePaidTo,
 } from './paid';
 import { ASK_B_DISCLOSURE, ASK_B_FREE } from './agent';
 import { BWALLET_GUIDE as GUIDE } from './guide';
@@ -247,5 +249,32 @@ describe('the daily limit counts a paid message before it is sent', () => {
     const back = no('x', { notSent: true });
     await run(back, () => recordSpend(900, NOW + 86_400_000));
     expect(spentToday(loadSpend(), NOW + 86_400_000)).toBe(900);
+  });
+});
+
+describe('one tap pays only an address seen before', () => {
+  const before = (globalThis as { localStorage?: unknown }).localStorage;
+  const mem = new Map<string, string>();
+  beforeEach(() => {
+    mem.clear();
+    (globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (k: string) => mem.get(k) ?? null,
+      setItem: (k: string, v: string) => void mem.set(k, v),
+    };
+  });
+  afterEach(() => void ((globalThis as { localStorage?: unknown }).localStorage = before));
+
+  test('kept per account once paid; a new one is asked about, and never uses up a one-tap slot', async () => {
+    expect(loadPaidTo('a')).toEqual([]);
+    savePaidTo('a', '1One');
+    savePaidTo('a', '1Two');
+    savePaidTo('a', '1One');
+    expect(loadPaidTo('a')).toEqual(['1One', '1Two']);
+    expect(loadPaidTo('b')).toEqual([]);
+    mem.set('bwallet.agent.paidTo.a', '{bad');
+    expect(loadPaidTo('a')).toEqual([]);
+    const src = await Bun.file(new URL('./AgentConversation.tsx', import.meta.url)).text();
+    expect(src).toContain('() => knownPayee && oneClick.take(quote.sats).ok');
+    expect(src.indexOf('savePaidTo(accountId, quote.payTo)')).toBeGreaterThan(src.indexOf('await payCounted('));
   });
 });

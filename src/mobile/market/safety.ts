@@ -110,8 +110,43 @@ const CONFUSABLES: Record<string, string> = {
   ς: 's',
   ϲ: 'c',
   ϳ: 'j',
+  ѵ: 'v',
+  ғ: 'f',
+  // Armenian
+  ա: 'w',
+  գ: 'q',
+  զ: 'q',
+  հ: 'h',
+  յ: 'j',
+  ո: 'n',
+  ս: 'u',
+  ց: 'g',
+  օ: 'o',
+  // Latin letters that don't fold by themselves: dotless, script, barred
+  ı: 'i',
+  ȷ: 'j',
+  ɑ: 'a',
+  ɡ: 'g',
+  ɩ: 'i',
+  ɛ: 'e',
+  ø: 'o',
+  đ: 'd',
+  ł: 'l',
+  ħ: 'h',
+  ŧ: 't',
+  ƒ: 'f',
+  ƙ: 'k',
 };
-const CONFUSABLE_RE = new RegExp(`[${Object.keys(CONFUSABLES).join('')}]`, 'g');
+/** Letters with the same look, in order, for a whole run of the alphabet ('.' = none). */
+const addRun = (letters: string, as: string) =>
+  [...letters].forEach((l, i) => as[i] !== '.' && (CONFUSABLES[l.toLowerCase()] = as[i]));
+addRun('ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘʀꜱᴛᴜᴠᴡʏᴢ', 'abcdefghijklmnoprstuvwyz'); // small capitals
+addRun('ᎠᎡᎢᎪᎫᎬᎳᎷᎻᎽᏀᏃᏒᏚᏙᏞᏟᏢᏦᏴ', 'drtajewmhygzrsvlcpkb'); // Cherokee
+const AZ = 'abcdefghijklmnopqrstuvwxyz';
+// Letters in filled or outlined boxes and circles, and the flag letters.
+for (const start of [0x1f110, 0x1f130, 0x1f150, 0x1f170, 0x1f1e6])
+  addRun(String.fromCodePoint(...Array.from(AZ, (_, i) => start + i)), AZ);
+const CONFUSABLE_RE = new RegExp(`[${Object.keys(CONFUSABLES).join('')}]`, 'gu');
 
 /**
  * Fold text for keyword matching: NFKC (fullwidth → ASCII), drop invisible
@@ -136,16 +171,17 @@ export function compileKeywords(keywords: string[], substrings: string[] = []): 
   return parts.length ? new RegExp(parts.join('|'), 'i') : null;
 }
 
-const TRUE = new Set(['true', '1', 'yes', 'y']);
-const ADULT_RATINGS = new Set(['adult', 'explicit', 'nsfw', 'x', 'xxx', 'r18', 'r-18', '18+', 'mature', 'porn']);
+const TRUE = new Set(['true', '1', 'yes', 'y', 'on']);
+const ADULT_RATING = /^(x$|(adult|explicit|nsfw|xxx|mature|porn|r?18))/;
 
-const MAX_DEPTH = 10;
-const MAX_NODES = 500;
+const MAX_DEPTH = 32;
+const MAX_NODES = 10_000;
+const MAX_JSON = 200_000;
 
 /** A string that is itself a JSON object or array (MAP values often are), parsed; otherwise null. */
 const parseJsonish = (s: string): unknown => {
   const t = s.trim();
-  if (t.length < 2 || t.length > 20_000 || !/^[[{]/.test(t)) return null;
+  if (t.length < 2 || t.length > MAX_JSON || !/^[[{"]/.test(t)) return null;
   try {
     return JSON.parse(t);
   } catch {
@@ -155,56 +191,64 @@ const parseJsonish = (s: string): unknown => {
 
 /**
  * Every object reachable in inscription metadata, nested objects/arrays and JSON-in-string values included,
- * to MAX_DEPTH levels and at most MAX_NODES nodes (b-Aware report: nesting deeper than the old walk hid terms).
+ * JSON inside JSON included, to MAX_DEPTH levels and at most MAX_NODES nodes. Returns false when there was more than
+ * that, so the caller knows part of it wasn't looked at.
  */
-const walkMap = (map: unknown, onObject: (o: Record<string, unknown>) => void, onString: (s: string) => void): void => {
+const walkMap = (
+  map: unknown,
+  onObject: (o: Record<string, unknown>) => void,
+  onString: (s: string) => void,
+): boolean => {
   let nodes = 0;
-  const walk = (v: unknown, depth: number, fromJson: boolean) => {
-    if (depth > MAX_DEPTH || ++nodes > MAX_NODES) return;
+  let whole = true;
+  const walk = (v: unknown, depth: number) => {
+    if (!whole || depth > MAX_DEPTH || ++nodes > MAX_NODES) return void (whole = false);
     if (typeof v === 'string') {
       onString(v);
-      if (!fromJson) {
-        const parsed = parseJsonish(v);
-        if (parsed && typeof parsed === 'object') walk(parsed, depth + 1, true);
-      }
-    } else if (Array.isArray(v)) v.forEach((x) => walk(x, depth + 1, fromJson));
+      const parsed = parseJsonish(v);
+      if (parsed !== null) walk(parsed, depth + 1);
+    } else if (Array.isArray(v)) v.forEach((x) => walk(x, depth + 1));
     else if (v && typeof v === 'object') {
       onObject(v as Record<string, unknown>);
-      Object.values(v).forEach((x) => walk(x, depth + 1, fromJson));
+      Object.values(v).forEach((x) => walk(x, depth + 1));
     }
   };
-  walk(map, 0, false);
+  walk(map, 0);
+  return whole;
 };
 
+/** A label or its value with look-alike letters, spaces and punctuation taken away: " N-S-F-W " is nsfw. */
+const plain = (s: string) => normalizeForMatch(s).replace(/[^a-z0-9+]/g, '');
+const FLAG_KEYS = new Set(['nsfw', 'adult', 'explicit', 'mature', 'isnsfw', 'isadult', 'isexplicit', 'ismature']);
+const RATING_KEYS = new Set(['rating', 'contentrating', 'agerating']);
+
 const objectFlagsAdult = (m: Record<string, unknown>): boolean => {
-  for (const [k, v] of Object.entries(m)) {
-    const key = k.toLowerCase();
-    const val =
-      typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' ? String(v).trim().toLowerCase() : '';
-    if (
-      ['nsfw', 'adult', 'explicit', 'mature', 'isnsfw', 'is_nsfw', 'isadult'].includes(key) &&
-      (v === true || TRUE.has(val))
-    )
-      return true;
-    if (
-      ['rating', 'contentrating', 'content_rating', 'agerating', 'age_rating'].includes(key) &&
-      ADULT_RATINGS.has(val)
-    )
-      return true;
+  const entries = Object.entries(m);
+  // A trait: { trait_type: 'rating', value: 'adult' }.
+  const label = m.trait_type ?? m.traitType ?? m.name ?? m.key;
+  if (typeof label === 'string' && 'value' in m) entries.push([label, m.value]);
+  for (const [k, v] of entries) {
+    const key = plain(k);
+    const val = ['string', 'number', 'boolean'].includes(typeof v) ? plain(String(v)) : '';
+    if (FLAG_KEYS.has(key) && TRUE.has(val)) return true;
+    if (RATING_KEYS.has(key) && ADULT_RATING.test(val)) return true;
   }
   return false;
 };
 
-/** Inscription metadata that declares itself adult at any nesting level: nsfw/adult/explicit flags or an adult rating. */
+/**
+ * Inscription metadata that declares itself adult at any nesting level: nsfw/adult/explicit flags or an adult rating.
+ * Metadata too deep or too big to look through counts as adult: the flag may be in the part we didn't see.
+ */
 export function metadataFlagsAdult(map: Record<string, unknown> | undefined | null): boolean {
   if (!map) return false;
   let flagged = false;
-  walkMap(
+  const whole = walkMap(
     map,
     (o) => void (flagged ||= objectFlagsAdult(o)),
     () => undefined,
   );
-  return flagged;
+  return flagged || !whole;
 }
 
 /** Everything the filter can look at for one listing / item. */
