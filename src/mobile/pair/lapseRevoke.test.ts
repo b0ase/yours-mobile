@@ -97,10 +97,13 @@ const manager = (s: InMemoryPermissionStore) => {
     listActions: async () => ({ actions: [], totalActions: 0 }),
   };
   const mgr = new LocalWalletPermissionsManager(w as never, 'wallet-admin-id', {}, { store: s } as never);
+  let heard = () => {};
+  const prompted = new Promise<void>((r) => (heard = r));
   mgr.bindCallback('onProtocolPermissionRequested', (async () => {
     prompts++;
+    heard();
   }) as never);
-  return { mgr, prompts: () => prompts };
+  return { mgr, prompts: () => prompts, prompted };
 };
 
 const KEY = 'bwallet.pair.sessions';
@@ -135,11 +138,9 @@ const expectAskedAgain = async (store: InMemoryPermissionStore) => {
   const m = manager(store);
   const asked = m.mgr.createSignature(signIn as never, PAIRED_KEY);
   asked.catch(() => undefined);
-  const outcome = await Promise.race([
-    asked.then(() => 'allowed'),
-    new Promise((r) => setTimeout(() => r('pending'), 300)),
-  ]);
-  expect(outcome).toBe('pending');
+  // Whichever comes first, however slow the machine is: the question, or a yes without one.
+  const outcome = await Promise.race([asked.then(() => 'allowed'), m.prompted.then(() => 'asked')]);
+  expect(outcome).toBe('asked');
   expect(m.prompts()).toBe(1);
 };
 
